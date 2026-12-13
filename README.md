@@ -1099,13 +1099,36 @@ tombstones, so the historical catalogue is reconstructed from the songs still pr
 
 ### G. Releases
 
-`desktop-v*` tags trigger
-[`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml), which builds
-macOS (Apple Silicon and Intel), Windows (NSIS and MSI) and Linux (deb and AppImage) and
-publishes the installers plus the updater manifest to a public releases repository. The source
-stays private; only binaries are public. The workflow creates the release before building and
-writes `latest.json` once at the end. Code signing is optional and not configured in this
-repository: the workflow reads the Apple and Windows signing secrets/variables when present
-and skips signing otherwise. Without them macOS builds are unsigned (Gatekeeper needs
-*right-click → Open* the first time) and Windows builds rely on SmartScreen's
-*More info → Run anyway*.
+| Tag | Workflow | What it publishes |
+| --- | --- | --- |
+| `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](.github/workflows/release.yml) | Every platform, as assets on a release in this repository |
+| `desktop-v*` | [`.github/workflows/desktop-release.yml`](.github/workflows/desktop-release.yml) | Desktop installers plus `latest.json` in the public `jesty-releases` repository (the in-app updater channel) |
+
+The all-platform release builds and packages:
+
+| Platform | Assets |
+| --- | --- |
+| Server | Self-contained .NET 10 builds for `linux-x64`, `linux-arm64`, `osx-x64`, `osx-arm64` and `win-x64` (tar.gz, zip on Windows) |
+| Web UI | Static React bundle (`tar.gz` and `zip`) |
+| Desktop | macOS `.dmg` (Apple Silicon + Intel), Windows NSIS/MSI, Linux `.deb` and `.AppImage` |
+| iOS | Unsigned device `.ipa` and a Simulator `.app` zip |
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+The release workflow can also be started from the Actions tab with an existing tag as input.
+The desktop part reuses the same builds as the updater channel but publishes to the release in
+this repository, so manual downloads stay separate from the auto-update manifest. The iOS
+builds are unsigned: re-sign the `.ipa` with your own certificate (AltStore, Sideloadly or
+Xcode) before installing it on a device. The Simulator zip runs as-is.
+
+Code signing is optional and not configured in this repository: both workflows read the Apple
+and Windows signing secrets/variables when present and skip signing otherwise. Without them
+macOS builds are unsigned (Gatekeeper needs *right-click → Open* the first time) and Windows
+builds rely on SmartScreen's *More info → Run anyway*.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Filimon David.

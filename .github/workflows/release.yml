@@ -1,0 +1,451 @@
+name: Release all platforms
+
+# One tag builds every platform in this repository and publishes the binaries to
+# a GitHub release on this repository:
+#
+#   server   self-contained .NET 10 builds for Linux (x64/arm64), macOS
+#            (Intel/Apple Silicon) and Windows
+#   web      the static React UI bundle
+#   desktop  Tauri installers for macOS (Apple Silicon + Intel), Windows and
+#            Linux (deb + AppImage)
+#   ios      an unsigned device .ipa and a Simulator build
+#
+# Usage:
+#   git tag v1.0.0
+#   git push origin v1.0.0
+#
+# The in-app desktop updater keeps using the separate desktop-v* channel
+# (desktop-release.yml) and the public jesty-releases repository. This workflow
+# only publishes manual downloads. Signing is optional: the desktop bundles are
+# signed when the Apple/Windows secrets exist, and the iOS builds are always
+# unsigned (sideload them with your own certificate, e.g. AltStore/Sideloadly).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, for example v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # Resolves the tag once so every job names its assets and the release the same
+  # way, and derives a plain x.y.z version for Tauri and Apple bundle versions.
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      numeric: ${{ steps.resolve.outputs.numeric }}
+    steps:
+      - name: Resolve the tag and version
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          if [ -z "$tag" ]; then
+            echo "::error::No tag to release. Push a v* tag or set the workflow input."
+            exit 1
+          fi
+          version="${tag#v}"
+          # MARKETING_VERSION / CFBundleVersion only accept 1-3 dotted integers,
+          # so a pre-release tag such as v1.2.0-beta.1 falls back to 1.2.0 for iOS.
+          numeric="$(printf '%s' "$version" | grep -Eo '^[0-9]+(\.[0-9]+){0,2}' || true)"
+          if [ -z "$numeric" ]; then
+            numeric="1.0"
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "numeric=$numeric"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag (version $version, iOS build $numeric)."
+
+  create-release:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Create the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; new assets are uploaded into it."
+            exit 0
+          fi
+          notes=$(cat <<'EOF'
+          Every platform in one release.
+
+          - server:  self-contained .NET 10 builds (linux-x64, linux-arm64,
+                     osx-x64, osx-arm64, win-x64)
+          - web:     static React UI bundle (tar.gz and zip)
+          - desktop: macOS .dmg (Apple Silicon + Intel), Windows NSIS/MSI,
+                     Linux .deb and .AppImage
+          - ios:     unsigned .ipa for sideloading and a Simulator .app zip
+
+          Desktop installs keep updating through the Jesty updater. The iOS
+          builds are unsigned: re-sign them with your own certificate before
+          installing on a device.
+          EOF
+          )
+          gh release create "$TAG" --verify-tag --title "Jesty $TAG" --notes "$notes"
+
+  server:
+    needs: [prepare, create-release]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Cross-publishing managed apps works from Linux; the runtime packs for
+        # every RID are downloaded by the SDK.
+        rid: [linux-x64, linux-arm64, osx-x64, osx-arm64, win-x64]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish the server
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="build/server/${{ matrix.rid }}"
+          dotnet publish jesty-server/Jesty.Music.Api.csproj \
+            --configuration Release \
+            --runtime "${{ matrix.rid }}" \
+            --self-contained true \
+            --output "$out"
+          # The audio analyser and the database compose file are not part of the
+          # publish output but the server expects them next to the DLL.
+          install -m 644 jesty-server/analyze-audio.py "$out/analyze-audio.py"
+          install -m 644 jesty-server/requirements.txt "$out/requirements.txt"
+          install -m 644 jesty-server/docker-compose.yml "$out/docker-compose.yml"
+          install -m 644 LICENSE "$out/LICENSE"
+
+          name="jesty-server-${VERSION}-${{ matrix.rid }}"
+          mkdir -p "stage/$name" dist
+          cp -a "$out/." "stage/$name/"
+          if [[ "${{ matrix.rid }}" == win-* ]]; then
+            (cd stage && zip -qry "../dist/$name.zip" "$name")
+          else
+            tar -C stage -czf "dist/$name.tar.gz" "$name"
+          fi
+
+      - name: Upload the server build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber
+
+  web:
+    needs: [prepare, create-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: jesty-ui/package-lock.json
+
+      - name: Build the UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix jesty-ui
+          npm run build --prefix jesty-ui
+
+      - name: Package the UI
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="jesty-web-${VERSION}"
+          mkdir -p stage dist
+          cp -a jesty-ui/dist "stage/$name"
+          install -m 644 LICENSE "stage/$name/LICENSE"
+          tar -C stage -czf "dist/$name.tar.gz" "$name"
+          (cd stage && zip -qry "../dist/$name.zip" "$name")
+
+      - name: Upload the UI bundle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber
+
+  desktop:
+    needs: [prepare, create-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+          - platform: macos-latest
+            args: --target x86_64-apple-darwin
+          - platform: windows-latest
+            args: --bundles nsis,msi
+          - platform: ubuntu-22.04
+            args: --bundles deb,appimage
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            jesty-ui/package-lock.json
+            jesty-desktop/package-lock.json
+
+      # Runs before `npm ci`: `npm ci` refuses to install when package.json and
+      # package-lock.json disagree on the version.
+      - name: Set desktop version from tag
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo "Building Jesty desktop $VERSION"
+          node -e 'const fs = require("fs"); const p = "jesty-desktop/src-tauri/tauri.conf.json"; const c = JSON.parse(fs.readFileSync(p, "utf8")); c.version = process.argv[1]; fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");' "$VERSION"
+          node -e 'const fs = require("fs"); const p = "jesty-desktop/src-tauri/Cargo.toml"; const c = fs.readFileSync(p, "utf8").replace(/^version = "[^"]+"/m, `version = "${process.argv[1]}"`); fs.writeFileSync(p, c);' "$VERSION"
+          node -e 'const fs = require("fs"); const p = "jesty-desktop/package.json"; const c = JSON.parse(fs.readFileSync(p, "utf8")); c.version = process.argv[1]; fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");' "$VERSION"
+          (cd jesty-desktop && npm install --package-lock-only --ignore-scripts)
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: jesty-desktop/src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Export code signing secrets
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Empty secrets arrive as empty strings, and Tauri treats a defined but
+          # empty APPLE_CERTIFICATE as "import this p12" and fails. Only export the
+          # variables that actually have a value.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value="${!name:-}"
+            if [ -n "$value" ]; then
+              printf '%s=%s\n' "$name" "$value" >>"$GITHUB_ENV"
+            fi
+          done
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          (cd jesty-ui && npm ci)
+          (cd jesty-desktop && npm ci)
+
+      - name: Configure Windows signing
+        if: matrix.platform == 'windows-latest' && vars.ENABLE_WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $script = Join-Path $env:GITHUB_WORKSPACE 'jesty-desktop/scripts/sign-windows.ps1'
+          $config = @{
+            bundle = @{
+              windows = @{
+                signCommand = @{
+                  cmd = 'pwsh'
+                  args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '%1')
+                }
+              }
+            }
+          } | ConvertTo-Json -Compress -Depth 8
+          "TAURI_CONFIG=$config" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Azure Trusted Signing client
+        if: matrix.platform == 'windows-latest' && vars.ENABLE_WINDOWS_SIGNING == 'true'
+        run: cargo install trusted-signing-cli --locked
+
+      # Tauri fails the build when createUpdaterArtifacts is on but no key is
+      # configured. Without the signing key the installers are still produced,
+      # just without the updater signature files.
+      - name: Decide updater artifacts
+        id: tauri-args
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          BASE_ARGS: ${{ matrix.args }}
+        run: |
+          set -euo pipefail
+          args="$BASE_ARGS"
+          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is not set; building without updater artifacts."
+            config="$GITHUB_WORKSPACE/tauri-release-no-updater.json"
+            printf '%s\n' '{"bundle":{"createUpdaterArtifacts":false}}' > "$config"
+            args="$args --config $config"
+          fi
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      - name: Build and publish
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # macOS signing comes from the "Export code signing secrets" step above.
+          # Windows signing (optional; see jesty-desktop/scripts/sign-windows.ps1).
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_CODE_SIGNING_ENDPOINT: ${{ secrets.AZURE_CODE_SIGNING_ENDPOINT }}
+          AZURE_CODE_SIGNING_ACCOUNT: ${{ secrets.AZURE_CODE_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+        with:
+          projectPath: jesty-desktop
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseName: Jesty ${{ needs.prepare.outputs.tag }}
+          releaseBody: |
+            Desktop build for macOS (Apple Silicon + Intel), Windows and Linux.
+            Download the installer for your platform.
+          releaseDraft: false
+          prerelease: false
+          # latest.json is owned by the desktop-v* updater channel, not this
+          # manual-download release.
+          uploadUpdaterJson: false
+          args: ${{ steps.tauri-args.outputs.args }}
+
+  ios:
+    needs: [prepare, create-release]
+    runs-on: macos-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install XcodeGen
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        working-directory: jesty-ios
+        run: xcodegen generate
+
+      # Unsigned builds so the workflow does not need an Apple certificate. The
+      # .ipa can be re-signed by the user (AltStore, Sideloadly, Xcode) and the
+      # Simulator build runs directly.
+      - name: Build for the Simulator
+        working-directory: jesty-ios
+        env:
+          MARKETING_VERSION: ${{ needs.prepare.outputs.numeric }}
+        run: |
+          xcodebuild \
+            -project Jesty.xcodeproj \
+            -scheme Jesty \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/simulator \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$MARKETING_VERSION" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Build for a device (unsigned)
+        working-directory: jesty-ios
+        env:
+          MARKETING_VERSION: ${{ needs.prepare.outputs.numeric }}
+        run: |
+          xcodebuild \
+            -project Jesty.xcodeproj \
+            -scheme Jesty \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$MARKETING_VERSION" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package the iOS builds
+        working-directory: jesty-ios
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          simulator_app="build/simulator/Build/Products/Release-iphonesimulator/Jesty.app"
+          device_app="build/device/Build/Products/Release-iphoneos/Jesty.app"
+          test -d "$simulator_app"
+          test -d "$device_app"
+
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$simulator_app" "dist/jesty-ios-${VERSION}-simulator.zip"
+
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$device_app" Payload/Jesty.app
+          zip -qry "dist/jesty-ios-${VERSION}-unsigned.ipa" Payload
+
+      - name: Upload the iOS builds
+        working-directory: jesty-ios
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber

@@ -804,9 +804,10 @@ updates require a valid address and return `409` if the address is already in
 use. Password changes require the current password and return a replacement
 token pair after revoking existing refresh tokens. Access tokens last 15
 minutes; refresh tokens last 90 days and rotate on use. Replaying a refresh
-token that was rotated more than a minute ago revokes the user's active refresh
-tokens; a single replay inside that minute is the race between two clients and
-returns a fresh pair, while a second replay of the same token revokes the family.
+token that was rotated more than a minute ago rejects only that request without
+touching the account's other sessions; a single replay inside that minute is the
+race between two clients and returns a fresh pair, while a second replay of the
+same token is rejected as well.
 Logout revokes the refresh access; an already-issued access token remains valid
 until it expires.
 

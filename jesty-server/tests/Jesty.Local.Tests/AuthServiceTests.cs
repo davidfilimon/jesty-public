@@ -139,7 +139,7 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task Refresh_ReplayOutsideGraceRevokesActiveSessions()
+    public async Task Refresh_ReplayOutsideGraceDoesNotRevokeActiveSessions()
     {
         await using var database = CreateDatabase();
         var service = CreateService(database);
@@ -148,7 +148,7 @@ public sealed class AuthServiceTests
         var otherSession = await service.LoginAsync(
             new LoginRequest("listener", "correct-horse-battery"));
 
-        await service.RefreshAsync(new RefreshRequest(firstSession!.RefreshToken));
+        var rotated = await service.RefreshAsync(new RefreshRequest(firstSession!.RefreshToken));
 
         // Pretend the rotation happened long ago so the grace window no longer applies.
         var rotatedToken = await database.RefreshTokens.SingleAsync(token => token.RevokedAt != null);
@@ -158,13 +158,16 @@ public sealed class AuthServiceTests
         var replay = await service.RefreshAsync(new RefreshRequest(firstSession.RefreshToken));
         var otherSessionRefresh = await service.RefreshAsync(
             new RefreshRequest(otherSession!.RefreshToken));
+        var rotatedRefresh = await service.RefreshAsync(new RefreshRequest(rotated!.RefreshToken));
 
         Assert.Null(replay);
-        Assert.Null(otherSessionRefresh);
+        // A stale client must not sign the account out everywhere.
+        Assert.NotNull(otherSessionRefresh);
+        Assert.NotNull(rotatedRefresh);
     }
 
     [Fact]
-    public async Task Refresh_SecondGraceReplayIsTreatedAsTheft()
+    public async Task Refresh_SecondGraceReplayIsRejectedButKeepsSessions()
     {
         await using var database = CreateDatabase();
         var service = CreateService(database);
@@ -182,9 +185,9 @@ public sealed class AuthServiceTests
         Assert.NotNull(rotated);
         Assert.NotNull(grace);
         Assert.Null(secondReplay);
-        // Revoking the family also kills the grace pair and the other session.
-        Assert.Null(await service.RefreshAsync(new RefreshRequest(grace!.RefreshToken)));
-        Assert.Null(await service.RefreshAsync(new RefreshRequest(otherSession!.RefreshToken)));
+        // Only the stale request is rejected; the grace pair and other sessions stay valid.
+        Assert.NotNull(await service.RefreshAsync(new RefreshRequest(grace!.RefreshToken)));
+        Assert.NotNull(await service.RefreshAsync(new RefreshRequest(otherSession!.RefreshToken)));
     }
 
     [Fact]

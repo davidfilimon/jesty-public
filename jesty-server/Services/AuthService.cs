@@ -468,9 +468,7 @@ public sealed class AuthService(
                 && now - storedToken.RevokedAt.Value <= RefreshReuseGrace)
             {
                 // Two tabs can refresh at the same instant and one still holds the
-                // pair the other just rotated, so the first replay gets a pair. The
-                // next replay of the same token is theft: fall through and revoke
-                // the whole family instead of minting unlimited tokens.
+                // pair the other just rotated, so the first replay gets a pair.
                 storedToken.GraceUsedAt = now;
                 var (graceToken, plainGraceToken) = CreateRefreshToken(storedToken.UserId);
                 database.RefreshTokens.Add(graceToken);
@@ -478,19 +476,11 @@ public sealed class AuthService(
                 return CreateTokenResponse(storedToken.User, graceToken, plainGraceToken);
             }
 
-            if (storedToken.ReplacedById is not null)
-            {
-                var activeTokens = await database.RefreshTokens
-                    .Where(token => token.UserId == storedToken.UserId && token.RevokedAt == null)
-                    .ToArrayAsync(cancellationToken);
-                foreach (var activeToken in activeTokens)
-                {
-                    activeToken.RevokedAt = now;
-                }
-
-                await database.SaveChangesAsync(cancellationToken);
-            }
-
+            // A replay outside the grace window (or a second replay of the same
+            // token) is stale, not proof of theft: reject only this request. The
+            // active tokens used to be revoked here, which signed out every tab,
+            // phone and desktop window as soon as one client woke up holding a
+            // token the server had already rotated.
             return null;
         }
 

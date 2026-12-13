@@ -1,0 +1,206 @@
+import Foundation
+
+@MainActor
+final class Session: ObservableObject {
+    @Published private(set) var tokens: AuthTokens?
+    @Published var serverURLString: String {
+        didSet {
+            UserDefaults.standard.set(serverURLString, forKey: Self.serverKey)
+        }
+    }
+    @Published var isSigningIn = false
+    @Published var errorMessage: String?
+    /// A pairing link opened from the camera or a message, waiting for the login
+    /// form to consume it. Only used while signed out.
+    @Published var pendingConnection: ServerConnectionLink?
+
+    /// One shared refresh keeps parallel requests from rotating the refresh
+    /// token twice (the second rotation would be rejected).
+    private var refreshTask: Task<AuthTokens, Error>?
+
+    /// Set by the tab shell so sign-out can close the current play while the
+    /// access token still works.
+    private weak var player: PlayerModel?
+
+    private static let serverKey = "jesty.serverUrl"
+    private static let keychainService = "com.jesty.ios.session"
+    private static let keychainAccount = "tokens"
+
+    init() {
+        let saved = UserDefaults.standard.string(forKey: Self.serverKey) ?? ""
+        serverURLString = saved.isEmpty ? "http://127.0.0.1:5080" : saved
+
+        if let data = Keychain.load(service: Self.keychainService, account: Self.keychainAccount) {
+            if let decoded = try? JestyJSON.decoder.decode(AuthTokens.self, from: data) {
+                tokens = decoded
+            } else if let decoded = try? JSONDecoder().decode(AuthTokens.self, from: data) {
+                // Older builds stored numeric dates. Keep that user signed in and
+                // rewrite the token in the current ISO format.
+                tokens = decoded
+                store(decoded)
+            }
+        }
+    }
+
+    var api: JestyAPI? {
+        // Strip whitespace and trailing slashes so a pasted address like
+        // "https://host/" still resolves the same paths.
+        var trimmed = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+            return nil
+        }
+        return JestyAPI(baseURL: url)
+    }
+
+    func signIn(username: String, password: String) async {
+        guard let api else {
+            errorMessage = "Enter a valid server address, for example http://127.0.0.1:5080."
+            return
+        }
+
+        isSigningIn = true
+        errorMessage = nil
+        defer { isSigningIn = false }
+
+        do {
+            let tokens = try await api.login(username: username, password: password)
+            store(tokens)
+        } catch let error as APIError {
+            if case .http(401, _) = error {
+                errorMessage = "Invalid username or password."
+            } else {
+                errorMessage = error.localizedDescription
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func createAccount(
+        username: String,
+        email: String,
+        password: String,
+        inviteCode: String
+    ) async {
+        guard let api else {
+            errorMessage = "Enter a valid server address, for example http://127.0.0.1:5080."
+            return
+        }
+
+        isSigningIn = true
+        errorMessage = nil
+        defer { isSigningIn = false }
+
+        do {
+            let tokens = try await api.register(
+                username: username,
+                email: email,
+                password: password,
+                inviteCode: inviteCode
+            )
+            store(tokens)
+        } catch let error as APIError {
+            if case .http(409, _) = error {
+                errorMessage = "That username or email is already registered."
+            } else {
+                errorMessage = error.localizedDescription
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func attachPlayer(_ player: PlayerModel) {
+        self.player = player
+    }
+
+    func signOut() async {
+        // Close the listening-log row before the tokens are cleared.
+        await player?.flushActivePlay()
+        // Stop pushing new releases to a phone that is leaving this account.
+        await PushRegistration.shared.unregister(session: self)
+        let api = self.api
+        let refreshToken = tokens?.refreshToken
+        refreshTask?.cancel()
+        refreshTask = nil
+        // Drop the local session first, so a slow or failed revoke cannot keep the
+        // user signed in (sign-out must always succeed locally).
+        forgetTokens()
+        // Then revoke the refresh token on the server so a stolen copy is useless.
+        if let api, let refreshToken {
+            try? await api.logout(refreshToken: refreshToken)
+        }
+    }
+
+    /// Runs an authenticated call, refreshing the access token once on a 401.
+    func authorized<T>(_ action: (JestyAPI, String) async throws -> T) async throws -> T {
+        guard let api, let current = tokens else {
+            throw APIError.http(status: 401, message: "Sign in to continue.")
+        }
+
+        do {
+            return try await action(api, current.accessToken)
+        } catch let error as APIError {
+            guard case .http(401, _) = error else {
+                throw error
+            }
+            let refreshed = try await refreshedTokens(api: api, usedAccessToken: current.accessToken)
+            return try await action(api, refreshed.accessToken)
+        }
+    }
+
+    private func refreshedTokens(
+        api: JestyAPI,
+        usedAccessToken: String
+    ) async throws -> AuthTokens {
+        // Another request already refreshed while this one was in flight. Reusing
+        // its access token avoids rotating the refresh token a second time and
+        // replaying a token the server has already replaced.
+        if let latest = tokens, latest.accessToken != usedAccessToken {
+            return latest
+        }
+
+        if let refreshTask {
+            return try await refreshTask.value
+        }
+
+        guard let current = tokens else {
+            throw APIError.http(status: 401, message: "Sign in to continue.")
+        }
+
+        let task = Task { try await api.refresh(current.refreshToken) }
+        refreshTask = task
+        defer { refreshTask = nil }
+
+        do {
+            let refreshed = try await task.value
+            guard !task.isCancelled else {
+                throw CancellationError()
+            }
+            store(refreshed)
+            return refreshed
+        } catch {
+            // The refresh token itself was rejected: the session is gone, not
+            // merely offline, so drop the dead tokens instead of retrying forever.
+            if case APIError.http(let status, _) = error, status == 401 {
+                forgetTokens()
+            }
+            throw error
+        }
+    }
+
+    private func forgetTokens() {
+        tokens = nil
+        Keychain.delete(service: Self.keychainService, account: Self.keychainAccount)
+    }
+
+    private func store(_ newTokens: AuthTokens) {
+        tokens = newTokens
+        if let data = try? JestyJSON.encoder.encode(newTokens) {
+            Keychain.save(data, service: Self.keychainService, account: Self.keychainAccount)
+        }
+    }
+}

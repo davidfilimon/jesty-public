@@ -1,0 +1,38 @@
+namespace Jesty.Music.Api.Domain;
+
+public sealed class Song
+{
+    public Guid Id { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public string? Artist { get; set; }
+    public string? Album { get; set; }
+    /// <summary>
+    /// True while the album came from the file's directory or tags. A Deezer
+    /// lookup sets it to false so a rescan does not restore a playlist name that
+    /// was wrongly used as the album.
+    /// </summary>
+    public bool AlbumFromTags { get; set; } = true;
+    public string? Genre { get; set; }
+    /// <summary>
+    /// True while the genre came from the file's own tags. An automatic lookup
+    /// sets it to false so a later scan does not wipe the looked-up genre just
+    /// because the file has no usable tag.
+    /// </summary>
+    public bool GenreFromTags { get; set; } = true;
+    public int? Year { get; set; }
+    public string FilePath { get; set; } = string.Empty;
+    public string Format { get; set; } = string.Empty;
+    public int? DurationSeconds { get; set; }
+    public long SizeBytes { get; set; }
+    public DateTimeOffset ModifiedAt { get; set; }
+    public DateTimeOffset IndexedAt { get; set; }
+    public bool MetadataEdited { get; set; }
+    /// <summary>
+    /// When the Deezer lookup last ran for this song, whether it matched or not.
+    /// Nil means it was never tried; a recent value keeps imports from asking
+    /// about the same no-match songs again.
+    /// </summary>
+    public DateTimeOffset? MetadataLookupAt { get; set; }
+    public ICollection<PlaylistSong> Playlists { get; } = new List<PlaylistSong>();
+    public ICollection<LikedSong> Likes { get; } = new List<LikedSong>();
+}

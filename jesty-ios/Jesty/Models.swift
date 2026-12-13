@@ -1,0 +1,861 @@
+import Foundation
+import CryptoKit
+
+struct AuthTokens: Codable, Equatable {
+    let userId: UUID
+    let username: String
+    let accessToken: String
+    let accessTokenExpiresAt: Date
+    let refreshToken: String
+    let refreshTokenExpiresAt: Date
+    let role: String
+}
+
+struct RegistrationStatus: Codable, Equatable {
+    let registrationOpen: Bool
+    let requiresInvite: Bool
+}
+
+struct ServerUpdateStatus: Codable, Equatable {
+    let supported: Bool
+    let available: Bool
+    let currentRevision: String?
+    let latestRevision: String?
+    let branch: String?
+    let reason: String?
+    let updateRunning: Bool
+    let partyRunning: Bool
+}
+
+/// Cheap local-only check used while the server is updating.
+struct ServerUpdateState: Codable {
+    let supported: Bool
+    let available: Bool
+    let currentRevision: String?
+    let latestRevision: String?
+    let updateRunning: Bool
+}
+
+struct Song: Codable, Identifiable, Hashable {
+    let id: UUID
+    let title: String
+    let artist: String?
+    let album: String?
+    let genre: String?
+    let year: Int?
+    let filePath: String
+    let format: String
+    let durationSeconds: Int?
+    let sizeBytes: Int64
+    let modifiedAt: Date
+    let indexedAt: Date
+}
+
+// MARK: - Internet radio
+
+struct RadioStation: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let streamUrl: String
+    let favicon: String?
+    let tags: String?
+    let country: String?
+    let countryCode: String?
+    let language: String?
+    let bitrate: Int
+    let codec: String?
+    let hls: Bool
+
+    /// "Romania · jazz, chillout · 128 kbps", the same summary the web page shows.
+    var meta: String {
+        var parts: [String] = []
+        if let country, !country.isEmpty {
+            parts.append(country)
+        }
+        if let tags {
+            let top = tags
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+                .prefix(3)
+                .joined(separator: ", ")
+            if !top.isEmpty {
+                parts.append(top)
+            }
+        }
+        if bitrate > 0 {
+            parts.append("\(bitrate) kbps")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// A synthetic library song so the shared player bar and now-playing sheet
+    /// can display a live stream that has no row in the library.
+    var playerSong: Song {
+        Song(
+            id: stableId,
+            title: name,
+            artist: meta.isEmpty ? "Internet radio" : meta,
+            album: "Internet radio",
+            genre: nil,
+            year: nil,
+            filePath: streamUrl,
+            format: (codec?.isEmpty == false ? codec : nil) ?? "stream",
+            durationSeconds: nil,
+            sizeBytes: 0,
+            modifiedAt: .now,
+            indexedAt: .now
+        )
+    }
+
+    private var stableId: UUID {
+        if let parsed = UUID(uuidString: id) {
+            return parsed
+        }
+        let digest = SHA256.hash(data: Data(id.utf8))
+        let bytes = Array(digest.prefix(16))
+        let tuple = (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        )
+        return UUID(uuid: tuple)
+    }
+}
+
+struct RadioCountry: Codable, Identifiable, Hashable {
+    let code: String
+    let name: String
+    let stationCount: Int
+
+    var id: String { code }
+}
+
+struct PlaylistSummary: Codable, Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let createdAt: Date
+    let updatedAt: Date
+    let songCount: Int
+    let hasCover: Bool
+    let ownerUsername: String?
+    let isOwner: Bool?
+    let isShared: Bool?
+    /// Optional so a client can still talk to a server from before visibility
+    /// existed; a missing value means public.
+    let isPublic: Bool?
+}
+
+// MARK: - Playlists shared by a synced server
+
+struct SharedPlaylistInfo: Codable, Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let peerName: String
+    let songCount: Int
+    let availableSongCount: Int
+    let imported: Bool
+    let localPlaylistId: UUID?
+    let dismissed: Bool
+}
+
+struct SharedPlaylistTrack: Codable, Hashable, Identifiable {
+    let songId: UUID?
+    let title: String
+    let artist: String?
+    let album: String?
+    let durationSeconds: Int?
+    let available: Bool
+
+    var id: String { "\(songId?.uuidString ?? "-")-\(title)-\(album ?? "")" }
+}
+
+struct SharedPlaylistDetails: Codable, Identifiable {
+    let id: UUID
+    let name: String
+    let peerName: String
+    let songCount: Int
+    let availableSongCount: Int
+    let imported: Bool
+    let localPlaylistId: UUID?
+    let dismissed: Bool
+    let songs: [SharedPlaylistTrack]
+}
+
+struct SharedPlaylistImportResult: Codable {
+    let playlistId: UUID
+    let name: String
+    let songCount: Int
+}
+
+struct PlaylistMemberInfo: Codable, Identifiable, Hashable {
+    let userId: UUID
+    let username: String
+    let hasAvatar: Bool
+    let isOwner: Bool
+
+    var id: UUID { userId }
+}
+
+struct PlaylistDetails: Codable, Identifiable {
+    let id: UUID
+    let name: String
+    let createdAt: Date
+    let updatedAt: Date
+    let hasCover: Bool
+    let songs: [Song]
+    let ownerUserId: UUID?
+    let ownerUsername: String?
+    let isOwner: Bool?
+    let canEdit: Bool?
+    let members: [PlaylistMemberInfo]?
+    let isPublic: Bool?
+}
+
+struct PlaybackTicket: Codable {
+    let streamUrl: String
+    let expiresAt: Date
+    let ticket: String?
+}
+
+struct ServerSettings: Codable {
+    let requireInvite: Bool
+}
+
+/// Where a phone should point to reach this server, plus the invite code it needs
+/// when invitations are required. Mirrors the server's `ServerConnectInfo`.
+struct ServerConnectInfo: Codable {
+    let url: String
+    let inviteCode: String?
+    let requireInvite: Bool
+}
+
+// MARK: - Listening parties
+
+struct PartyMemberInfo: Codable, Identifiable, Hashable {
+    let userId: UUID
+    let username: String
+    let isHost: Bool
+    let hasAvatar: Bool
+    let joinedAt: Date
+
+    var id: UUID { userId }
+}
+
+struct PartyRequestInfo: Codable, Identifiable, Hashable {
+    let id: UUID
+    let songId: UUID
+    let mode: String
+    let requestedByUserId: UUID
+    let requestedByUsername: String
+    let createdAt: Date
+}
+
+struct PartyCommandInfo: Codable, Identifiable, Hashable {
+    let id: UUID
+    let action: String
+    let songId: UUID?
+    let queue: [UUID]?
+    let queueIndex: Int?
+    let positionSeconds: Double?
+    let requestedByUserId: UUID
+    let requestedByUsername: String
+    let createdAt: Date
+}
+
+struct PartyCommandInput: Codable {
+    let action: String
+    let songId: UUID?
+    let queue: [UUID]?
+    let queueIndex: Int?
+    let positionSeconds: Double?
+}
+
+enum PartyCommandAction: String {
+    case next
+    case previous
+    case play
+    case pause
+    case seek
+    case playSong
+    /// Put a song right after the one playing; the host applies it.
+    case queueNext
+    /// Append a song to the shared queue; the host applies it.
+    case queueEnd
+    /// Move a queued song to another position; the host applies it.
+    case queueMove
+}
+
+struct PartyState: Codable, Identifiable {
+    let id: UUID
+    let code: String
+    let hostUserId: UUID
+    let hostUsername: String
+    let hostClientId: String
+    let members: [PartyMemberInfo]
+    let songId: UUID?
+    let queue: [UUID]
+    let queueIndex: Int
+    let queueName: String?
+    let positionSeconds: Double
+    let isPlaying: Bool
+    let requests: [PartyRequestInfo]
+    let updatedAt: Date
+    /// Optional so a client can still talk to a server from before playback
+    /// commands existed; a missing value means no pending transport changes.
+    let commands: [PartyCommandInfo]?
+}
+
+struct PartyPlaybackUpdate: Codable {
+    let songId: UUID?
+    let queue: [UUID]
+    let queueIndex: Int
+    let queueName: String?
+    let positionSeconds: Double
+    let isPlaying: Bool
+}
+
+enum PartySongMode: String {
+    case next
+    case end
+}
+
+struct LibraryLocation: Codable {
+    let path: String
+    let defaultPath: String
+    let configurable: Bool
+}
+
+struct PresenceRequest: Codable {
+    let songId: UUID?
+    let isPlaying: Bool
+    let clientId: String
+    let radioName: String?
+    let radioDetail: String?
+    let deviceName: String?
+}
+
+struct PresenceAck: Codable {
+    let shouldPause: Bool
+}
+
+struct SongLyrics: Codable {
+    let syncedLyrics: String?
+    let plainLyrics: String?
+    let instrumental: Bool
+    let source: String
+}
+
+struct ActivityUser: Codable, Identifiable, Hashable {
+    let userId: UUID
+    let username: String
+    let role: String
+    let songId: UUID?
+    let songTitle: String?
+    let songArtist: String?
+    let hasAvatar: Bool
+
+    var id: UUID { userId }
+}
+
+/// A lightweight account row from the search bar; it does not include the
+/// playing state detail that the online Friends list has.
+struct UserSearchResult: Codable, Identifiable, Hashable {
+    let userId: UUID
+    let username: String
+    let role: String
+    let hasAvatar: Bool
+    let isOnline: Bool
+
+    var id: UUID { userId }
+}
+
+struct FavoriteArtist: Codable, Hashable {
+    let name: String
+    let playCount: Int
+}
+
+struct RecentPlay: Codable, Identifiable, Hashable {
+    let song: Song
+    let playedAt: Date
+
+    var id: String { "\(song.id)-\(playedAt.timeIntervalSince1970)" }
+}
+
+struct PublicUserProfile: Codable, Identifiable {
+    let userId: UUID
+    let username: String
+    let role: String
+    let createdAt: Date
+    let lastSeenAt: Date?
+    let isOnline: Bool
+    let hasAvatar: Bool
+    let currentSong: Song?
+    let playlistCount: Int
+    let likedSongCount: Int
+    let playCount: Int
+    let playlists: [PlaylistSummary]
+    let recentPlays: [RecentPlay]
+    let favoriteArtists: [FavoriteArtist]
+
+    var id: UUID { userId }
+}
+
+struct HomeData: Codable {
+    let recommended: [Recommendation]
+    let recentlyPlayed: [Song]
+    let recommendedAlbums: [AlbumRecommendation]?
+    /// Tracks other listeners play that this listener has not heard yet.
+    let community: [Recommendation]?
+    let genres: [String]?
+    let yearMin: Int?
+    let yearMax: Int?
+    let analyzedSongs: Int?
+}
+
+enum HomePreset: String, CaseIterable, Identifiable {
+    case forYou = "for-you"
+    case rightNow = "right-now"
+    case rediscover
+    case deepCuts = "deep-cuts"
+    case fresh
+
+    var id: String { rawValue }
+}
+
+struct HomeFilters: Equatable {
+    var preset: HomePreset = .forYou
+    var familiarity: Double = 0.5
+    var hideRecent = false
+    var likedArtistsOnly = false
+    var genre: String?
+    var yearFrom: Int?
+    var yearTo: Int?
+    var energy: Double?
+    var valence: Double?
+}
+
+/// A new album or EP by an artist this listener plays, from the server's daily
+/// release check. `releaseDate` stays a `yyyy-MM-dd` string so the day does not
+/// shift with the time zone.
+struct ReleaseNotification: Codable, Identifiable {
+    let artist: String
+    let album: String
+    let releaseDate: String?
+    let recordType: String
+    let coverUrl: String?
+    let url: String?
+
+    var id: String { "\(artist)|\(album)" }
+}
+
+/// The newest release date this account has opened the bell on, shared by every
+/// device so clearing the badge on the phone clears it on the web too.
+struct ReleaseSeenState: Codable {
+    let seenDate: String?
+}
+
+struct AudioAnalysisStatus: Codable {
+    let running: Bool
+    let processed: Int
+    let total: Int
+    let analyzed: Int
+    let message: String?
+    let startedAt: Date
+    let finishedAt: Date?
+}
+
+struct GenreMatch: Codable, Identifiable {
+    let songId: UUID
+    let title: String
+    let artist: String?
+    let album: String?
+    let genre: String?
+    let cover: Bool
+    let moved: Bool?
+    let previousTitle: String?
+
+    var id: String { "\(songId)-\(title)" }
+}
+
+struct GenreLookupStatus: Codable {
+    let running: Bool
+    let processed: Int
+    let total: Int
+    let tagged: Int
+    let message: String?
+    let startedAt: Date
+    let finishedAt: Date?
+    let matches: [GenreMatch]?
+}
+
+enum RecommendationFeedbackKind: String, Codable {
+    case more
+    case less
+}
+
+struct RecommendationFeedbackRequest: Encodable {
+    let songId: UUID
+    let kind: String
+}
+
+/// Asks the recommendation radio for tracks that continue a queue. `exclude`
+/// holds the songs already queued, so the answer does not repeat them;
+/// `seedSongId` is the track the queue started from, and `filters` are the Home
+/// controls, applied to the radio too.
+struct RadioRecommendationRequest: Encodable {
+    let exclude: [UUID]
+    let count: Int
+    let seedSongId: UUID?
+    let filters: RadioRecommendationFilters?
+    /// When this station started, so the server's live window begins there.
+    let stationStartedAt: Date?
+}
+
+/// The recommendation controls sent with a radio request. Optional fields are
+/// only encoded when the listener picked them.
+struct RadioRecommendationFilters: Encodable {
+    let preset: String
+    let familiarity: Double
+    let hideRecent: Bool
+    let likedArtistsOnly: Bool
+    let genre: String?
+    let yearFrom: Int?
+    let yearTo: Int?
+    let energy: Double?
+    let valence: Double?
+
+    init(home: HomeFilters) {
+        let trimmedGenre = home.genre?.trimmingCharacters(in: .whitespacesAndNewlines)
+        preset = home.preset.rawValue
+        familiarity = home.familiarity
+        hideRecent = home.hideRecent
+        likedArtistsOnly = home.likedArtistsOnly
+        genre = trimmedGenre?.isEmpty == false ? trimmedGenre : nil
+        yearFrom = home.yearFrom
+        yearTo = home.yearTo
+        energy = home.energy
+        valence = home.valence
+    }
+}
+
+// MARK: - Artists
+
+struct ArtistAlbumInfo: Codable, Identifiable, Hashable {
+    let title: String
+    let coverUrl: String?
+    let releaseDate: String?
+    let recordType: String
+    let link: String?
+
+    var id: String { "\(title)|\(recordType)|\(releaseDate ?? "")" }
+
+    /// "2024" when Deezer knows the release date.
+    var year: String? {
+        guard let releaseDate, releaseDate.count >= 4 else { return nil }
+        return String(releaseDate.prefix(4))
+    }
+
+    var typeLabel: String {
+        switch recordType {
+        case "single": return "Single"
+        case "ep": return "EP"
+        default: return "Album"
+        }
+    }
+}
+
+struct ArtistProfile: Codable {
+    let name: String
+    let pictureUrl: String?
+    let deezerUrl: String?
+    let fans: Int?
+    let albums: [ArtistAlbumInfo]
+}
+
+struct AlbumRecommendation: Codable, Identifiable {
+    let album: String
+    let artist: String?
+    let coverSongId: UUID
+    let reason: String
+    let songs: [Song]
+
+    var id: String { "\(album)|\(artist ?? "")" }
+
+    /// Builds the album sheet from the songs already in the library, grouping
+    /// them by album name the same way the server does.
+    static func fromLibrary(song: Song, songs: [Song]) -> AlbumRecommendation? {
+        guard let album = song.album?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !album.isEmpty else {
+            return nil
+        }
+        let tracks = songs.filter { candidate in
+            (candidate.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare(album) == .orderedSame
+        }
+        .sorted { $0.filePath.localizedCaseInsensitiveCompare($1.filePath) == .orderedAscending }
+        guard let cover = tracks.first else {
+            return nil
+        }
+        return AlbumRecommendation(
+            album: album,
+            artist: resolveArtist(tracks),
+            coverSongId: cover.id,
+            reason: "",
+            songs: tracks
+        )
+    }
+
+    /// The artist(s) credited on every track of the release. A guest that only
+    /// appears on a few tracks is dropped, so an album by one artist with
+    /// features is not labelled "Various artists"; a compilation where no artist
+    /// spans the album keeps that label, and a two-artist split names both.
+    static func resolveArtist(_ songs: [Song]) -> String? {
+        let firstRaw = songs
+            .compactMap { $0.artist?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+        guard let firstRaw else { return nil }
+
+        let firstNames = splitArtistNames(firstRaw)
+        if firstNames.isEmpty { return firstRaw }
+
+        var common: Set<String>?
+        var credited: [String] = []
+        var creditedKeys = Set<String>()
+        for song in songs {
+            let names = splitArtistNames(song.artist)
+            if names.isEmpty { continue }
+
+            for name in names {
+                if creditedKeys.insert(name.lowercased()).inserted {
+                    credited.append(name)
+                }
+            }
+
+            let keys = Set(names.map { $0.lowercased() })
+            if let current = common {
+                common = current.intersection(keys)
+            } else {
+                common = keys
+            }
+        }
+
+        if let common, !common.isEmpty {
+            // The first track already lists exactly the shared names: keep its
+            // original spelling and separators ("Earth, Wind & Fire").
+            if common == Set(firstNames.map { $0.lowercased() }) {
+                return firstRaw
+            }
+
+            // Keep the lead artist's own punctuation when only a featured guest
+            // was dropped ("Tyler, The Creator feat. X").
+            if let lead = featuredLead(firstRaw) {
+                let leadNames = splitArtistNames(lead)
+                if leadNames.count == common.count,
+                   leadNames.allSatisfy({ common.contains($0.lowercased()) }) {
+                    return lead
+                }
+            }
+
+            return firstNames
+                .filter { common.contains($0.lowercased()) }
+                .joined(separator: " & ")
+        }
+
+        switch credited.count {
+        case 0: return nil
+        case 1: return credited[0]
+        case 2: return "\(credited[0]) & \(credited[1])"
+        default: return "Various artists"
+        }
+    }
+
+    /// The part before "feat."/"ft."/"with", so a guest does not force the lead
+    /// credit to lose its punctuation.
+    private static func featuredLead(_ artist: String) -> String? {
+        guard let regex = try? NSRegularExpression(
+            pattern: "\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+",
+            options: [.caseInsensitive]
+        ) else {
+            return nil
+        }
+        let range = NSRange(artist.startIndex..<artist.endIndex, in: artist)
+        guard let match = regex.firstMatch(in: artist, range: range),
+              let matchRange = Range(match.range, in: artist) else {
+            return nil
+        }
+        let lead = String(artist[..<matchRange.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " ,&;"))
+        return lead.isEmpty ? nil : lead
+    }
+
+    private static func splitArtistNames(_ artist: String?) -> [String] {
+        guard let value = artist?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return []
+        }
+        guard let regex = try? NSRegularExpression(
+            pattern: "\\s*(?:&|,|;|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)\\s*",
+            options: [.caseInsensitive]
+        ) else {
+            return [value]
+        }
+
+        var names: [String] = []
+        var cursor = value.startIndex
+        let fullRange = NSRange(value.startIndex..<value.endIndex, in: value)
+        for match in regex.matches(in: value, range: fullRange) {
+            guard let range = Range(match.range, in: value) else { continue }
+            let piece = value[cursor..<range.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !piece.isEmpty { names.append(piece) }
+            cursor = range.upperBound
+        }
+        let tail = value[cursor...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { names.append(tail) }
+
+        var seen = Set<String>()
+        return names.filter { seen.insert($0.lowercased()).inserted }
+    }
+}
+
+struct Recommendation: Codable, Identifiable, Hashable {
+    let song: Song
+    let reason: String
+
+    var id: UUID { song.id }
+}
+
+struct ScanResult: Codable {
+    let discoveredCount: Int
+    let addedCount: Int
+    let updatedCount: Int
+    let removedCount: Int
+}
+
+struct ImportedAudioFile: Sendable {
+    let name: String
+    let contentType: String
+    let data: Data
+}
+
+struct AccountProfile: Codable {
+    let userId: UUID
+    let username: String
+    let email: String?
+    let role: String
+    let hasAvatar: Bool
+}
+
+struct Invite: Codable, Identifiable, Hashable {
+    let id: UUID
+    let code: String
+    let note: String?
+    let createdAt: Date
+    let expiresAt: Date?
+    let maxUses: Int?
+    let useCount: Int
+    let lastUsedAt: Date?
+    let lastUsedByUsername: String?
+}
+
+struct CreateInviteRequest: Codable {
+    let note: String?
+    let expiresInDays: Int?
+    let maxUses: Int?
+}
+
+struct UpdateSongRequest: Codable {
+    let title: String
+    let artist: String?
+    let album: String?
+}
+
+enum JestyJSON {
+    /// A fresh decoder per call: unlike the old shared instance, this cannot race
+    /// when the library loads several endpoints concurrently.
+    static var decoder: JSONDecoder { makeDecoder() }
+
+    /// Tokens are persisted by the app, so the encoder has to match the decoder's
+    /// date format. The default encoder wrote numbers that the decoder rejected,
+    /// which logged the user out on every cold launch.
+    static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let value = try container.decode(String.self)
+            if let date = parseDate(value) {
+                return date
+            }
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Invalid date: \(value)"
+            )
+        }
+        return decoder
+    }
+
+    /// The server writes .NET <c>DateTimeOffset</c> values such as
+    /// <c>2026-12-07T12:34:56.1234567+00:00</c>: fractional seconds with up to
+    /// seven digits and a colon in the offset. A fresh formatter per call is
+    /// thread-safe (the old shared static one was not), and the fallbacks cover the
+    /// colonless and fractional variants.
+    private static func parseDate(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) {
+            return date
+        }
+
+        formatter.formatOptions = [.withInternetDateTime]
+        if let date = formatter.date(from: value) {
+            return date
+        }
+
+        if let trimmed = truncateFraction(value) {
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: trimmed) {
+                return date
+            }
+        }
+
+        if let date = try? Date.ISO8601FormatStyle(timeZoneSeparator: .colon).parse(value) {
+            return date
+        }
+        if let date = try? Date.ISO8601FormatStyle().parse(value) {
+            return date
+        }
+
+        return nil
+    }
+
+    /// Keeps the first three fractional digits, which the ISO parser accepts even
+    /// though .NET emits up to seven.
+    private static func truncateFraction(_ value: String) -> String? {
+        guard let dot = value.firstIndex(of: ".") else {
+            return nil
+        }
+
+        var end = value.index(after: dot)
+        var digits = 0
+        while end < value.endIndex, value[end].isNumber {
+            digits += 1
+            end = value.index(after: end)
+        }
+
+        guard digits > 3 else {
+            return nil
+        }
+
+        let keepEnd = value.index(dot, offsetBy: 4)
+        return String(value[value.startIndex..<keepEnd]) + String(value[end...])
+    }
+}

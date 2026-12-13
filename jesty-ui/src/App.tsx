@@ -1,0 +1,7583 @@
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent as ReactMouseEvent, type Ref, type RefObject } from 'react'
+import {
+  ApiError,
+  addPlaylistMember,
+  addSongToPlaylist,
+  cancelAudioAnalysis,
+  changeAccountPassword,
+  createPlaylist,
+  deleteAvatar,
+  deleteCollectionCover,
+  deleteSong,
+  deletePlaylist,
+  deletePlaylistCover,
+  getAccountProfile,
+  getAudioAnalysis,
+  getCollectionCoverState,
+  getDevices,
+  getHome,
+  getGenreLookup,
+  getServerUpdateState,
+  getSimilarSongs,
+  getRadioRecommendations,
+  getSharedPlaylists,
+  getLikedSongs,
+  getLibraryRoot,
+  getPlaybackTicket,
+  getPlaylist,
+  getPlaylists,
+  getSongs,
+  getUnreadMessageCount,
+  playbackUrlFor,
+  importSongs,
+  leavePlaylist,
+  login,
+  likeSong,
+  logout,
+  recordPlay,
+  recordListened,
+  removeSongFromPlaylist,
+  refreshTokens,
+  rememberAuthTokens,
+  registerAccount,
+  removePlaylistMember,
+  scanSongsIfNeeded,
+  searchUsers,
+  sendPresence,
+  sendRecommendationFeedback,
+  setPlaylistVisibility,
+  transferPlayback,
+  updateAccountEmail,
+  updateSong,
+  uploadAvatar,
+  uploadCollectionCover,
+  uploadPlaylistCover,
+  unlikeSong,
+  type AuthTokens,
+  type AccountProfile,
+  type AudioAnalysisStatus,
+  type CollectionCoverScope,
+  type DeviceCommand,
+  type DeviceInfo,
+  type DevicesResponse,
+  type GenreLookupStatus,
+  type GenreMatch,
+  type HomeData,
+  type HomeFilters,
+  type MessagePerson,
+  type RecommendationFeedback,
+  type SongEdit,
+  type PlaylistDetails,
+  type PlaylistSummary,
+  type PlayResult,
+  type RadioStation,
+  type Song,
+  type SharedPlaylistInfo,
+  type UserSearchResult,
+  type PlayStart,
+  type PartySongMode,
+  type PartyCommandInfo,
+  type PartyCommandInput,
+  type WithAccessToken,
+} from './api'
+import { apiUrl, getServerUrl, rememberUsername, setServerUrl } from './serverUrl'
+import { checkDesktopUpdate, installDesktopUpdate, type DesktopUpdateCheck } from './desktopUpdate'
+import { Icon } from './Icon'
+import { JestyLogo, JestySplash } from './Logo'
+import { Lyrics } from './Lyrics'
+import { reportPlaybackTime } from './playbackClock'
+import {
+  clearMediaSession,
+  setMediaSessionHandlers,
+  setMediaSessionPlaybackState,
+  setMediaSessionPosition,
+  setMediaSessionTrack,
+} from './mediaSession'
+import { CoverArt } from './CoverArt'
+import { resolveAlbumArtist } from './albumArtist'
+import { LoginScreen, type AuthMode, type Theme } from './AuthScreen'
+import { ProfilePage } from './ProfilePage'
+import { ServerActivity } from './ServerActivity'
+import { SongContextMenu } from './SongContextMenu'
+import { createId, getClientId } from './clientId'
+import { getDeviceName } from './deviceName'
+import { UserProfileDialog } from './UserProfileDialog'
+import { Avatar } from './Avatar'
+import { clearAvatarCache } from './avatarCache'
+import {
+  clearCovers,
+  coverKeys,
+  getCachedMediaArtwork,
+  invalidateCovers,
+  loadMediaArtwork,
+  loadSongCover,
+} from './coverCache'
+import {
+  audioPrefetchAhead,
+  audioPrefetchBehind,
+  clearAudioCache,
+  getCachedAudioUrl,
+  loadCachedAudioUrl,
+  markPlayingSong,
+  storeCachedAudio,
+} from './audioCache'
+import { nativeMediaAvailable, syncNativeMediaPosition, syncNativeMediaState } from './nativeMedia'
+import { PartyDialog } from './PartyDialog'
+import { useParty } from './useParty'
+import { useOfflineDownloads } from './offlineDownloads'
+import { useDismissableMenus } from './menus'
+import {
+  currentServerKey,
+  getOfflinePlaylist,
+  getOfflinePlaylists,
+  getOfflineSongs,
+  getOfflineSummaries,
+  isSongDownloaded,
+  offlineDownloadsSupported,
+  offlinePlaylistDetails,
+  offlineSongUrl,
+  removeOfflinePlaylist,
+} from './offline'
+import {
+  forgetPendingPlays,
+  pendingPlays,
+  queuePendingPlay,
+} from './pendingPlays'
+import { HomeView } from './HomeView'
+import { MessagesView } from './MessagesView'
+import { QuickChat } from './QuickChat'
+import { ShareDialog, type ShareTarget } from './ShareDialog'
+import { formatReleaseDate, useReleaseNotifications } from './notifications'
+import { AlbumDialog, type AlbumView } from './AlbumDialog'
+import { SimilarSongsDialog } from './SimilarSongsDialog'
+import { SwipeableSongRow } from './SongSwipe'
+import { RadioPage } from './RadioPage'
+import { EditSongDialog } from './EditSongDialog'
+import { SharedPlaylistsDialog } from './SharedPlaylistsDialog'
+import { ArtistDialog } from './ArtistDialog'
+import { primaryArtist, splitArtistCredit } from './artists'
+import { PlaylistCover, CollectionCover } from './PlaylistCover'
+import { DevicesMenu } from './DevicesMenu'
+import './App.css'
+
+type SongSortField = 'title' | 'album' | 'added'
+const pageSize = 30
+/** How many recommendations the radio keeps queued after the current song. */
+const RADIO_TAIL = 10
+const defaultHomeFilters: HomeFilters = {
+  preset: 'for-you',
+  familiarity: 0.5,
+  hideRecent: false,
+  likedArtistsOnly: false,
+  genre: null,
+  yearFrom: null,
+  yearTo: null,
+  energy: null,
+  valence: null,
+}
+
+/** The Up Next tuner: one tap reshapes the radio from the track that is playing. */
+type UpNextTuner = 'all' | 'similar' | 'familiar' | 'discover' | 'chill' | 'upbeat'
+
+/** The Up Next tuner: one tap reshapes the radio from the track that is playing. */
+const upNextTuners: { id: UpNextTuner; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'similar', label: 'Similar' },
+  { id: 'familiar', label: 'Familiar' },
+  { id: 'discover', label: 'Discover' },
+  { id: 'chill', label: 'Chill' },
+  { id: 'upbeat', label: 'Upbeat' },
+]
+
+/** Only the tuner's own knobs change; the rest of the mix the user picked stays. */
+const upNextFilters = (filters: HomeFilters, tuner: UpNextTuner): HomeFilters => {
+  switch (tuner) {
+    case 'similar':
+      // The similar queue comes from the sound-alike endpoint instead of these
+      // knobs, but the rest of the Home mix still applies when the radio resumes.
+      return filters
+    case 'familiar':
+      return { ...filters, familiarity: 1 }
+    case 'discover':
+      return { ...filters, familiarity: 0 }
+    case 'chill':
+      return { ...filters, energy: 0.3, valence: 0.4 }
+    case 'upbeat':
+      return { ...filters, energy: 0.85, valence: 0.7 }
+    default:
+      return filters
+  }
+}
+const isPlaylistCollection = (collection: string) =>
+  !['home', 'library', 'liked', 'radio'].includes(collection)
+
+const RADIO_SONG_PREFIX = 'radio:'
+
+/** Internet radio streams through a synthetic Song so it can reuse the player. */
+const isRadioSong = (song: Song | null | undefined): boolean =>
+  song?.id.startsWith(RADIO_SONG_PREFIX) ?? false
+const emptySongs: Song[] = []
+const supportedAudioExtensions = new Set(['.aac', '.flac', '.m4a', '.mp3', '.ogg', '.opus', '.wav'])
+const maximumImportSizeBytes = 250_000_000
+
+const sessionKey = 'jesty-session'
+const themeKey = 'jesty-theme'
+const activityKey = 'jesty-show-activity'
+const volumeKey = 'jesty-volume'
+const sidebarModeKey = 'jesty-sidebar-mode'
+
+/** Width at which the desktop sidebar folds into its icon rail on its own. */
+const sidebarRailQuery = '(max-width: 1100px)'
+
+const desktopShell =
+  (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
+  || '__TAURI_INTERNALS__' in window
+
+// The desktop shell overlays the macOS traffic lights on the webview, so the
+// sidebar needs some extra room at the top for them.
+if (desktopShell) {
+  document.documentElement.dataset.desktop = 'true'
+}
+
+/** A transparent strip that lets the user drag the desktop window. */
+function startWindowDrag(event: ReactMouseEvent<HTMLElement>) {
+  if (!desktopShell || event.button !== 0) return
+  // Only start the native drag when the background itself was pressed, not a
+  // button/input inside it.
+  if (event.target !== event.currentTarget) return
+  const internals = (window as unknown as {
+    __TAURI_INTERNALS__?: {
+      invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>
+    }
+  }).__TAURI_INTERNALS__
+  void internals?.invoke?.('plugin:window|start_dragging', { label: 'main' })
+}
+
+function WindowDragRegion() {
+  return (
+    <div
+      className="window-drag-region"
+      data-tauri-drag-region
+      onMouseDown={startWindowDrag}
+    />
+  )
+}
+
+/**
+ * The session lives in localStorage so closing the tab, the browser or the
+ * desktop window no longer signs the user out; it is only dropped on sign out.
+ * Private mode and locked-down webviews can refuse it, so sessionStorage is the
+ * fallback for the lifetime of the current tab.
+ */
+function sessionArea(): Storage {
+  try {
+    // Probe first: localStorage can be unavailable (private mode, storage off).
+    localStorage.setItem('__jesty_probe__', '1')
+    localStorage.removeItem('__jesty_probe__')
+    return localStorage
+  } catch {
+    return sessionStorage
+  }
+}
+
+function readSession(): AuthTokens | null {
+  try {
+    // Older builds kept the session in sessionStorage; still honour it so an
+    // upgrade does not sign anybody out.
+    const saved = sessionArea().getItem(sessionKey) ?? sessionStorage.getItem(sessionKey)
+    if (!saved) return null
+    const tokens = JSON.parse(saved) as AuthTokens
+    // Sessions stored before roles existed have no role; treat them as plain users until
+    // the first token refresh (see the effect in App) fetches the real one.
+    return { ...tokens, role: tokens.role === 'admin' ? 'admin' : 'user' }
+  } catch {
+    return null
+  }
+}
+
+function sessionNeedsRoleRefresh(): boolean {
+  try {
+    const saved = sessionArea().getItem(sessionKey) ?? sessionStorage.getItem(sessionKey)
+    return saved !== null && !('role' in (JSON.parse(saved) as object))
+  } catch {
+    return false
+  }
+}
+
+function readTheme(): Theme {
+  return localStorage.getItem(themeKey) === 'light' ? 'light' : 'dark'
+}
+
+function readShowActivity(): boolean {
+  try {
+    return localStorage.getItem(activityKey) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+/** The volume the player starts at; 0..1, resetting to full when unreadable. */
+function readVolume(): number {
+  try {
+    const raw = localStorage.getItem(volumeKey)
+    if (raw === null) return 1
+    const stored = Number(raw)
+    return Number.isFinite(stored) && stored > 0 && stored <= 1 ? stored : 1
+  } catch {
+    return 1
+  }
+}
+
+/** 'auto' follows the window width; the others are the user's own choice. */
+type SidebarMode = 'auto' | 'open' | 'rail'
+
+function readSidebarMode(): SidebarMode {
+  try {
+    const stored = localStorage.getItem(sidebarModeKey)
+    return stored === 'open' || stored === 'rail' ? stored : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+function windowIsNarrow(): boolean {
+  return typeof window.matchMedia === 'function'
+    && window.matchMedia(sidebarRailQuery).matches
+}
+
+function getFolderName(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean)
+  return parts.at(-2) ?? 'Local file'
+}
+
+/** True when the file sits directly in the library root, not in an album folder. */
+function isInLibraryRoot(filePath: string, libraryRoot: string): boolean {
+  if (!libraryRoot) return false
+  const normalize = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const parts = filePath.replace(/\\/g, '/').split('/')
+  parts.pop()
+  return normalize(parts.join('/')) === normalize(libraryRoot)
+}
+
+function getSongBylineParts(
+  song: Song,
+  playlistNames: ReadonlySet<string>,
+  libraryRoot = '',
+): { artist: string; suffix: string } {
+  const artist = song.artist || 'Unknown artist'
+  const folder = getFolderName(song.filePath)
+  const folderIsAlbum = folder.localeCompare(song.album ?? '', undefined, { sensitivity: 'base' }) === 0
+  // "Unknown Album" is the neutral folder for untagged files, a folder named
+  // after a playlist is what older library layouts produced, and a file
+  // loose in the library root has no album folder to name; all three are noise
+  // next to the album and artist columns.
+  const folderIsPlaylist = playlistNames.has(folder.toLocaleLowerCase())
+  const folderIsRoot = isInLibraryRoot(song.filePath, libraryRoot)
+  const hidden = folder === 'Local file'
+      || folder === 'Unknown Album'
+      || folderIsAlbum
+      || folderIsPlaylist
+      || folderIsRoot
+  return { artist, suffix: hidden ? '' : ` · ${folder}` }
+}
+
+function getSongByline(
+  song: Song,
+  playlistNames: ReadonlySet<string>,
+  libraryRoot = '',
+): string {
+  const { artist, suffix } = getSongBylineParts(song, playlistNames, libraryRoot)
+  return `${artist}${suffix}`
+}
+
+function compareSongs(left: Song, right: Song): number {
+  return left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
+    || (left.artist ?? '').localeCompare(right.artist ?? '', undefined, { sensitivity: 'base', numeric: true })
+    || (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
+    || left.filePath.localeCompare(right.filePath, undefined, { sensitivity: 'base', numeric: true })
+}
+
+function shuffleSongs(songs: Song[]): Song[] {
+  const next = [...songs]
+  for (let index = next.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1))
+    const current = next[index]
+    const swap = next[swapIndex]
+    if (current === undefined || swap === undefined) continue
+    next[index] = swap
+    next[swapIndex] = current
+  }
+  return next
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return 'Unknown size'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  let value = bytes
+  let unitIndex = 0
+  while (value >= 1000 && unitIndex < units.length - 1) {
+    value /= 1000
+    unitIndex += 1
+  }
+  const formattedValue = unitIndex === 0
+    ? Math.round(value).toString()
+    : Number(value.toFixed(1)).toString()
+  return `${formattedValue} ${units[unitIndex]}`
+}
+
+/** Identifies a dropped file so the same song is not added twice. */
+function fileKey(file: File): string {
+  return `${file.name}:${file.size}:${file.lastModified}`
+}
+
+function formatPlaylistDuration(totalSeconds: number): string {
+  if (totalSeconds === 0) return '0 min'
+
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) return minutes > 0 ? `${hours} hr ${minutes} min` : `${hours} hr`
+  if (minutes > 0) return seconds > 0 ? `${minutes} min ${seconds} sec` : `${minutes} min`
+  return `${seconds} sec`
+}
+
+type DesktopUpdatePhase =
+  | { phase: 'idle' }
+  | { phase: 'checking' }
+  | { phase: 'current' }
+  | { phase: 'available'; version: string }
+  | { phase: 'installing' }
+  | { phase: 'error'; message: string }
+  | { phase: 'unsupported' }
+
+function updatePhaseFrom(status: DesktopUpdateCheck | null): DesktopUpdatePhase {
+  if (!status || !status.supported) return { phase: 'unsupported' }
+  if (status.available) return { phase: 'available', version: status.version ?? '' }
+  if (status.error) return { phase: 'error', message: status.error }
+  return { phase: 'current' }
+}
+
+function MetadataBanner({
+  job,
+  notice,
+  matchCount,
+  onShowMatches,
+}: {
+  job: GenreLookupStatus | null
+  notice: string | null
+  matchCount: number
+  onShowMatches: () => void
+}) {
+  const running = job?.running ?? false
+  const percent = running && job && job.total > 0
+    ? Math.round((job.processed / job.total) * 100)
+    : null
+  // Before the total is known the bar has no width; make it sweep instead of
+  // sitting empty.
+  const indeterminate = running && percent === null
+  const detail = running
+    ? job && job.total > 0
+      ? `${job.processed} of ${job.total} songs · genres, albums, covers and titles`
+      : 'Reading the library…'
+    : notice ?? ''
+
+  return (
+    <section className={`job-banner${running ? '' : ' job-banner--done'}`} role="status" aria-live="polite">
+      <div className="job-banner__head">
+        {running
+          ? <span className="job-banner__spinner" aria-hidden="true" />
+          : <Icon name="check" size={15} />}
+        <div className="job-banner__text">
+          <strong>{running ? 'Updating library metadata' : 'Library metadata updated'}</strong>
+          {detail && <span className="job-banner__detail">{detail}</span>}
+        </div>
+        {percent !== null && <span className="job-banner__percent">{percent}%</span>}
+        <div className="job-banner__actions">
+          {!running && matchCount > 0 && (
+            <button className="job-banner__button" type="button" onClick={onShowMatches}>
+              See what was found
+            </button>
+          )}
+        </div>
+      </div>
+      {running && (
+        <div
+          className={`job-banner__track${indeterminate ? ' job-banner__track--indeterminate' : ''}`}
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent ?? undefined}
+          aria-label="Metadata progress"
+        >
+          <div className="job-banner__fill" style={percent !== null ? { width: `${percent}%` } : undefined} />
+        </div>
+      )}
+    </section>
+  )
+}
+
+function ActivityCenter({
+  analysisJob,
+  serverUpdating,
+  metadataJob,
+  metadataNotice,
+  metadataVisible,
+  matchCount,
+  onCancelAnalysis,
+  onShowMatches,
+}: {
+  analysisJob: AudioAnalysisStatus | null
+  serverUpdating: boolean
+  metadataJob: GenreLookupStatus | null
+  metadataNotice: string | null
+  metadataVisible: boolean
+  matchCount: number
+  onCancelAnalysis: () => void
+  onShowMatches: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const centerRef = useRef<HTMLDivElement | null>(null)
+
+  // Same behaviour as the filters panel: Escape or a click outside closes it.
+  // Mounted only while something is running, so a new job opens it closed.
+  useEffect(() => {
+    if (!open) return
+    function onPointerDown(event: PointerEvent) {
+      const node = centerRef.current
+      const target = event.target as Node | null
+      if (node && target && !node.contains(target)) setOpen(false)
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  const metadataRunning = Boolean(metadataJob?.running)
+  const metadataPercent = metadataRunning && metadataJob && metadataJob.total > 0
+    ? Math.round((metadataJob.processed / metadataJob.total) * 100)
+    : null
+  const analysisRunning = analysisJob?.running === true
+  const analysisPercent = analysisRunning && analysisJob && analysisJob.total > 0
+    ? Math.round((analysisJob.processed / analysisJob.total) * 100)
+    : null
+  const running = analysisRunning || metadataRunning || serverUpdating
+  const label = analysisRunning
+    ? analysisPercent !== null ? `Analyzing ${analysisPercent}%` : 'Analyzing…'
+    : metadataRunning
+      ? metadataPercent !== null ? `Metadata ${metadataPercent}%` : 'Metadata'
+      : serverUpdating ? 'Updating…' : 'Metadata ready'
+  const detail = analysisRunning
+    ? 'Analyzing the audio'
+    : metadataRunning
+      ? 'Updating library metadata'
+      : serverUpdating ? 'Updating the server' : 'Library metadata updated'
+  const title = detail
+
+  return (
+    <div className="activity-center" ref={centerRef}>
+      {open && (
+        <div
+          className="activity-popover"
+          id="activity-popover"
+          role="dialog"
+          aria-label="Background activity"
+        >
+          {analysisRunning && analysisJob && (
+            <section className="job-banner" role="status" aria-live="polite">
+              <div className="job-banner__head">
+                <span className="job-banner__spinner" aria-hidden="true" />
+                <div className="job-banner__text">
+                  <strong>Analyzing the audio</strong>
+                  <span className="job-banner__detail">
+                    {analysisJob.total > 0
+                      ? `${analysisJob.processed} of ${analysisJob.total} songs · tempo, energy and mood`
+                      : 'Reading the library…'}
+                  </span>
+                </div>
+                {analysisPercent !== null && (
+                  <span className="job-banner__percent">{analysisPercent}%</span>
+                )}
+                <button
+                  className="text-button job-banner__stop"
+                  type="button"
+                  onClick={onCancelAnalysis}
+                >
+                  Stop
+                </button>
+              </div>
+              <div
+                className="job-banner__track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={analysisPercent ?? undefined}
+                aria-label="Audio analysis progress"
+              >
+                <div
+                  className="job-banner__fill"
+                  style={analysisPercent !== null ? { width: `${analysisPercent}%` } : undefined}
+                />
+              </div>
+            </section>
+          )}
+          {metadataVisible && (
+            <MetadataBanner
+              job={metadataJob}
+              notice={metadataNotice}
+              matchCount={matchCount}
+              onShowMatches={onShowMatches}
+            />
+          )}
+          {serverUpdating && (
+            <section className="job-banner" role="status" aria-live="polite">
+              <div className="job-banner__head">
+                <span className="job-banner__spinner" aria-hidden="true" />
+                <div className="job-banner__text">
+                  <strong>Updating the server</strong>
+                  <span className="job-banner__detail">
+                    It restarts on its own when it is ready.
+                  </span>
+                </div>
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      <button
+        className={`activity-fab${open ? ' activity-fab--open' : ''}`}
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-controls="activity-popover"
+        aria-label={`Background activity: ${title}. ${open ? 'Hide the details' : 'Show the details'}`}
+        title={title}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {running
+          ? <span className="activity-fab__spinner" aria-hidden="true" />
+          : <Icon name="check" size={15} />}
+        <span className="activity-fab__label">{label}</span>
+        <Icon name="chevronUp" size={14} />
+      </button>
+    </div>
+  )
+}
+
+function MetadataMatchesDialog({
+  matches,
+  onClose,
+}: {
+  matches: GenreMatch[]
+  onClose: () => void
+}) {
+  return (
+    <div className="dialog-scrim" onClick={onClose}>
+      <section
+        className="matches-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="metadata-matches-title"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="matches-dialog__head">
+          <div>
+            <h2 id="metadata-matches-title">What the lookup found</h2>
+            <p>
+              {matches.length} song{matches.length === 1 ? '' : 's'} changed just now.
+            </p>
+          </div>
+          <button className="icon-button" type="button" onClick={onClose} aria-label="Close matches">
+            <Icon name="close" size={14} />
+          </button>
+        </header>
+        <ul className="matches-dialog__list">
+          {matches.map((match) => (
+            <li key={`${match.songId}:${match.title}`} className="matches-dialog__row">
+              <div className="matches-dialog__song">
+                <strong>{match.title}</strong>
+                <small>{match.artist ?? 'Unknown artist'}</small>
+              </div>
+              <div className="matches-dialog__found">
+                {match.album && <span className="matches-badge">{match.album}</span>}
+                {match.genre && <span className="matches-badge matches-badge--genre">{match.genre}</span>}
+                {match.cover && (
+                  <span className="matches-badge matches-badge--cover">
+                    <Icon name="check" size={11} /> Cover
+                  </span>
+                )}
+                {match.moved && (
+                  <span className="matches-badge">
+                    <Icon name="check" size={11} /> Moved
+                  </span>
+                )}
+                {!match.album && !match.genre && !match.cover && (
+                  <span className="matches-badge matches-badge--title">Title fixed</span>
+                )}
+              </div>
+              {match.previousTitle && match.previousTitle !== match.title && (
+                <small className="matches-dialog__previous">was “{match.previousTitle}”</small>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  )
+}
+
+interface LibraryData {
+  songs: Song[]
+  likedSongs: Song[]
+  playlists: PlaylistSummary[]
+}
+
+interface CollectionCoverInfo {
+  hasCover: boolean
+  /** When the image last changed; part of the cache key so a new cover is
+   *  fetched after a reload instead of reusing the previous one from disk. */
+  updatedAt: number
+}
+
+function coverUpdatedAt(value: string | null | undefined): number {
+  const parsed = value ? Date.parse(value) : Number.NaN
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+interface DuplicatePrompt {
+  song: Song
+  playlistId: string
+}
+
+async function loadLibraryForSession(tokens: AuthTokens): Promise<LibraryData & { tokens: AuthTokens }> {
+  const load = async (accessToken: string) => {
+    const [songs, likedSongs, playlists] = await Promise.all([
+      getSongs(accessToken),
+      getLikedSongs(accessToken),
+      getPlaylists(accessToken),
+    ])
+    return { songs, likedSongs, playlists }
+  }
+
+  try {
+    return { ...await load(tokens.accessToken), tokens }
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error
+
+    const refreshed = await refreshTokens(tokens.refreshToken)
+    return { ...await load(refreshed.accessToken), tokens: refreshed }
+  }
+}
+
+async function scanAsAdmin(tokens: AuthTokens): Promise<void> {
+  if (tokens.role !== 'admin') return
+  try {
+    await scanSongsIfNeeded(tokens.accessToken)
+  } catch (error) {
+    // Scanning is a convenience; a forbidden scan, or one refused because an
+    // import is writing files (409), must never block loading the library.
+    if (error instanceof ApiError && (error.status === 403 || error.status === 409)) return
+    throw error
+  }
+}
+
+/// A request only means "offline" when the browser could not reach the server.
+/// A 5xx or a 409 from a busy server is an error, not a lost connection.
+function isOfflineError(error: unknown): boolean {
+  if (error instanceof ApiError && error.status === 0) return true
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+async function scanLibraryForSession(tokens: AuthTokens): Promise<AuthTokens> {
+  try {
+    await scanAsAdmin(tokens)
+    return tokens
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 401) throw error
+    const refreshedTokens = await refreshTokens(tokens.refreshToken)
+    await scanAsAdmin(refreshedTokens)
+    return refreshedTokens
+  }
+}
+
+function replaceSong(list: Song[], updated: Song): Song[] {
+  return list.map((song) => song.id === updated.id ? updated : song)
+}
+
+const QueueItem = memo(function QueueItem({
+  song,
+  index,
+  isCurrent,
+  isDragging,
+  isDropTarget,
+  isLast,
+  accessToken,
+  canReorder,
+  onPlay,
+  onMove,
+  onDragStart,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onDragEnd,
+  onMenu,
+  onOpenArtist,
+  itemRef,
+}: {
+  song: Song
+  index: number
+  isCurrent: boolean
+  isDragging: boolean
+  isDropTarget: boolean
+  isLast: boolean
+  accessToken: string
+  canReorder: boolean
+  onPlay: (index: number) => void
+  onMove: (fromIndex: number, toIndex: number) => void
+  onDragStart: (index: number) => void
+  onDragOver: (index: number) => void
+  onDragLeave: (index: number) => void
+  onDrop: (index: number) => void
+  onDragEnd: () => void
+  onMenu: (song: Song, index: number, x: number, y: number) => void
+  onOpenArtist: (artist: string) => void
+  itemRef?: Ref<HTMLLIElement>
+}) {
+  // Long-press opens the same menu a right click does. The timer lives per row,
+  // and the flag swallows the click the browser fires when the finger lifts.
+  const pressRef = useRef<{ timer: number; x: number; y: number } | null>(null)
+  const suppressPlayRef = useRef(false)
+
+  const cancelPress = useCallback(() => {
+    if (!pressRef.current) return
+    window.clearTimeout(pressRef.current.timer)
+    pressRef.current = null
+  }, [])
+
+  useEffect(() => cancelPress, [cancelPress])
+
+  const startPress = (x: number, y: number) => {
+    cancelPress()
+    suppressPlayRef.current = false
+    pressRef.current = {
+      x,
+      y,
+      timer: window.setTimeout(() => {
+        pressRef.current = null
+        suppressPlayRef.current = true
+        onMenu(song, index, x, y)
+      }, 450),
+    }
+  }
+
+  const movePress = (x: number, y: number) => {
+    const press = pressRef.current
+    if (!press) return
+    if (Math.hypot(x - press.x, y - press.y) > 10) cancelPress()
+  }
+
+  // A long press outside the play button emits no click to swallow, so the flag
+  // is cleared on the next task instead of leaking into the following tap.
+  const finishPress = useCallback(() => {
+    cancelPress()
+    if (!suppressPlayRef.current) return
+    window.setTimeout(() => {
+      suppressPlayRef.current = false
+    }, 0)
+  }, [cancelPress])
+
+  const play = () => {
+    if (suppressPlayRef.current) {
+      suppressPlayRef.current = false
+      return
+    }
+    onPlay(index)
+  }
+
+  return (
+    <li
+      className={`queue-item${isCurrent ? ' queue-item--current' : ''}${isDragging ? ' queue-item--dragging' : ''}${isDropTarget ? ' queue-item--drop' : ''}`}
+      ref={itemRef}
+      draggable={canReorder}
+      onContextMenu={(event) => {
+        event.preventDefault()
+        onMenu(song, index, event.clientX, event.clientY)
+      }}
+      onTouchStart={(event) => {
+        const touch = event.touches[0]
+        if (touch) startPress(touch.clientX, touch.clientY)
+      }}
+      onTouchMove={(event) => {
+        const touch = event.touches[0]
+        if (touch) movePress(touch.clientX, touch.clientY)
+      }}
+      onTouchEnd={finishPress}
+      onTouchCancel={finishPress}
+      onDragStart={(event) => {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', String(index))
+        onDragStart(index)
+      }}
+      onDragOver={(event) => {
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        onDragOver(index)
+      }}
+      onDragLeave={() => onDragLeave(index)}
+      onDrop={(event) => {
+        event.preventDefault()
+        onDrop(index)
+      }}
+      onDragEnd={onDragEnd}
+    >
+      {canReorder && (
+        <span className="queue-item__handle" aria-hidden="true"><Icon name="dragHandle" size={16} /></span>
+      )}
+      <span className="queue-item__index">{index + 1}</span>
+      <CoverArt song={song} accessToken={accessToken} size="sm" />
+      <div className="queue-item__info">
+        <button
+          className="queue-item__title"
+          type="button"
+          aria-label={`Play ${song.title}`}
+          onClick={play}
+          title={`Play ${song.title}`}
+        >
+          <strong>{song.title}</strong>
+        </button>
+        {song.artist ? (
+          <button
+            className="queue-item__artist"
+            type="button"
+            aria-label={`Open ${song.artist}`}
+            title={`Open ${song.artist}`}
+            onClick={() => onOpenArtist(song.artist ?? '')}
+          >
+            <small>{song.artist}</small>
+          </button>
+        ) : (
+          <small>Unknown artist</small>
+        )}
+      </div>
+      <span className="queue-item__actions">
+        <button
+          className="icon-button queue-item__move"
+          type="button"
+          aria-label={`Move ${song.title} up`}
+          title="Move up"
+          disabled={!canReorder || index === 0}
+          onClick={() => onMove(index, index - 1)}
+        >
+          <Icon name="chevronUp" size={16} />
+        </button>
+        <button
+          className="icon-button queue-item__move"
+          type="button"
+          aria-label={`Move ${song.title} down`}
+          title="Move down"
+          disabled={!canReorder || isLast}
+          onClick={() => onMove(index, index + 1)}
+        >
+          <Icon name="chevronDown" size={16} />
+        </button>
+      </span>
+    </li>
+  )
+})
+
+function NowPlayingPanel({
+  currentSong,
+  queue,
+  queueIndex,
+  queueName,
+  accessToken,
+  radioTuner,
+  onTuneRadio,
+  onPlayIndex,
+  onReorder,
+  onRemoveQueueItem,
+  onReplaceQueueItem,
+  onShareSong,
+  canReorder,
+  canEditQueue,
+  onOpenArtist,
+  onOpenAlbum,
+  playlists,
+  onAddToPlaylist,
+  onClose,
+}: {
+  currentSong: Song
+  queue: Song[]
+  queueIndex: number
+  queueName: string
+  accessToken: string
+  radioTuner: UpNextTuner
+  onTuneRadio: (tuner: UpNextTuner) => void
+  onPlayIndex: (index: number) => void
+  onReorder: (fromIndex: number, toIndex: number) => void
+  onRemoveQueueItem: (index: number) => void
+  onReplaceQueueItem: (index: number) => void
+  onShareSong?: (song: Song) => void
+  canReorder: boolean
+  /** A party guest can reorder (via commands) but not remove or replace. */
+  canEditQueue: boolean
+  onOpenArtist: (artist: string) => void
+  onOpenAlbum: (song: Song) => void
+  playlists: PlaylistSummary[]
+  onAddToPlaylist: (song: Song, playlistId: string) => void
+  onClose: () => void
+}) {
+  const [draggingIndex, setDraggingIndex] = useState<number | null>(null)
+  const [dropIndex, setDropIndex] = useState<number | null>(null)
+  const [queueMenu, setQueueMenu] = useState<{ song: Song; index: number; x: number; y: number } | null>(null)
+  const currentItemRef = useRef<HTMLLIElement>(null)
+  const draggingIndexRef = useRef<number | null>(null)
+  // Keep the latest handlers in refs so the memoized rows never need to re-render.
+  const onPlayIndexRef = useRef(onPlayIndex)
+  const onReorderRef = useRef(onReorder)
+
+  useEffect(() => {
+    onPlayIndexRef.current = onPlayIndex
+    onReorderRef.current = onReorder
+  })
+
+  useEffect(() => {
+    currentItemRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [])
+
+  // Stable keys for the queue list: a song's occurrence number, not its position,
+  // so shuffling or dragging does not remount (and re-flash) every row.
+  const queueKeys = useMemo(() => {
+    const seen = new Map<string, number>()
+    return queue.map((song) => {
+      const occurrence = (seen.get(song.id) ?? 0) + 1
+      seen.set(song.id, occurrence)
+      return `${song.id}#${occurrence}`
+    })
+  }, [queue])
+
+  // Highlight the track that is actually playing. After a shuffle the stored index
+  // can point at another song for a moment, which made the wrong row turn red as
+  // if it had just been played.
+  const playingIndex = queue[queueIndex]?.id === currentSong.id
+    ? queueIndex
+    : queue.findIndex((song) => song.id === currentSong.id)
+
+  const handlePlay = useCallback((index: number) => onPlayIndexRef.current(index), [])
+  const handleMenu = useCallback((song: Song, index: number, x: number, y: number) => {
+    setQueueMenu({ song, index, x, y })
+  }, [])
+  const handleMove = useCallback(
+    (fromIndex: number, toIndex: number) => onReorderRef.current(fromIndex, toIndex),
+    [],
+  )
+  const handleDragStart = useCallback((index: number) => {
+    draggingIndexRef.current = index
+    setDraggingIndex(index)
+  }, [])
+  const handleDragOver = useCallback((index: number) => {
+    if (draggingIndexRef.current !== null && draggingIndexRef.current !== index) {
+      // Bail out when the target did not change; drag-over fires continuously.
+      setDropIndex((current) => (current === index ? current : index))
+    }
+  }, [])
+  const handleDragLeave = useCallback((index: number) => {
+    setDropIndex((current) => (current === index ? null : current))
+  }, [])
+  const handleDrop = useCallback((index: number) => {
+    const from = draggingIndexRef.current
+    if (from !== null && from !== index) onReorderRef.current(from, index)
+    draggingIndexRef.current = null
+    setDraggingIndex(null)
+    setDropIndex(null)
+  }, [])
+  const handleDragEnd = useCallback(() => {
+    draggingIndexRef.current = null
+    setDraggingIndex(null)
+    setDropIndex(null)
+  }, [])
+
+  return (
+    <div
+      className="dialog-scrim dialog-scrim--now-playing"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <section className="now-playing" role="dialog" aria-modal="true" aria-labelledby="now-playing-title">
+        <header className="now-playing__header">
+          <div className="now-playing__heading">
+            <p className="now-playing__eyebrow">Now playing</p>
+            <h2 id="now-playing-title">{queueName}</h2>
+          </div>
+          <button className="icon-button" type="button" aria-label="Close now playing" title="Close" onClick={onClose}>
+            <Icon name="close" size={18} />
+          </button>
+        </header>
+        <div className="now-playing__body">
+          <div className="now-playing__current">
+            <CoverArt song={currentSong} accessToken={accessToken} size="lg" eager />
+            <div className="now-playing__meta">
+              <strong>{currentSong.title}</strong>
+              {isRadioSong(currentSong) || !currentSong.artist
+                ? <span>{currentSong.artist || 'Unknown artist'}</span>
+                : (
+                  <button
+                    className="now-playing__link"
+                    type="button"
+                    title={`Open ${currentSong.artist}`}
+                    onClick={() => onOpenArtist(currentSong.artist ?? '')}
+                  >
+                    {currentSong.artist}
+                  </button>
+                )}
+              {currentSong.album && (
+                isRadioSong(currentSong)
+                  ? <span className="now-playing__album">{currentSong.album}</span>
+                  : (
+                    <button
+                      className="now-playing__link now-playing__album"
+                      type="button"
+                      title={`Open ${currentSong.album}`}
+                      onClick={() => onOpenAlbum(currentSong)}
+                    >
+                      {currentSong.album}
+                    </button>
+                  )
+              )}
+            </div>
+            <Lyrics key={currentSong.id} song={currentSong} accessToken={accessToken} />
+          </div>
+          <div className="now-playing__queue">
+            {!isRadioSong(currentSong) && (
+              <div className="now-playing__tuners" role="group" aria-label="Tune up next">
+                {upNextTuners.map((tuner) => (
+                  <button
+                    key={tuner.id}
+                    className={`home-mix__preset${radioTuner === tuner.id ? ' home-mix__preset--active' : ''}`}
+                    type="button"
+                    aria-pressed={radioTuner === tuner.id}
+                    onClick={() => onTuneRadio(tuner.id)}
+                  >
+                    {tuner.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="now-playing__queue-head">
+              <h3>Queue</h3>
+              <span>{queue.length} {queue.length === 1 ? 'song' : 'songs'}</span>
+            </div>
+            {queue.length === 0 ? (
+              <p className="now-playing__empty">Nothing queued yet.</p>
+            ) : (
+              <ol className="queue-list">
+                {queue.map((song, index) => (
+                  <QueueItem
+                    // Duplicates are legal in a queue, so the key counts occurrences.
+                    // It must not include the position: keying by index remounted every
+                    // row on shuffle or reorder, which made the list flicker.
+                    key={queueKeys[index]}
+                    song={song}
+                    index={index}
+                    isCurrent={index === playingIndex}
+                    isDragging={draggingIndex === index}
+                    isDropTarget={dropIndex === index && draggingIndex !== null && draggingIndex !== index}
+                    isLast={index === queue.length - 1}
+                    accessToken={accessToken}
+                    canReorder={canReorder}
+                    onPlay={handlePlay}
+                    onMove={handleMove}
+                    onMenu={handleMenu}
+                    onOpenArtist={onOpenArtist}
+                    onDragStart={handleDragStart}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    onDragEnd={handleDragEnd}
+                    itemRef={index === playingIndex ? currentItemRef : undefined}
+                  />
+                ))}
+              </ol>
+            )}
+          </div>
+        </div>
+      </section>
+      {queueMenu && (
+        <SongContextMenu
+          song={queueMenu.song}
+          x={queueMenu.x}
+          y={queueMenu.y}
+          onClose={() => setQueueMenu(null)}
+          playlists={isRadioSong(queueMenu.song) ? undefined : playlists}
+          onAddToPlaylist={isRadioSong(queueMenu.song) ? undefined : onAddToPlaylist}
+          onOpenAlbum={isRadioSong(queueMenu.song) ? undefined : onOpenAlbum}
+          onOpenArtist={isRadioSong(queueMenu.song)
+            ? undefined
+            : (song) => onOpenArtist(song.artist ?? '')}
+          onReplaceInQueue={canEditQueue && queueMenu.index !== playingIndex
+            ? () => onReplaceQueueItem(queueMenu.index)
+            : undefined}
+          onShare={onShareSong}
+          onRemoveFromQueue={canEditQueue && queueMenu.index !== playingIndex
+            ? () => onRemoveQueueItem(queueMenu.index)
+            : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
+function ScrollToTopButton({ target }: { target: RefObject<HTMLElement | null> }) {
+  const [visible, setVisible] = useState(false)
+
+  useEffect(() => {
+    const container = target.current
+    const update = () => {
+      // Desktop scrolls the main column; the phone scrolls the window itself.
+      const containerTop = container?.scrollTop ?? 0
+      const windowTop = window.scrollY
+        || document.scrollingElement?.scrollTop
+        || document.documentElement.scrollTop
+        || document.body.scrollTop
+        || 0
+      // Phones have a much shorter viewport, so the button should show sooner.
+      const mobile = typeof window.matchMedia === 'function'
+        && window.matchMedia('(max-width: 900px)').matches
+      const threshold = mobile ? 160 : 480
+      setVisible(Math.max(containerTop, windowTop) > threshold)
+    }
+    update()
+    container?.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('scroll', update, { passive: true })
+    window.addEventListener('resize', update)
+    return () => {
+      container?.removeEventListener('scroll', update)
+      window.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
+    }
+  }, [target])
+
+  if (!visible) return null
+
+  return (
+    <button
+      className="scroll-to-top"
+      type="button"
+      onClick={() => {
+        const container = target.current
+        if (container) {
+          try {
+            container.scrollTo({ top: 0, behavior: 'smooth' })
+          } catch {
+            // Some embedded/test webviews do not implement scrolling.
+          }
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+      }}
+      aria-label="Scroll to top"
+      title="Back to top"
+    >
+      <Icon name="chevronUp" size={18} />
+    </button>
+  )
+}
+
+function LibraryScreen({
+  tokens,
+  songs,
+  likedSongs,
+  playlists,
+  selectedPlaylist,
+  activeCollection,
+  loading,
+  playlistLoading,
+  offlineMode,
+  error,
+  actionError,
+  query,
+  setQuery,
+  onRefresh,
+  onLibraryChanged,
+  onLogout,
+  onSelectCollection,
+  onCreatePlaylist,
+  onImportSongs,
+  onDeleteSong,
+  onUpdateSong,
+  homeData,
+  homeLoading,
+  homeError,
+  homeNotice,
+  showMessages,
+  onSelectMessages,
+  messageUnread,
+  messageUnreadVersion,
+  onMessagesRead,
+  messagePeer,
+  quickChat,
+  onCloseQuickChat,
+  onMessageUser,
+  homeFilters,
+  onHomeFiltersChange,
+  onRefreshHome,
+  onRecommendationFeedback,
+  onDeletePlaylist,
+  onLeavePlaylist,
+  onSetPlaylistVisibility,
+  onUploadPlaylistCover,
+  onRemovePlaylistCover,
+  onPlaylistCopied,
+  onInvitePlaylistMember,
+  onRemovePlaylistMember,
+  playlistCoverVersion,
+  onClearActionError,
+  onSetActionError,
+  onPlaySong,
+  onPlayNextInQueue,
+  onAddToQueue,
+  onShufflePlay,
+  onPlayRadio,
+  onPlayPrevious,
+  onPlayNext,
+  onToggleShuffle,
+  onToggleLike,
+  onAddToPlaylist,
+  onAddSongsToPlaylist,
+  onRemoveFromPlaylist,
+  currentSong,
+  playbackQueue,
+  playbackQueueIndex,
+  playbackSource,
+  playbackUrl,
+  playbackRevision,
+  playbackBusy,
+  playbackError,
+  onPlaybackTime,
+  onPlaybackEnded,
+  canPlayNext,
+  shuffleEnabled,
+  shuffleAvailable,
+  isRadio,
+  playingRadioId,
+  radioFavicon,
+  onPlayQueueIndex,
+  onSyncQueue,
+  onReorderQueue,
+  onRemoveQueueItem,
+  onReplaceQueueItem,
+  radioTuner,
+  onTuneRadio,
+  duplicatePrompt,
+  duplicateBusy,
+  onConfirmDuplicate,
+  onCancelDuplicate,
+  showProfile,
+  profile,
+  profileLoading,
+  profileError,
+  profileNotice,
+  onOpenProfile,
+  onUpdateEmail,
+  onChangePassword,
+  onUploadAvatar,
+  onRemoveAvatar,
+  withAccessToken,
+  theme,
+  onToggleTheme,
+}: {
+  tokens: AuthTokens
+  songs: Song[]
+  likedSongs: Song[]
+  playlists: PlaylistSummary[]
+  selectedPlaylist: PlaylistDetails | null
+  activeCollection: string
+  loading: boolean
+  playlistLoading: boolean
+  offlineMode: boolean
+  error: string
+  actionError: string
+  query: string
+  setQuery: (query: string) => void
+  onRefresh: () => void
+  onLibraryChanged: () => void
+  onLogout: () => void
+  onSelectCollection: (collection: string) => void
+  onCreatePlaylist: (name: string) => Promise<void>
+  onImportSongs: (files: File[]) => Promise<boolean>
+  onDeleteSong: (songId: string) => Promise<boolean>
+  onUpdateSong: (songId: string, edit: SongEdit) => Promise<void>
+  homeData: HomeData | null
+  homeLoading: boolean
+  homeError: string
+  homeNotice: string
+  showMessages: boolean
+  onSelectMessages: () => void
+  messageUnread: number
+  messageUnreadVersion: number
+  onMessagesRead: () => void
+  messagePeer: MessagePerson | null
+  quickChat: MessagePerson | null
+  onCloseQuickChat: () => void
+  onMessageUser: (person: MessagePerson) => void
+  homeFilters: HomeFilters
+  onHomeFiltersChange: (patch: Partial<HomeFilters>) => void
+  /** Re-rolls the Home shelf with a fresh sampling seed. */
+  onRefreshHome: () => void
+  onRecommendationFeedback: (song: Song, kind: RecommendationFeedback) => void
+  onDeletePlaylist: (playlistId: string) => void
+  onLeavePlaylist: (playlistId: string) => void
+  onSetPlaylistVisibility: (playlistId: string, isPublic: boolean) => void
+  onUploadPlaylistCover: (playlistId: string, file: File) => Promise<boolean>
+  onRemovePlaylistCover: (playlistId: string) => Promise<boolean>
+  onPlaylistCopied: (playlist: PlaylistSummary) => void
+  onInvitePlaylistMember: (playlistId: string, username: string) => Promise<void>
+  onRemovePlaylistMember: (playlistId: string, memberUserId: string) => Promise<void>
+  playlistCoverVersion: number
+  onClearActionError: () => void
+  onSetActionError: (message: string) => void
+  onPlaySong: (song: Song, queue: Song[], queueName: string, queueIndex: number, seedRadio?: boolean) => void
+  onPlayNextInQueue: (song: Song) => void
+  onAddToQueue: (song: Song) => void
+  onShufflePlay: (queue: Song[], queueName: string) => void
+  onPlayRadio: (station: RadioStation) => void
+  onPlayPrevious: () => void
+  onPlayNext: () => void
+  onToggleShuffle: () => void
+  onToggleLike: (song: Song) => void
+  onAddToPlaylist: (song: Song, playlistId: string) => Promise<void>
+  onAddSongsToPlaylist: (songs: Song[], playlistId: string) => Promise<boolean>
+  onRemoveFromPlaylist: (songId: string, playlistId: string) => void
+  currentSong: Song | null
+  playbackQueue: Song[]
+  playbackQueueIndex: number
+  playbackSource: string
+  playbackUrl: string
+  playbackRevision: number
+  playbackBusy: boolean
+  playbackError: string
+  /** Reports the playback position so the listening log can count the seconds heard. */
+  onPlaybackTime: (position: number) => void
+  /** Called when the track reached its end, before the next one starts. */
+  onPlaybackEnded: () => void
+  canPlayNext: boolean
+  shuffleEnabled: boolean
+  /** Whether the queue playing has an order the listener can shuffle. */
+  shuffleAvailable: boolean
+  isRadio: boolean
+  playingRadioId: string | null
+  radioFavicon: string | null
+  onPlayQueueIndex: (index: number) => void
+  onSyncQueue: (queue: Song[], index: number, name: string) => void
+  onReorderQueue: (fromIndex: number, toIndex: number) => void
+  onRemoveQueueItem: (index: number) => void
+  onReplaceQueueItem: (index: number) => void
+  radioTuner: UpNextTuner
+  onTuneRadio: (tuner: UpNextTuner) => void
+  duplicatePrompt: DuplicatePrompt | null
+  duplicateBusy: boolean
+  onConfirmDuplicate: () => void
+  onCancelDuplicate: () => void
+  showProfile: boolean
+  profile: AccountProfile | null
+  profileLoading: boolean
+  profileError: string
+  profileNotice: string
+  onOpenProfile: () => void
+  onUpdateEmail: (email: string) => Promise<boolean>
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>
+  onUploadAvatar: (file: File) => Promise<boolean>
+  onRemoveAvatar: () => Promise<boolean>
+  withAccessToken: WithAccessToken
+  theme: Theme
+  onToggleTheme: () => void
+}) {
+  const [page, setPage] = useState(1)
+  const [showActivity, setShowActivity] = useState(readShowActivity)
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(readSidebarMode)
+  const [narrowWindow, setNarrowWindow] = useState(windowIsNarrow)
+  // Phones get an inline search experience on Home: the field stays pinned at
+  // the top and the results render under it instead of behind the keyboard.
+  const [phoneWindow, setPhoneWindow] = useState(
+    () => typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 900px)').matches,
+  )
+  const mobileSearchInputRef = useRef<HTMLInputElement>(null)
+  const offline = useOfflineDownloads(tokens, withAccessToken)
+  useDismissableMenus()
+
+  // A playlist kept on this device must pick up a song the moment it is added,
+  // not only on the next background sync.
+  async function addToPlaylistWithSync(song: Song, playlistId: string) {
+    await onAddToPlaylist(song, playlistId)
+    await offline.syncPlaylist(playlistId)
+  }
+  // New albums by the artists this listener plays. The server checks Deezer once a
+  // day, so this hook only reads its cache and keeps the bell in sync.
+  const releases = useReleaseNotifications(tokens.userId, withAccessToken)
+  // Playlists the admin pulled from a synced server. Each listener picks the ones
+  // they want; the bell shows the ones nobody added yet.
+  const [sharedPlaylists, setSharedPlaylists] = useState<SharedPlaylistInfo[]>([])
+  const [sharedDialogOpen, setSharedDialogOpen] = useState(false)
+  const [sharedDialogId, setSharedDialogId] = useState<string | null>(null)
+  const refreshSharedPlaylists = useCallback(() => {
+    void withAccessToken((token) => getSharedPlaylists(token))
+      .then((items) => setSharedPlaylists(Array.isArray(items) ? items : []))
+      .catch(() => setSharedPlaylists([]))
+  }, [withAccessToken])
+  useEffect(() => {
+    refreshSharedPlaylists()
+  }, [refreshSharedPlaylists])
+  const pendingSharedPlaylists = sharedPlaylists.filter((item) => !item.imported && !item.dismissed)
+  const notificationCount = releases.unread + pendingSharedPlaylists.length
+  const [releasesOpen, setReleasesOpen] = useState(false)
+  const releasesRef = useRef<HTMLDivElement>(null)
+  // The user's own choice wins; 'auto' only folds the sidebar when the desktop
+  // window is too narrow to show its labels.
+  const sidebarRail = desktopShell
+    && (sidebarMode === 'rail' || (sidebarMode === 'auto' && narrowWindow))
+  const [selectedUser, setSelectedUser] = useState<{ userId: string; username: string } | null>(null)
+  const [accountResults, setAccountResults] = useState<UserSearchResult[]>([])
+  const [accountSearchError, setAccountSearchError] = useState('')
+  const [accountResultsOpen, setAccountResultsOpen] = useState(false)
+  const accountSearchSeq = useRef(0)
+
+  // The account list hangs off the fixed search bar, so page scrolling would
+  // leave it floating over unrelated content. Close it, but ignore scrolling of
+  // the list itself.
+  useEffect(() => {
+    if (!accountResultsOpen) return
+    const closeOnScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('.search-shell')) return
+      setAccountResultsOpen(false)
+    }
+    window.addEventListener('scroll', closeOnScroll, true)
+    return () => window.removeEventListener('scroll', closeOnScroll, true)
+  }, [accountResultsOpen])
+
+  // The releases popover behaves like a menu: a click outside or Escape closes it.
+  useEffect(() => {
+    if (!releasesOpen) return
+    const closeOnPointer = (event: MouseEvent) => {
+      if (!releasesRef.current?.contains(event.target as Node)) setReleasesOpen(false)
+    }
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setReleasesOpen(false)
+    }
+    // Scrolling moves the bell away, so the popover would float over other rows.
+    const closeOnScroll = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && releasesRef.current?.contains(target)) return
+      setReleasesOpen(false)
+    }
+    window.addEventListener('mousedown', closeOnPointer)
+    window.addEventListener('keydown', closeOnEscape)
+    window.addEventListener('scroll', closeOnScroll, true)
+    return () => {
+      window.removeEventListener('mousedown', closeOnPointer)
+      window.removeEventListener('keydown', closeOnEscape)
+      window.removeEventListener('scroll', closeOnScroll, true)
+    }
+  }, [releasesOpen])
+  const [newPlaylistName, setNewPlaylistName] = useState('')
+  const [showPlaylistForm, setShowPlaylistForm] = useState(false)
+  const [showImportDialog, setShowImportDialog] = useState(false)
+  const [sortField, setSortField] = useState<SongSortField>('title')
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
+  const [importFiles, setImportFiles] = useState<File[]>([])
+  const [importingSongs, setImportingSongs] = useState(false)
+  const [importDragActive, setImportDragActive] = useState(false)
+  const [importError, setImportError] = useState('')
+  const [editingSong, setEditingSong] = useState<Song | null>(null)
+  const [pendingSongDeletion, setPendingSongDeletion] = useState<Song | null>(null)
+  const [deletingSong, setDeletingSong] = useState(false)
+  const [showAddSongDialog, setShowAddSongDialog] = useState(false)
+  const [addSongQuery, setAddSongQuery] = useState('')
+  const [selectedAddSongIds, setSelectedAddSongIds] = useState<Set<string>>(() => new Set())
+  const [addSongLimit, setAddSongLimit] = useState(40)
+  const [addingSelectedSongs, setAddingSelectedSongs] = useState(false)
+  const [playerNotice, setPlayerNotice] = useState('')
+  const [showNowPlaying, setShowNowPlaying] = useState(false)
+  // Bumped when either chat surface sends, so the full view and the quick-chat
+  // sheet reload each other immediately instead of waiting for the poll.
+  const [messageRevision, setMessageRevision] = useState(0)
+  const [showParty, setShowParty] = useState(false)
+  const [albumDialog, setAlbumDialog] = useState<AlbumView | null>(null)
+  const [artistDialog, setArtistDialog] = useState<string | null>(null)
+  // The song/artist/album/playlist the Share dialog is sending.
+  const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
+  const [similarSeed, setSimilarSeed] = useState<Song | null>(null)
+  const mainScrollRef = useRef<HTMLElement>(null)
+  const loadMoreRef = useRef<HTMLButtonElement>(null)
+  const [animatingLikeId, setAnimatingLikeId] = useState<string | null>(null)
+  const [coverUploading, setCoverUploading] = useState(false)
+  const [collectionCovers, setCollectionCovers] = useState<
+    Record<CollectionCoverScope, CollectionCoverInfo>
+  >({
+    library: { hasCover: false, updatedAt: 0 },
+    liked: { hasCover: false, updatedAt: 0 },
+  })
+  const [collectionCoverVersion, setCollectionCoverVersion] = useState(0)
+  const [isPlaying, setIsPlaying] = useState(false)
+  const [showMembers, setShowMembers] = useState(false)
+  const [memberName, setMemberName] = useState('')
+  const [membersBusy, setMembersBusy] = useState(false)
+  const [membersError, setMembersError] = useState('')
+  const [membersNotice, setMembersNotice] = useState('')
+  const [songMenu, setSongMenu] = useState<{ song: Song; x: number; y: number } | null>(null)
+  const [metadataJob, setMetadataJob] = useState<GenreLookupStatus | null>(null)
+  const [metadataNotice, setMetadataNotice] = useState<string | null>(null)
+  const [analysisJob, setAnalysisJob] = useState<AudioAnalysisStatus | null>(null)
+  const [serverUpdating, setServerUpdating] = useState(false)
+  const [showMetadataMatches, setShowMetadataMatches] = useState(false)
+  const metadataBaselineRef = useRef(false)
+  const metadataFinishedRef = useRef<string | null>(null)
+  // A running lookup the admin hid. Its completion still shows, so the notice is
+  // not lost; the status stays around so imports remain blocked.
+  const [metadataHidden, setMetadataHidden] = useState(false)
+  // One timer at a time: a second finger (or a scroll) cancels the pending press.
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null)
+  // The timeline writes straight to the DOM on every timeupdate: keeping it in
+  // state re-rendered the whole library several times per second.
+  const seekSliderRef = useRef<HTMLInputElement>(null)
+  const timeLabelRef = useRef<HTMLSpanElement>(null)
+  const mediaPositionRef = useRef(0)
+  const [duration, setDuration] = useState(0)
+  const [volume, setVolume] = useState(readVolume)
+  const volumeBeforeMute = useRef(1)
+  const [devices, setDevices] = useState<DevicesResponse | null>(null)
+  const [devicesOpen, setDevicesOpen] = useState(false)
+  const isPlayingRef = useRef(isPlaying)
+  // While a listening party is active, another device of the same account must
+  // not pause this one: the party is what keeps the two in sync.
+  const partyActiveRef = useRef(false)
+  const songsRef = useRef(songs)
+  const pendingSeekRef = useRef<{ position: number; at: number; playing: boolean } | null>(null)
+  // A late WebKit/OS resume can arrive seconds after the wake, once the audio
+  // device or the Bluetooth route is back. Until this timestamp, an unsolicited
+  // play() is paused again; every deliberate play clears the guard first.
+  const playGuardUntilRef = useRef(0)
+  const playGuardTimersRef = useRef<number[]>([])
+  // A guest that skipped locally keeps the new track until the host confirms it;
+  // until then the published state still names the song that was skipped.
+  const optimisticSkipRef = useRef<{ fromId: string; at: number } | null>(null)
+  const playSongRef = useRef(onPlaySong)
+  const isAdmin = tokens.role === 'admin'
+  const metadataRunning = metadataJob?.running === true
+  // A second import would queue another metadata run over the same songs, so
+  // imports wait until the current lookup is done.
+  const importsBlocked = isAdmin && metadataRunning
+  const metadataMatches = metadataJob?.matches ?? []
+  // Files loose in the library root must not name the root folder next to the
+  // artist; only the server knows where Music:Root points, so it is asked once.
+  const [libraryRoot, setLibraryRoot] = useState('')
+  useEffect(() => {
+    let active = true
+    void withAccessToken((token) => getLibraryRoot(token))
+      .then((root) => {
+        if (active) setLibraryRoot(root.path)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [withAccessToken])
+  // Imported playlists used to become a folder named after the playlist; the
+  // byline must not repeat that name next to the artist.
+  const playlistFolderNames = useMemo(
+    () => new Set(playlists.map((playlist) => playlist.name.toLocaleLowerCase())),
+    [playlists],
+  )
+
+  // The ActivityCenter can stop an analysis whose card is off screen, or whose
+  // status requests keep failing, so a wedged run never blocks the next one.
+  async function cancelAnalysis() {
+    try {
+      const next = await withAccessToken((token) => cancelAudioAnalysis(token))
+      setAnalysisJob(next)
+    } catch {
+      // The next poll will pick up the real state.
+    }
+  }
+
+  // The metadata job runs on the server, so the card may be off screen while it
+  // works. The shell keeps the last status for the banner and reacts once when a
+  // run finishes: new album art makes the covers on disk stale, and Home's
+  // shelves were built before the genres and albums were filled in.
+  const handleMetadataStatus = useCallback((status: GenreLookupStatus | null) => {
+    if (!status) return
+    if (!status.running) {
+      // The banner comes back for the completion notice, even if the progress
+      // banner had been hidden while the lookup ran.
+      setMetadataHidden(false)
+    }
+    setMetadataJob((current) =>
+      current
+        && current.running === status.running
+        && current.processed === status.processed
+        && current.total === status.total
+        && current.message === status.message
+        && current.finishedAt === status.finishedAt
+        ? current
+        : status)
+
+    const finishedAt = status.finishedAt
+    if (!metadataBaselineRef.current) {
+      // Whatever had already finished when the app loaded is old news.
+      metadataBaselineRef.current = true
+      metadataFinishedRef.current = finishedAt
+      return
+    }
+
+    if (status.running || !finishedAt || finishedAt === metadataFinishedRef.current) return
+    metadataFinishedRef.current = finishedAt
+    invalidateCovers()
+    onLibraryChanged()
+    setMetadataNotice(status.message ?? 'Every song already has a genre, an album and a clean title.')
+  }, [onLibraryChanged])
+
+  // Without the card in view nothing polls the jobs, so admins get a status
+  // check every twenty seconds (two while one runs) to follow them to the end.
+  useEffect(() => {
+    if (!isAdmin) return
+    let active = true
+    let timer: number | undefined
+    const tick = async () => {
+      let delay = 20_000
+      try {
+        // A failing genre lookup must not hide a running audio analysis (or the
+        // other way around): read both and keep whichever answered.
+        const [genreRead, analysisRead] = await Promise.allSettled([
+          withAccessToken((token) => getGenreLookup(token)),
+          withAccessToken((token) => getAudioAnalysis(token)),
+        ])
+        if (!active) return
+        const analysis = analysisRead.status === 'fulfilled' ? analysisRead.value : null
+        const status = genreRead.status === 'fulfilled' ? genreRead.value : null
+        if (analysisRead.status === 'fulfilled') setAnalysisJob(analysis)
+        if (genreRead.status === 'fulfilled') handleMetadataStatus(status)
+        delay = analysis?.running || status?.running ? 2_000 : 20_000
+      } catch {
+        // A failed poll must not disturb playback; try again next time.
+      }
+      if (active) timer = window.setTimeout(() => void tick(), delay)
+    }
+    void tick()
+    return () => {
+      active = false
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [handleMetadataStatus, isAdmin, withAccessToken])
+
+  // The server update restarts the API, so the card can go away with the panel.
+  // Follow the cheap local state here and keep the pill up to date either way.
+  useEffect(() => {
+    if (!isAdmin) return
+    let active = true
+    let timer: number | undefined
+    const tick = async () => {
+      try {
+        const state = await withAccessToken((token) => getServerUpdateState(token))
+        if (!active) return
+        if (!state?.updateRunning) {
+          setServerUpdating(false)
+          return
+        }
+      } catch {
+        // The API goes away while the installer rebuilds and restarts it.
+      }
+      if (active) timer = window.setTimeout(() => void tick(), 2_000)
+    }
+    if (serverUpdating) {
+      timer = window.setTimeout(() => void tick(), 2_000)
+    } else {
+      // Catch an update that was already running when this page opened.
+      void withAccessToken((token) => getServerUpdateState(token))
+        .then((state) => { if (active) setServerUpdating(state?.updateRunning === true) })
+        .catch(() => undefined)
+    }
+    return () => {
+      active = false
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [isAdmin, serverUpdating, withAccessToken])
+
+  useEffect(() => {
+    if (!metadataNotice) return
+    const timer = window.setTimeout(() => setMetadataNotice(null), 12_000)
+    return () => window.clearTimeout(timer)
+  }, [metadataNotice])
+  const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdatePhase>({ phase: 'idle' })
+  const audioRef = useRef<HTMLAudioElement>(null)
+  // Which song the audio element currently holds, so a freshly started track
+  // cannot publish the previous track's position to a party.
+  const audioSongRef = useRef<string | null>(null)
+  const partyPauseAfterLoadRef = useRef(false)
+  const importInputRef = useRef<HTMLInputElement>(null)
+  const coverInputRef = useRef<HTMLInputElement>(null)
+  const collectionCoverInputRef = useRef<HTMLInputElement>(null)
+  const deferredQuery = useDeferredValue(query)
+
+  // Accounts are searched separately from the song filter; the two-letter floor
+  // keeps a single keystroke from asking the server for everybody.
+  useEffect(() => {
+    const term = query.trim()
+    const sequence = accountSearchSeq.current + 1
+    accountSearchSeq.current = sequence
+    if (term.length < 2 || offlineMode) return
+
+    const timer = window.setTimeout(() => {
+      withAccessToken((accessToken) => searchUsers(accessToken, term))
+        .then((results) => {
+          if (accountSearchSeq.current !== sequence) return
+          setAccountResults(Array.isArray(results) ? results : [])
+          setAccountSearchError('')
+        })
+        .catch((caught: unknown) => {
+          if (accountSearchSeq.current !== sequence) return
+          setAccountResults([])
+          setAccountSearchError(
+            caught instanceof ApiError && caught.status === 404
+              ? 'Account search needs a newer server version.'
+              : caught instanceof Error
+                ? caught.message
+                : 'Could not search accounts.',
+          )
+        })
+    }, 250)
+
+    return () => window.clearTimeout(timer)
+  }, [query, offlineMode, withAccessToken])
+  const deferredAddSongQuery = useDeferredValue(addSongQuery)
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia(sidebarRailQuery)
+    const update = () => setNarrowWindow(query.matches)
+    update()
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(max-width: 900px)')
+    const update = () => setPhoneWindow(query.matches)
+    update()
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+
+  // The custom collection covers are optional, so the hero needs to know which
+  // ones exist before it can offer a remove button.
+  useEffect(() => {
+    let active = true
+    void withAccessToken((accessToken) => getCollectionCoverState(accessToken))
+      .then((state) => {
+        if (!active) return
+        setCollectionCovers({
+          library: {
+            hasCover: state.library,
+            updatedAt: coverUpdatedAt(state.libraryUpdatedAt),
+          },
+          liked: {
+            hasCover: state.liked,
+            updatedAt: coverUpdatedAt(state.likedUpdatedAt),
+          },
+        })
+      })
+      .catch(() => {
+        // Offline or an older server: the themed tiles stay in place.
+      })
+    return () => {
+      active = false
+    }
+  }, [tokens.userId, withAccessToken])
+
+  // Runs before paint so a narrow window never flashes the wide sidebar first.
+  useLayoutEffect(() => {
+    document.documentElement.dataset.sidebar = sidebarRail ? 'rail' : 'full'
+  }, [sidebarRail])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(activityKey, String(showActivity))
+    } catch {
+      // Storage can be unavailable; the choice then lasts until reload.
+    }
+  }, [showActivity])
+
+  // Remember the volume between restarts, but never come back silent: while the
+  // player is muted what is stored is the level it was muted at.
+  useEffect(() => {
+    if (volume > 0) volumeBeforeMute.current = volume
+    const stored = volume > 0 ? volume : volumeBeforeMute.current
+    try {
+      localStorage.setItem(volumeKey, String(stored))
+    } catch {
+      // Storage can be unavailable; the level then lasts until reload.
+    }
+  }, [volume])
+
+  // Ask the desktop shell once whether there is a newer client build.
+  useEffect(() => {
+    if (!desktopShell) return
+    let active = true
+    void checkDesktopUpdate().then((status) => {
+      if (!active) return
+      setDesktopUpdate(updatePhaseFrom(status))
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Tell the server this user is online, which client they are on and what they
+  // are playing. The client id keeps an idle window from overwriting the song
+  // of a device that is actually playing; the server publishes the result to
+  // other users in 30 second windows so the list does not flicker. The answer
+  // says when another of this account's devices took playback over.
+  useEffect(() => {
+    let active = true
+
+    const send = () => {
+      if (!active) return
+      void withAccessToken((accessToken) =>
+        sendPresence(
+          accessToken,
+          isRadio ? null : currentSong?.id ?? null,
+          isPlaying,
+          getClientId(),
+          isRadio ? currentSong?.title ?? null : null,
+          isRadio ? currentSong?.artist ?? null : null,
+          getDeviceName(),
+          true,
+        ))
+        .then((ack) => {
+          if (ack?.shouldPause && isPlayingRef.current && !partyActiveRef.current) {
+            audioRef.current?.pause()
+            setPlayerNotice('Paused — playback moved to another device.')
+          }
+        })
+        .catch(() => undefined)
+    }
+    const sendWhenVisible = () => {
+      if (document.visibilityState === 'visible') send()
+    }
+
+    send()
+    const interval = window.setInterval(send, 20000)
+    window.addEventListener('focus', send)
+    document.addEventListener('visibilitychange', sendWhenVisible)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+      window.removeEventListener('focus', send)
+      document.removeEventListener('visibilitychange', sendWhenVisible)
+    }
+  }, [tokens, currentSong?.id, currentSong?.title, currentSong?.artist, isPlaying, isRadio, withAccessToken])
+
+  // Keep the polling loop below reading fresh values without restarting its timer
+  // on every render.
+  useEffect(() => {
+    isPlayingRef.current = isPlaying
+    songsRef.current = songs
+    playSongRef.current = onPlaySong
+  })
+
+  // Poll the account's devices: pause when another one took playback over, and
+  // apply a transfer that another device sent to this one.
+  useEffect(() => {
+    if (!tokens) return
+    let active = true
+    let timer: number | undefined
+    const clientId = getClientId()
+
+    const applyCommand = (command: DeviceCommand) => {
+      if (command.type === 'pause') {
+        audioRef.current?.pause()
+        return
+      }
+
+      if (command.songId) {
+        const song = songsRef.current.find((item) => item.id === command.songId)
+        if (!song) return
+        pendingSeekRef.current = { position: command.positionSeconds ?? 0, at: Date.now(), playing: false }
+        void playSongRef.current(song, [song], 'Another device', 0)
+        return
+      }
+
+      const audio = audioRef.current
+      if (audio?.src) {
+        playGuardUntilRef.current = 0
+        void audio.play().catch(() => undefined)
+      }
+    }
+
+    const tick = async () => {
+      try {
+        const result = await withAccessToken((accessToken) => getDevices(accessToken, clientId))
+        if (!active) return
+        setDevices(result)
+        if (result.command) {
+          applyCommand(result.command)
+        }
+        if (result.shouldPause && isPlayingRef.current && !partyActiveRef.current) {
+          audioRef.current?.pause()
+          const other = result.devices.find((device) => device.clientId === result.activeClientId)
+          setPlayerNotice(`Paused — playback is on ${other?.name ?? 'another device'}.`)
+        }
+      } catch {
+        // The server may be restarting; the next tick tries again.
+      }
+      if (active) timer = window.setTimeout(() => void tick(), 5000)
+    }
+
+    void tick()
+    return () => {
+      active = false
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [tokens, withAccessToken])
+
+  async function selectDevice(device: DeviceInfo) {
+    setDevicesOpen(false)
+    if (device.clientId === getClientId()) return
+    try {
+      await withAccessToken((accessToken) => transferPlayback(accessToken, {
+        targetClientId: device.clientId,
+        songId: isRadio ? null : currentSong?.id ?? null,
+        positionSeconds: isRadio ? null : audioRef.current?.currentTime ?? null,
+        isPlaying: true,
+      }))
+      const audio = audioRef.current
+      if (audio && !audio.paused) audio.pause()
+      setDevices((current) => current
+        ? { ...current, activeClientId: device.clientId }
+        : current)
+      setPlayerNotice(`Playing on ${device.name ?? 'another device'}.`)
+    } catch (error) {
+      setPlayerNotice(error instanceof Error
+        ? error.message
+        : 'Could not move playback to that device.')
+    }
+  }
+
+  const activePlaylist = playlists.find((playlist) => playlist.id === activeCollection)
+  const playlistIsOffline = activePlaylist ? offline.playlistIds.has(activePlaylist.id) : false
+  const playlistOfflineProgress = activePlaylist
+    && offline.progress?.playlistId === activePlaylist.id
+    ? offline.progress
+    : null
+
+  // Downloads are all-or-nothing and only exist for playlists.
+  function togglePlaylistDownload() {
+    if (!activePlaylist) return
+    if (offline.playlistIds.has(activePlaylist.id)) {
+      void offline.remove(activePlaylist.id)
+      return
+    }
+    if (!selectedPlaylist || selectedPlaylist.id !== activePlaylist.id) return
+    void offline.download(selectedPlaylist)
+  }
+  const duplicatePlaylist = duplicatePrompt
+    ? playlists.find((playlist) => playlist.id === duplicatePrompt.playlistId)
+    : undefined
+  const showHome = activeCollection === 'home' && !showProfile
+  const collectionTitle = showProfile
+    ? 'Profile'
+    : activeCollection === 'home'
+    ? 'Home'
+    : activeCollection === 'liked'
+    ? 'Liked songs'
+    : activeCollection === 'radio'
+    ? 'Radio'
+    : activePlaylist?.name ?? 'Your library'
+  // What the player will call this collection: the playlist's own name, the
+  // Liked collection, or the whole server library. This is the label shown as
+  // "Playing from …", so it must never fall back to an album name.
+  const collectionQueueName = activePlaylist?.name
+    ?? (activeCollection === 'liked' ? 'Liked songs' : 'Your library')
+  // Opens the album a library row belongs to. The album is matched by name and
+  // artist (like the server groups recommendations) and ordered by file path,
+  // which keeps the tracks in folder order rather than alphabetical order.
+  function openArtist(name: string | null | undefined) {
+    // primaryArtist keeps band names whole ("Earth, Wind & Fire") and opens the
+    // first collaborator otherwise ("T.I., Young Thug" -> "T.I.").
+    const target = primaryArtist(name)
+    if (target) setArtistDialog(target)
+  }
+
+  function openAlbumFor(song: Song) {
+    const albumName = song.album?.trim()
+    if (!albumName) return
+    // Albums written by different sources differ in punctuation and spacing
+    // ("i am > i was" vs a folder's "i am - i was"); the view is the album, not
+    // the artist, so every version of the same album is listed.
+    const albumKey = (value: string) =>
+      value.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+    const key = albumKey(albumName)
+    const tracks = songs
+      .filter((candidate) => albumKey(candidate.album ?? '') === key)
+      .slice()
+      .sort((left, right) => left.filePath.localeCompare(right.filePath, undefined, { sensitivity: 'base' }))
+    if (tracks.length === 0) return
+    setAlbumDialog({
+      album: albumName,
+      artist: resolveAlbumArtist(tracks),
+      cover: song,
+      songs: tracks,
+      queueName: collectionQueueName,
+    })
+  }
+
+  function cancelSongLongPress() {
+    const press = longPressRef.current
+    if (!press) return
+    window.clearTimeout(press.timer)
+    longPressRef.current = null
+  }
+
+  // The phone has no right-click: holding a row opens the same song menu after
+  // a short delay, as long as the finger does not move enough to be a scroll.
+  // Touch events are used directly because iOS can cancel pointer events while
+  // it settles a long press, which closed the menu before it ever appeared.
+  function startSongLongPress(song: Song, x: number, y: number) {
+    cancelSongLongPress()
+    longPressRef.current = {
+      x,
+      y,
+      timer: window.setTimeout(() => {
+        longPressRef.current = null
+        setSongMenu({ song, x, y })
+      }, 450),
+    }
+  }
+
+  function moveSongLongPress(x: number, y: number) {
+    const press = longPressRef.current
+    if (press && Math.hypot(x - press.x, y - press.y) > 10) {
+      cancelSongLongPress()
+    }
+  }
+
+  useEffect(() => () => {
+    const press = longPressRef.current
+    if (press) window.clearTimeout(press.timer)
+  }, [])
+  const collectionSongs = activeCollection === 'liked'
+    ? likedSongs
+    : activePlaylist
+      ? selectedPlaylist?.id === activeCollection ? selectedPlaylist.songs : emptySongs
+      : songs
+  const playlistDurationSeconds = collectionSongs.reduce(
+    (total, song) => total + (song.durationSeconds ?? 0),
+    0,
+  )
+  const playlistHasUnknownDuration = collectionSongs.some(
+    (song) => typeof song.durationSeconds !== 'number',
+  )
+  const playlistSongIds = useMemo(
+    () => new Set(collectionSongs.map((song) => song.id)),
+    [collectionSongs],
+  )
+  const libraryQueueSongs = useMemo(() => [...songs].sort(compareSongs), [songs])
+  const addSongSearchFields = useMemo(
+    () => new Map(songs.map((song): [string, string[]] => [
+      song.id,
+      [song.title, song.artist, song.album, song.genre, song.year?.toString(), getFolderName(song.filePath)]
+        .filter((value): value is string => Boolean(value))
+        .map((value) => value.toLocaleLowerCase()),
+    ])),
+    [songs],
+  )
+  const orderedCollectionSongs = useMemo(() => [...collectionSongs].sort(compareSongs), [collectionSongs])
+  const queueSongs = activePlaylist ? orderedCollectionSongs : libraryQueueSongs
+  const playlistMembers = selectedPlaylist && activePlaylist && selectedPlaylist.id === activePlaylist.id
+    ? selectedPlaylist.members ?? []
+    : []
+  // Older servers do not report ownership; keep the previous behaviour then.
+  const playlistIsOwned = Boolean(activePlaylist && (activePlaylist.isOwner ?? true))
+  const activePlaylistIsPublic = activePlaylist ? (activePlaylist.isPublic ?? true) : true
+  const canEditActivePlaylist = playlistIsOwned || Boolean(activePlaylist?.isShared)
+  // The library and liked collections can carry their own cover just like a
+  // playlist. The library one is shared, so only an admin may change it; the
+  // liked cover belongs to the listener.
+  const collectionCoverScope: CollectionCoverScope | null = activePlaylist
+    ? null
+    : activeCollection === 'liked' || activeCollection === 'library'
+      ? activeCollection
+      : null
+  const canEditCollectionCover = collectionCoverScope !== null
+    && (collectionCoverScope === 'liked' || isAdmin)
+  const heroCoverEditable = activePlaylist ? playlistIsOwned : canEditCollectionCover
+  const heroHasCover = activePlaylist
+    ? (activePlaylist.hasCover ?? false)
+    : collectionCoverScope ? collectionCovers[collectionCoverScope].hasCover : false
+
+  async function invitePlaylistMember(event: FormEvent) {
+    event.preventDefault()
+    if (!activePlaylist || !memberName.trim() || membersBusy) return
+    setMembersBusy(true)
+    setMembersError('')
+    setMembersNotice('')
+    try {
+      await onInvitePlaylistMember(activePlaylist.id, memberName.trim())
+      setMemberName('')
+      setMembersNotice('Invited. They can now add songs to this playlist.')
+    } catch (error) {
+      setMembersError(error instanceof Error ? error.message : 'Could not invite that person.')
+    } finally {
+      setMembersBusy(false)
+    }
+  }
+
+  async function removeMember(memberUserId: string) {
+    if (!activePlaylist || membersBusy) return
+    setMembersBusy(true)
+    setMembersError('')
+    setMembersNotice('')
+    try {
+      await onRemovePlaylistMember(activePlaylist.id, memberUserId)
+    } catch (error) {
+      setMembersError(error instanceof Error ? error.message : 'Could not remove that person.')
+    } finally {
+      setMembersBusy(false)
+    }
+  }
+  const likedIds = useMemo(() => new Set(likedSongs.map((song) => song.id)), [likedSongs])
+  // Album names already in the library, so editing a song offers what exists
+  // instead of letting a slightly different spelling create a second album.
+  // Albums by the song's artist come first because those are the likely picks.
+  const editAlbumSuggestions = useMemo(() => {
+    const artist = (editingSong?.artist ?? '').trim().toLocaleLowerCase()
+    const albums = new Map<string, { name: string; byArtist: boolean }>()
+    for (const song of songs) {
+      const name = song.album?.trim()
+      if (!name) continue
+      const key = name.toLocaleLowerCase()
+      const byArtist = artist.length > 0
+        && (song.artist ?? '').trim().toLocaleLowerCase() === artist
+      const existing = albums.get(key)
+      if (existing) {
+        existing.byArtist = existing.byArtist || byArtist
+      } else {
+        albums.set(key, { name, byArtist })
+      }
+    }
+    return [...albums.values()]
+      .sort((left, right) => (
+        left.byArtist === right.byArtist
+          ? left.name.localeCompare(right.name, undefined, { sensitivity: 'base', numeric: true })
+          : left.byArtist ? -1 : 1
+      ))
+      .map((entry) => entry.name)
+  }, [songs, editingSong?.artist])
+  const filteredSongs = useMemo(() => {
+    const normalizedQuery = deferredQuery.trim().toLocaleLowerCase()
+    const matches = orderedCollectionSongs.filter((song) =>
+      [
+        song.title,
+        song.artist,
+        song.album,
+        song.format,
+        getFolderName(song.filePath),
+        song.genre,
+        song.year?.toString(),
+      ].some((value) => value?.toLocaleLowerCase().includes(normalizedQuery)),
+    )
+    return matches.sort((left, right) => {
+      const comparison = sortField === 'title'
+        ? left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
+        : sortField === 'album'
+          ? (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
+          : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
+      return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
+    })
+  }, [orderedCollectionSongs, deferredQuery, sortDirection, sortField])
+  const addSongCandidates = useMemo(() => {
+    const normalizedQuery = deferredAddSongQuery.trim().toLocaleLowerCase()
+    if (!normalizedQuery) return libraryQueueSongs
+    return libraryQueueSongs.filter((song) =>
+      addSongSearchFields.get(song.id)?.some((field) => field.includes(normalizedQuery)),
+    )
+  }, [libraryQueueSongs, addSongSearchFields, deferredAddSongQuery])
+  const visibleAddSongCandidates = addSongCandidates.slice(0, addSongLimit)
+  const alreadyInPlaylistCount = addSongCandidates.reduce(
+    (count, song) => count + Number(playlistSongIds.has(song.id)),
+    0,
+  )
+  const selectableAddSongIds = useMemo(
+    () => addSongCandidates
+      .filter((song) => !playlistSongIds.has(song.id))
+      .map((song) => song.id),
+    [addSongCandidates, playlistSongIds],
+  )
+  const allAddSongsSelected = selectableAddSongIds.length > 0
+    && selectableAddSongIds.every((id) => selectedAddSongIds.has(id))
+  // Infinite scroll: the first page is rendered immediately and each load
+  // appends the next one. `page` only grows; filters and sorts reset it to 1.
+  const visibleCount = Math.min(filteredSongs.length, page * pageSize)
+  const visibleSongs = filteredSongs.slice(0, visibleCount)
+
+  useEffect(() => {
+    const target = loadMoreRef.current
+    if (!target || visibleCount >= filteredSongs.length) return
+
+    // The desktop shell scrolls the main column while phones scroll the window.
+    // Follow whichever one actually scrolls so the sentinel preloads before the
+    // last row on both layouts instead of only when the page bottom is reached.
+    const container = mainScrollRef.current
+    const scroller = container
+      && container.scrollHeight > container.clientHeight
+      && getComputedStyle(container).overflowY !== 'visible'
+      ? container
+      : null
+
+    let requested = false
+    const loadMore = () => {
+      if (requested) return
+      requested = true
+      setPage((current) => current + 1)
+    }
+
+    // IntersectionObserver is the fast path; the scroll listener keeps loading
+    // working in webviews that do not deliver observer callbacks for a nested
+    // scroll container.
+    const onScroll = () => {
+      const distance = scroller
+        ? scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+        : (document.scrollingElement?.scrollHeight ?? document.documentElement.scrollHeight)
+          - window.scrollY - window.innerHeight
+      if (distance <= 600) loadMore()
+    }
+    const scrollTarget: HTMLElement | Window = scroller ?? window
+    scrollTarget.addEventListener('scroll', onScroll, { passive: true })
+
+    if (typeof IntersectionObserver === 'undefined') {
+      return () => scrollTarget.removeEventListener('scroll', onScroll)
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore()
+      },
+      { root: scroller, rootMargin: '0px 0px 600px 0px' },
+    )
+    observer.observe(target)
+    return () => {
+      scrollTarget.removeEventListener('scroll', onScroll)
+      observer.disconnect()
+    }
+  }, [filteredSongs.length, visibleCount])
+
+  const togglePlayback = useCallback(() => {
+    const audio = audioRef.current
+    if (!audio || !playbackUrl) return
+    if (audio.paused) {
+      // The listener asked for playback explicitly, so it wins over any wake guard.
+      playGuardUntilRef.current = 0
+      void audio.play().catch(() => undefined)
+    } else {
+      audio.pause()
+    }
+  }, [playbackUrl])
+
+  useEffect(() => {
+    if (!playbackUrl || !audioRef.current) return
+    audioSongRef.current = currentSong?.id ?? null
+    setPlayerNotice('')
+    setIsPlaying(false)
+    if (seekSliderRef.current) {
+      seekSliderRef.current.value = '0'
+      seekSliderRef.current.style.setProperty('--fill', '0%')
+    }
+    if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(0)
+    reportPlaybackTime(0)
+    setDuration(0)
+    if (partyPauseAfterLoadRef.current) {
+      // A guest joined while the host was paused: load the track, keep it still.
+      partyPauseAfterLoadRef.current = false
+      audioRef.current.pause()
+    } else {
+      playGuardUntilRef.current = 0
+      void audioRef.current.play().catch(() => undefined)
+    }
+  }, [playbackRevision, playbackUrl, currentSong?.id])
+
+  // Keep the newest handlers reachable from the Media Session and native
+  // MPRemoteCommandCenter callbacks, which are registered only once.
+  const previousTrackRef = useRef(onPlayPrevious)
+  const nextTrackRef = useRef(onPlayNext)
+  const toggleLikeRef = useRef(onToggleLike)
+  const toggleShuffleRef = useRef(onToggleShuffle)
+  const currentSongRef = useRef(currentSong)
+  const isRadioRef = useRef(isRadio)
+  const currentLiked = Boolean(currentSong && !isRadio && likedIds.has(currentSong.id))
+  const currentLikedRef = useRef(currentLiked)
+  const shuffleEnabledRef = useRef(shuffleEnabled)
+
+  useEffect(() => {
+    previousTrackRef.current = onPlayPrevious
+    nextTrackRef.current = onPlayNext
+    toggleLikeRef.current = onToggleLike
+    toggleShuffleRef.current = onToggleShuffle
+    currentSongRef.current = currentSong
+    isRadioRef.current = isRadio
+    currentLikedRef.current = currentLiked
+    shuffleEnabledRef.current = shuffleEnabled
+  })
+
+  // Any member can ask for a transport change; the host applies it here so the
+  // shared queue keeps a single writer and everyone follows the same state.
+  function applyPartyCommand(command: PartyCommandInfo) {
+    switch (command.action) {
+      case 'next':
+        onPlayNext()
+        break
+      case 'previous':
+        onPlayPrevious()
+        break
+      case 'play':
+      case 'pause': {
+        const audio = audioRef.current
+        if (!audio) break
+        const shouldPlay = command.action === 'play'
+        if (shouldPlay && audio.paused) {
+          playGuardUntilRef.current = 0
+          void audio.play().catch(() => undefined)
+        } else if (!shouldPlay && !audio.paused) {
+          audio.pause()
+        }
+        break
+      }
+      case 'seek': {
+        const position = command.positionSeconds
+        const audio = audioRef.current
+        if (!audio || position === null || !Number.isFinite(position)) break
+        audio.currentTime = Math.max(0, position)
+        updateTimeline(audio.currentTime)
+        break
+      }
+      case 'playSong': {
+        if (!command.songId) break
+        const library = songsRef.current
+        const song = library.find((item) => item.id === command.songId)
+        if (!song) break
+        const requested = (command.queue ?? [])
+          .map((id) => library.find((item) => item.id === id))
+          .filter((item): item is Song => Boolean(item))
+        const queue = requested.length > 0 ? requested : [song]
+        let index = command.queueIndex ?? 0
+        if (index < 0 || index >= queue.length || queue[index]?.id !== song.id) {
+          const found = queue.findIndex((item) => item.id === song.id)
+          index = found >= 0 ? found : 0
+        }
+        void playSongRef.current(song, queue, 'Listening party', index)
+        break
+      }
+      case 'queueNext': {
+        if (!command.songId) break
+        const song = songsRef.current.find((item) => item.id === command.songId)
+        if (song) onPlayNextInQueue(song)
+        break
+      }
+      case 'queueEnd': {
+        if (!command.songId) break
+        const song = songsRef.current.find((item) => item.id === command.songId)
+        if (song) onAddToQueue(song)
+        break
+      }
+      case 'queueMove': {
+        if (!command.songId || command.queueIndex === null) break
+        const from = playbackQueue.findIndex((song) => song.id === command.songId)
+        if (from < 0) break
+        onReorderQueue(from, Math.max(0, Math.min(command.queueIndex, playbackQueue.length - 1)))
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  const partySession = useParty({
+    tokens,
+    withAccessToken,
+    songLookup: (songId) => songs.find((song) => song.id === songId),
+    getSnapshot: () => ({
+      songId: isRadio ? null : currentSong?.id ?? null,
+      queue: isRadio ? [] : playbackQueue.map((song) => song.id),
+      queueIndex: isRadio ? 0 : playbackQueueIndex,
+      queueName: isRadio ? 'Radio' : playbackSource,
+      positionSeconds: audioSongRef.current === currentSong?.id
+        ? audioRef.current?.currentTime ?? 0
+        : 0,
+      isPlaying: !isRadio && isPlaying,
+    }),
+    onFollow: (follow) => {
+      // A guest that skipped locally already moved on; ignore the host's stale
+      // state for a moment so the track does not snap back before it lands.
+      const optimistic = optimisticSkipRef.current
+      if (optimistic
+        && follow.song.id === optimistic.fromId
+        && Date.now() - optimistic.at < 4_000) {
+        return
+      }
+      optimisticSkipRef.current = null
+      const audio = audioRef.current
+      if (currentSongRef.current?.id !== follow.song.id) {
+        pendingSeekRef.current = {
+          position: Math.max(0, follow.position),
+          at: follow.receivedAt,
+          playing: follow.isPlaying,
+        }
+        partyPauseAfterLoadRef.current = !follow.isPlaying
+        void playSongRef.current(follow.song, follow.queue, follow.name, follow.index, false)
+        return
+      }
+
+      if (audio) {
+        // The host kept playing while this snapshot travelled, so compare its
+        // position plus that elapsed time instead of the stale published second.
+        const elapsed = follow.isPlaying ? (Date.now() - follow.receivedAt) / 1000 : 0
+        const expected = follow.position + elapsed
+        if (Number.isFinite(expected)
+          && Number.isFinite(audio.currentTime)
+          && Math.abs(audio.currentTime - expected) > 0.75) {
+          audio.currentTime = Math.max(0, expected)
+        }
+        if (follow.isPlaying && audio.paused && !audio.ended) {
+          // A blocked autoplay needs no message: the play button already shows
+          // that the guest is paused.
+          playGuardUntilRef.current = 0
+          void audio.play().catch(() => undefined)
+        } else if (!follow.isPlaying && !audio.paused) {
+          audio.pause()
+        }
+      }
+
+      const currentIds = playbackQueue.map((song) => song.id)
+      const nextIds = follow.queue.map((song) => song.id)
+      if (currentIds.length !== nextIds.length
+        || currentIds.some((id, index) => id !== nextIds[index])
+        || playbackQueueIndex !== follow.index
+        || playbackSource !== follow.name) {
+        onSyncQueue(follow.queue, follow.index, follow.name)
+      }
+    },
+    onApplyRequest: (song, mode) => {
+      if (!currentSong || playbackQueue.length === 0) return false
+      if (mode === 'next') onPlayNextInQueue(song)
+      else onAddToQueue(song)
+      return true
+    },
+    onApplyCommand: applyPartyCommand,
+  })
+
+  // The host publishes a change immediately; the hook's timer fills in the
+  // position while the same song keeps playing.
+  const partyIsHost = partySession.isHost
+  const publishParty = partySession.publish
+  useEffect(() => {
+    if (!partyIsHost) return
+    void publishParty()
+  }, [
+    partyIsHost,
+    publishParty,
+    currentSong?.id,
+    isPlaying,
+    playbackQueue,
+    playbackQueueIndex,
+    playbackSource,
+  ])
+
+  // A guest's queue change is a command the host applies automatically, so it
+  // never waits for approval and every listener sees the same queue.
+  function changePartyQueue(song: Song, mode: PartySongMode) {
+    if (partySession.party && !partySession.isHost) {
+      void partySession.command({
+        action: mode === 'next' ? 'queueNext' : 'queueEnd',
+        songId: song.id,
+      }).then((sent) => {
+        if (!sent) return
+        setPlayerNotice(mode === 'next'
+          ? `“${song.title}” will play next in the party.`
+          : `Added “${song.title}” to the party queue.`)
+      })
+      return
+    }
+
+    if (mode === 'next') onPlayNextInQueue(song)
+    else onAddToQueue(song)
+  }
+
+  // Any member can change the shared transport; the host's client applies it.
+  const partyFollowing = Boolean(partySession.party && !partySession.isHost)
+  const partyIsActive = Boolean(partySession.party)
+
+  // A guest reorders the shared queue through a command the host applies, so
+  // everyone keeps following one order; the host edits its own queue directly.
+  function reorderPartyQueue(fromIndex: number, toIndex: number) {
+    const song = playbackQueue[fromIndex]
+    if (!song) return
+    if (partyFollowing) {
+      void partySession.command({ action: 'queueMove', songId: song.id, queueIndex: toIndex })
+      return
+    }
+    onReorderQueue(fromIndex, toIndex)
+  }
+  const partyFollowingRef = useRef(false)
+  const partyTransportRef = useRef<(input: PartyCommandInput) => void>(() => {})
+  useEffect(() => {
+    partyActiveRef.current = partyIsActive
+    partyFollowingRef.current = partyFollowing
+  }, [partyIsActive, partyFollowing])
+
+  // A guest's transport goes to the host, which applies it on its next tick.
+  // Skip locally first so the button feels immediate; the follow above ignores
+  // the host's stale state until the command lands, then takes over again.
+  function partyTransport(input: PartyCommandInput) {
+    if (partyFollowing && (input.action === 'next' || input.action === 'previous')) {
+      const current = playbackQueue[playbackQueueIndex]
+      const canAdvance = input.action === 'next'
+        ? playbackQueueIndex + 1 < playbackQueue.length
+        : playbackQueueIndex > 0
+      if (current && canAdvance) {
+        optimisticSkipRef.current = { fromId: current.id, at: Date.now() }
+        if (input.action === 'next') onPlayNext()
+        else onPlayPrevious()
+      }
+    }
+    void partySession.command(input)
+  }
+
+  // The OS media keys and the Windows taskbar buttons are registered once, so
+  // they read the newest transport handler through this ref.
+  useEffect(() => {
+    partyTransportRef.current = partyTransport
+  })
+
+  // A guest who picks a song asks the host to switch the shared queue.
+  function partyPlaySong(song: Song, queue: Song[], name: string, index: number) {
+    if (partyFollowing) {
+      partyTransport({
+        action: 'playSong',
+        songId: song.id,
+        queue: queue.map((item) => item.id),
+        queueIndex: index,
+      })
+      return
+    }
+    onPlaySong(song, queue, name, index)
+  }
+
+  // The menu's Play does what clicking the row does: one track seeds the radio
+  // from the Library, while a playlist keeps its own queue.
+  function playSongFromMenu(song: Song) {
+    if (playbackBusy) return
+    if (activeCollection === 'library') {
+      partyPlaySong(song, [song], collectionQueueName, 0)
+      return
+    }
+    const queueIndex = queueSongs.indexOf(song)
+    partyPlaySong(song, queueSongs, collectionQueueName, queueIndex >= 0 ? queueIndex : 0)
+  }
+
+  // Backwards restarts the track the listener is on; only a press in its first
+  // five seconds steps to the previous one, like the phone does.
+  function handlePreviousPress() {
+    if (partyFollowing) {
+      partyTransport({ action: 'previous' })
+      return
+    }
+    const audio = audioRef.current
+    if (!isRadio && audio && audio.currentTime > 5) {
+      audio.currentTime = 0
+      return
+    }
+    onPlayPrevious()
+  }
+
+  function partyPlayQueueIndex(index: number) {
+    if (partyFollowing) {
+      const song = playbackQueue[index]
+      if (!song) return
+      partyTransport({
+        action: 'playSong',
+        songId: song.id,
+        queue: playbackQueue.map((item) => item.id),
+        queueIndex: index,
+      })
+      return
+    }
+    onPlayQueueIndex(index)
+  }
+
+  const buildNativeMediaState = useCallback(
+    (reassert = false, playingOverride?: boolean) => {
+      const hasTrack = Boolean(currentSong && !isRadio)
+      return {
+        canPrevious: hasTrack,
+        canNext: hasTrack,
+        canSeek: hasTrack,
+        canLike: hasTrack,
+        liked: hasTrack && currentLiked,
+        canShuffle: hasTrack && shuffleAvailable && !partyFollowing,
+        shuffle: hasTrack && shuffleAvailable && !partyFollowing && shuffleEnabled,
+        playing: playingOverride ?? isPlaying,
+        position: audioRef.current?.currentTime ?? 0,
+        duration: duration > 0 ? duration : 0,
+        reassert,
+      }
+    },
+    [currentSong, isRadio, currentLiked, shuffleEnabled, shuffleAvailable, partyFollowing, isPlaying, duration],
+  )
+
+  useEffect(() => {
+    syncNativeMediaState(buildNativeMediaState(false))
+  }, [buildNativeMediaState])
+
+  // The desktop shell forwards the OS suspend/wake pair (a closed laptop lid, a
+  // locked display). Pause before the sleep and keep the track paused after the
+  // wake, otherwise WebKit resumes the last audio element by itself. A late
+  // resume can land seconds after the wake, so a short guard window catches it.
+  useEffect(() => {
+    const target = window as Window & { __jestySystemEvent?: (action: string) => void }
+    const armGuard = () => {
+      playGuardUntilRef.current = Date.now() + 3_500
+      // WebKit can resume the media element without a DOM play event when the
+      // audio route is back, so timers pause the guard window too.
+      for (const timer of playGuardTimersRef.current) window.clearTimeout(timer)
+      playGuardTimersRef.current = [150, 600, 1_500, 2_600, 3_500].map((delay) =>
+        window.setTimeout(() => {
+          if (Date.now() < playGuardUntilRef.current) audioRef.current?.pause()
+        }, delay))
+    }
+
+    target.__jestySystemEvent = (action) => {
+      const audio = audioRef.current
+      if (!audio) return
+      if (action === 'sleep') {
+        if (!audio.paused) audio.pause()
+        return
+      }
+      if (action === 'wake') {
+        // The device stack can resume the element once it is back; keep it still.
+        audio.pause()
+        armGuard()
+        return
+      }
+      if (action === 'screenWake' && audio.paused) {
+        // Only the display woke (the machine stayed awake). If the player was
+        // paused, a late resume must not start it; if it was playing, the music
+        // continues and the guard would break that.
+        armGuard()
+      }
+    }
+
+    // Coming back to a hidden tab can also trigger a late resume in WebKit.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && audioRef.current?.paused) {
+        armGuard()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      delete target.__jestySystemEvent
+      document.removeEventListener('visibilitychange', onVisible)
+      for (const timer of playGuardTimersRef.current) window.clearTimeout(timer)
+      playGuardTimersRef.current = []
+    }
+  }, [])
+
+  useEffect(() => {
+    // Both WKWebView's Media Session and the host MPRemoteCommandCenter can
+    // deliver the same transport button click on macOS; drop a duplicate within
+    // a short window so clicking next/previous never jumps two tracks.
+    const recent = new Map<string, number>()
+    const once = (key: string, run: () => void) => {
+      const now = Date.now()
+      const last = recent.get(key) ?? 0
+      if (now - last < 250) return
+      recent.set(key, now)
+      run()
+    }
+
+    const actions = {
+      play: () => once('play', () => {
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'play' })
+          return
+        }
+        void audioRef.current?.play()
+      }),
+      pause: () => once('pause', () => {
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'pause' })
+          return
+        }
+        audioRef.current?.pause()
+      }),
+      previous: () => once('previous', () => {
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'previous' })
+          return
+        }
+        const audio = audioRef.current
+        if (!isRadioRef.current && audio && audio.currentTime > 5) {
+          audio.currentTime = 0
+          return
+        }
+        previousTrackRef.current()
+      }),
+      next: () => once('next', () => {
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'next' })
+          return
+        }
+        nextTrackRef.current()
+      }),
+      seek: (time: number) => {
+        if (partyFollowingRef.current) {
+          if (Number.isFinite(time)) {
+            partyTransportRef.current({ action: 'seek', positionSeconds: time })
+          }
+          return
+        }
+        if (audioRef.current && Number.isFinite(time)) {
+          audioRef.current.currentTime = Math.max(0, time)
+        }
+      },
+      like: (desired?: boolean) => once('like', () => {
+        const song = currentSongRef.current
+        if (!song || isRadioRef.current) return
+        if (typeof desired === 'boolean' && desired === currentLikedRef.current) return
+        toggleLikeRef.current(song)
+      }),
+      shuffle: (desired?: boolean) => once('shuffle', () => {
+        if (isRadioRef.current || partyFollowingRef.current) return
+        if (typeof desired === 'boolean' && desired === shuffleEnabledRef.current) return
+        toggleShuffleRef.current()
+      }),
+    }
+
+    const native = nativeMediaAvailable()
+    const target = window as Window & {
+      __jestyMediaEvent?: (action: string, value?: number | boolean) => void
+    }
+    if (native || desktopShell) {
+      target.__jestyMediaEvent = (action, value) => {
+        switch (action) {
+          case 'next': actions.next(); break
+          case 'previous': actions.previous(); break
+          case 'toggle':
+            if (partyFollowingRef.current) {
+              partyTransportRef.current({
+                action: audioRef.current?.paused ? 'play' : 'pause',
+              })
+            } else if (audioRef.current?.paused) {
+              // A tray/taskbar click is an explicit play, so it beats the guard.
+              playGuardUntilRef.current = 0
+              actions.play()
+            } else {
+              actions.pause()
+            }
+            break
+          case 'seek':
+            if (typeof value === 'number') actions.seek(value)
+            break
+          case 'like':
+            actions.like(typeof value === 'boolean' ? value : undefined)
+            break
+          case 'shuffle':
+            actions.shuffle(typeof value === 'boolean' ? value : undefined)
+            break
+        }
+      }
+    }
+
+    // Always register previous/next on Media Session too so WebKit's own
+    // RemoteCommandListenerMac never clears them when audio starts playing.
+    const cleanup = setMediaSessionHandlers({
+      play: actions.play,
+      pause: actions.pause,
+      previous: actions.previous,
+      next: actions.next,
+      seek: actions.seek,
+    })
+    return () => {
+      cleanup()
+      clearMediaSession()
+      delete target.__jestyMediaEvent
+    }
+  }, [])
+
+  function updateTimeline(time: number) {
+    reportPlaybackTime(time)
+    const total = Number.isFinite(duration) && duration > 0 ? duration : 0
+    const clamped = total > 0 ? Math.min(Math.max(time, 0), total) : 0
+    const slider = seekSliderRef.current
+    if (slider) {
+      slider.value = String(clamped)
+      slider.style.setProperty('--fill', `${total > 0 ? Math.min(100, (clamped / total) * 100) : 0}%`)
+    }
+    if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(time)
+    const stamp = Date.now()
+    if (total > 0 && stamp - mediaPositionRef.current >= 1000) {
+      mediaPositionRef.current = stamp
+      // On macOS the shell publishes elapsed/duration to MPNowPlayingInfoCenter.
+      // Calling mediaSession.setPositionState here makes WebKit rewrite
+      // MPRemoteCommandCenter every second and drop the native commands.
+      if (nativeMediaAvailable()) {
+        syncNativeMediaPosition(clamped, total)
+      } else {
+        setMediaSessionPosition(clamped, total)
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!showAddSongDialog) return
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !addingSelectedSongs) closeAddSongDialog()
+    }
+
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [showAddSongDialog, addingSelectedSongs])
+
+  useEffect(() => {
+    if (!showImportDialog) return
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && !importingSongs) {
+        setShowImportDialog(false)
+        setImportFiles([])
+        setImportError('')
+        setImportDragActive(false)
+      }
+    }
+
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [showImportDialog, importingSongs])
+
+  useEffect(() => {
+    if (!showNowPlaying) return
+
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape') setShowNowPlaying(false)
+    }
+
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [showNowPlaying])
+
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.volume = volume
+  }, [playbackRevision, volume])
+
+  useEffect(() => {
+    function handleSpacebar(event: KeyboardEvent) {
+      if ((event.code !== 'Space' && event.key !== ' ') || event.repeat || !currentSong || !playbackUrl) return
+
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        const formControl = target.closest('input:not(.volume-slider), textarea, select, [contenteditable="true"]')
+        if (target.isContentEditable || formControl) return
+      }
+
+      event.preventDefault()
+      togglePlayback()
+    }
+
+    window.addEventListener('keydown', handleSpacebar)
+    return () => window.removeEventListener('keydown', handleSpacebar)
+  }, [currentSong, playbackUrl, togglePlayback])
+
+  async function submitPlaylist(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const name = newPlaylistName.trim()
+    if (!name) return
+    await onCreatePlaylist(name)
+    setNewPlaylistName('')
+    setShowPlaylistForm(false)
+  }
+
+  async function submitPlaylistCover(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || !activePlaylist) return
+    setCoverUploading(true)
+    await onUploadPlaylistCover(activePlaylist.id, file)
+    setCoverUploading(false)
+  }
+
+  async function submitCollectionCover(
+    event: ChangeEvent<HTMLInputElement>,
+    scope: CollectionCoverScope,
+  ) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setCoverUploading(true)
+    try {
+      await withAccessToken((accessToken) => uploadCollectionCover(accessToken, scope, file))
+      setCollectionCovers((current) => ({
+        ...current,
+        [scope]: { hasCover: true, updatedAt: Date.now() },
+      }))
+      setCollectionCoverVersion((version) => version + 1)
+    } catch (error) {
+      onSetActionError(
+        error instanceof Error ? error.message : 'Could not update the collection cover.',
+      )
+    } finally {
+      setCoverUploading(false)
+    }
+  }
+
+  async function removeCollectionCover(scope: CollectionCoverScope) {
+    setCoverUploading(true)
+    try {
+      await withAccessToken((accessToken) => deleteCollectionCover(accessToken, scope))
+      setCollectionCovers((current) => ({
+        ...current,
+        [scope]: { hasCover: false, updatedAt: 0 },
+      }))
+      setCollectionCoverVersion((version) => version + 1)
+    } catch (error) {
+      onSetActionError(
+        error instanceof Error ? error.message : 'Could not remove the collection cover.',
+      )
+    } finally {
+      setCoverUploading(false)
+    }
+  }
+
+  function handleSearchInput(nextQuery: string, navigateFromHome: boolean) {
+    // On a wide screen typing from Home jumps to the library table. On a phone
+    // the results stay under the pinned search field instead.
+    if (navigateFromHome && showHome && nextQuery.trim()) {
+      onSelectCollection('library')
+    }
+    setQuery(nextQuery)
+    setPage(1)
+    const term = nextQuery.trim()
+    if (term.length < 2) {
+      setAccountResults([])
+      setAccountSearchError('')
+      setAccountResultsOpen(false)
+    } else {
+      setAccountResultsOpen(true)
+    }
+  }
+
+  function clearSearch() {
+    setQuery('')
+    setPage(1)
+    setAccountResults([])
+    setAccountSearchError('')
+    setAccountResultsOpen(false)
+  }
+
+  function openSearchAccount(account: UserSearchResult) {
+    setAccountResultsOpen(false)
+    setAccountResults([])
+    setQuery('')
+    setPage(1)
+    setSelectedUser({ userId: account.userId, username: account.username })
+  }
+
+  function selectCollection(collection: string) {
+    setPage(1)
+    setQuery('')
+    setShowPlaylistForm(false)
+    closeImportDialog()
+    closeAddSongDialog()
+    onSelectCollection(collection)
+  }
+
+  async function openSharedPlaylist(sharedPlaylistId: string | null) {
+    setReleasesOpen(false)
+    setSharedDialogId(sharedPlaylistId)
+    setSharedDialogOpen(true)
+  }
+
+  function toggleSidebar() {
+    const next: SidebarMode = sidebarRail ? 'open' : 'rail'
+    setSidebarMode(next)
+    try {
+      localStorage.setItem(sidebarModeKey, next)
+    } catch {
+      // Storage can be refused in private mode; the choice lasts for the session.
+    }
+  }
+
+  function openImportDialog() {
+    if (importsBlocked) return
+    setImportFiles([])
+    setImportError('')
+    setShowImportDialog(true)
+  }
+
+  function closeAddSongDialog() {
+    setShowAddSongDialog(false)
+    setAddSongQuery('')
+    setSelectedAddSongIds(new Set())
+    setAddSongLimit(40)
+    setAddingSelectedSongs(false)
+  }
+
+  function toggleSelectAllAddSongs() {
+    setSelectedAddSongIds(allAddSongsSelected ? new Set() : new Set(selectableAddSongIds))
+  }
+
+  function closeImportDialog() {
+    if (importingSongs) return
+    setShowImportDialog(false)
+    setImportFiles([])
+    setImportError('')
+    setImportDragActive(false)
+  }
+
+  async function handleDesktopUpdate() {
+    if (!desktopShell) return
+    if (desktopUpdate.phase === 'checking' || desktopUpdate.phase === 'installing') return
+
+    if (desktopUpdate.phase === 'available') {
+      // The client update only restarts this app; a running import or the
+      // playback prefetch must not keep the user on an old build.
+      setDesktopUpdate({ phase: 'installing' })
+      const result = await installDesktopUpdate()
+      // A successful install restarts the shell, so only errors come back here.
+      if (result && !result.installed) {
+        setDesktopUpdate({
+          phase: 'error',
+          message: result.error ?? 'The update could not be installed.',
+        })
+      }
+      return
+    }
+
+    setDesktopUpdate({ phase: 'checking' })
+    setDesktopUpdate(updatePhaseFrom(await checkDesktopUpdate()))
+  }
+
+  function toggleSongSort(field: SongSortField) {
+    if (sortField === field) {
+      setSortDirection((direction) => direction === 'asc' ? 'desc' : 'asc')
+    } else {
+      setSortField(field)
+      setSortDirection('asc')
+    }
+    setPage(1)
+  }
+
+  function addImportFiles(files: File[]) {
+    if (files.length === 0) return
+
+    const unsupportedFiles = files.filter((file) => {
+      const extension = file.name.slice(file.name.lastIndexOf('.')).toLocaleLowerCase()
+      return !supportedAudioExtensions.has(extension)
+    })
+    if (unsupportedFiles.length > 0) {
+      setImportError(`Unsupported audio format: ${unsupportedFiles.map((file) => file.name).join(', ')}`)
+      return
+    }
+
+    const oversizedFile = files.find((file) => file.size > maximumImportSizeBytes)
+    if (oversizedFile) {
+      setImportError(`${oversizedFile.name} exceeds the 250 MB upload limit.`)
+      return
+    }
+
+    setImportFiles((currentFiles) => {
+      const known = new Set(currentFiles.map(fileKey))
+      return [...currentFiles, ...files.filter((file) => !known.has(fileKey(file)))]
+    })
+    setImportError('')
+  }
+
+  async function submitImportSongs() {
+    if (importFiles.length === 0 || importingSongs) return
+    setImportingSongs(true)
+    const imported = await onImportSongs(importFiles)
+    setImportingSongs(false)
+    if (imported) {
+      setShowImportDialog(false)
+      setImportFiles([])
+      setImportError('')
+      setImportDragActive(false)
+    }
+  }
+
+  async function confirmSongDeletion() {
+    if (!pendingSongDeletion || deletingSong) return
+    setDeletingSong(true)
+    try {
+      const deleted = await onDeleteSong(pendingSongDeletion.id)
+      if (deleted) {
+        setPendingSongDeletion(null)
+        if (currentSong?.id === pendingSongDeletion.id) {
+          audioRef.current?.pause()
+          audioRef.current?.removeAttribute('src')
+          audioRef.current?.load()
+        }
+      }
+    } finally {
+      setDeletingSong(false)
+    }
+  }
+
+  function toggleAddSongSelection(songId: string) {
+    if (playlistSongIds.has(songId) || addingSelectedSongs) return
+    setSelectedAddSongIds((selectedIds) => {
+      const nextSelectedIds = new Set(selectedIds)
+      if (nextSelectedIds.has(songId)) {
+        nextSelectedIds.delete(songId)
+      } else {
+        nextSelectedIds.add(songId)
+      }
+      return nextSelectedIds
+    })
+  }
+
+  async function submitSelectedSongs() {
+    if (!activePlaylist || selectedAddSongIds.size === 0 || addingSelectedSongs) return
+    const selectedSongs = libraryQueueSongs.filter((song) => selectedAddSongIds.has(song.id))
+    setAddingSelectedSongs(true)
+    const added = await onAddSongsToPlaylist(selectedSongs, activePlaylist.id)
+    setAddingSelectedSongs(false)
+    if (added) {
+      closeAddSongDialog()
+      await offline.syncPlaylist(activePlaylist.id)
+    }
+  }
+
+  const desktopUpdateTitle = desktopUpdate.phase === 'available'
+    ? `Update Jesty desktop${desktopUpdate.version ? ` to ${desktopUpdate.version}` : ''}`
+    : desktopUpdate.phase === 'installing' ? 'Installing the update…'
+      : desktopUpdate.phase === 'checking' ? 'Checking for updates…'
+        : desktopUpdate.phase === 'error' ? `Update failed: ${desktopUpdate.message}`
+          : desktopUpdate.phase === 'current' ? 'Jesty desktop is up to date'
+            : 'Check for a new client version'
+
+  // Background jobs used to sit in a full-width banner that pushed the page down
+  // (and, while sticky, floated over the title). They now live behind a small
+  // fixed pill that opens the same details in a popover.
+  const metadataLookupVisible = isAdmin
+    && ((Boolean(metadataJob?.running) && !metadataHidden) || Boolean(metadataNotice))
+  const analysisRunning = analysisJob?.running === true
+  const hasActivity = metadataLookupVisible || analysisRunning || serverUpdating
+
+  return (
+    <div className={showActivity ? 'app-layout' : 'app-layout app-layout--no-activity'}>
+      <aside
+        className="sidebar"
+        data-creating-playlist={showPlaylistForm ? 'true' : undefined}
+        {...(desktopShell ? { 'data-tauri-drag-region': 'deep' } : {})}
+        onMouseDown={startWindowDrag}
+      >
+        <a className="brand brand--sidebar" href="#" aria-label="Jesty home" onClick={(event) => { event.preventDefault(); selectCollection('home') }}>
+          <span className="brand-mark"><JestyLogo size={30} /></span>
+        </a>
+        <nav className="sidebar-nav" aria-label="Main">
+          <button
+            className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'home' ? ' sidebar-nav__item--active' : ''}`}
+            onClick={() => selectCollection('home')}
+            type="button"
+          >
+            <Icon name="home" size={19} />
+            <span>Home</span>
+          </button>
+          <button
+            className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'library' ? ' sidebar-nav__item--active' : ''}`}
+            onClick={() => selectCollection('library')}
+            type="button"
+          >
+            <Icon name="library" size={19} />
+            <span>Library</span>
+            <span className="nav-count">{songs.length}</span>
+          </button>
+          <button
+            className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'liked' ? ' sidebar-nav__item--active' : ''}`}
+            onClick={() => selectCollection('liked')}
+            type="button"
+            aria-label="Liked songs"
+          >
+            <Icon name="heart" size={18} />
+            <span aria-hidden="true">
+              <span className="nav-label__full">Liked songs</span>
+              <span className="nav-label__short">Liked</span>
+            </span>
+            <span className="nav-count">{likedSongs.length}</span>
+          </button>
+          <button
+            className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'radio' ? ' sidebar-nav__item--active' : ''}`}
+            onClick={() => selectCollection('radio')}
+            type="button"
+          >
+            <Icon name="radio" size={18} />
+            <span>Radio</span>
+          </button>
+          <button
+            className={`sidebar-nav__item${showMessages ? ' sidebar-nav__item--active' : ''}`}
+            onClick={onSelectMessages}
+            type="button"
+            aria-label="Messages"
+          >
+            <Icon name="message" size={19} />
+            <span>Messages</span>
+            {messageUnread > 0 && <span className="nav-count nav-count--unread">{messageUnread}</span>}
+          </button>
+
+          <div className="sidebar-section">
+            <div className="sidebar-section__head">
+              <span className="sidebar-section__label">Playlists</span>
+              <button
+                className="icon-button sidebar-section__action"
+                type="button"
+                aria-label="New playlist"
+                title="New playlist"
+                onClick={() => setShowPlaylistForm((shown) => !shown)}
+              >
+                <Icon name="plus" size={15} />
+              </button>
+            </div>
+            {showPlaylistForm && (
+              <form className="sidebar-playlist-form" onSubmit={(event) => void submitPlaylist(event)}>
+                <label className="sr-only" htmlFor="playlist-name">Playlist name</label>
+                <input
+                  autoFocus
+                  id="playlist-name"
+                  maxLength={100}
+                  onChange={(event) => setNewPlaylistName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      setShowPlaylistForm(false)
+                      setNewPlaylistName('')
+                    }
+                  }}
+                  placeholder="Playlist name"
+                  value={newPlaylistName}
+                />
+                <button className="primary-button sidebar-playlist-form__submit" disabled={!newPlaylistName.trim()} type="submit">
+                  Create playlist
+                </button>
+              </form>
+            )}
+            <div className="sidebar-playlists" role="group" aria-label="Playlists">
+              {playlists.map((playlist) => (
+                <button
+                  className={`sidebar-nav__item sidebar-nav__playlist${!showProfile && !showMessages && activeCollection === playlist.id ? ' sidebar-nav__item--active' : ''}`}
+                  key={playlist.id}
+                  onClick={() => selectCollection(playlist.id)}
+                  type="button"
+                  title={playlist.name}
+                >
+                  <span className="playlist-badge" aria-hidden="true">
+                    <PlaylistCover
+                      accessToken={tokens.accessToken}
+                      hasCover={playlist.hasCover ?? false}
+                      playlistId={playlist.id}
+                      revision={Date.parse(playlist.updatedAt)}
+                      size="sm"
+                    />
+                  </span>
+                  <span>{playlist.name}</span>
+                  {offline.playlistIds.has(playlist.id) && (
+                    <span className="sidebar-nav__offline" title="Available offline">
+                      <Icon name="download" size={12} />
+                    </span>
+                  )}
+                  {playlist.isShared && (
+                    <span
+                      className="sidebar-nav__shared"
+                      title={`Shared by ${playlist.ownerUsername ?? 'another user'}`}
+                    >
+                      <Icon name="users" size={12} />
+                    </span>
+                  )}
+                  <span className="nav-count">{playlist.songCount}</span>
+                </button>
+              ))}
+              {playlists.length === 0 && !showPlaylistForm && (
+                <p className="sidebar-playlists__empty">No playlists yet</p>
+              )}
+            </div>
+          </div>
+
+          <button className="icon-button mobile-signout" type="button" onClick={onLogout} aria-label="Sign out">
+            <Icon name="signout" size={17} />
+          </button>
+        </nav>
+
+        <div className="sidebar-bottom">
+          <div className="sidebar-profile">
+            <button
+              className="sidebar-profile__open"
+              type="button"
+              onClick={onOpenProfile}
+              aria-label={`Open ${tokens.username}'s profile`}
+              title="Open profile"
+            >
+              <Avatar
+                accessToken={tokens.accessToken}
+                hasAvatar={profile?.hasAvatar}
+                name={tokens.username}
+                size={30}
+                userId={tokens.userId}
+              />
+              <span className="sidebar-profile__text">
+                <strong>{tokens.username}</strong>
+                <small>{isAdmin ? 'Administrator' : 'User'}</small>
+              </span>
+            </button>
+            <button className="icon-button sidebar-signout" type="button" onClick={onLogout} aria-label="Sign out" title="Sign out">
+              <Icon name="signout" size={17} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-content" ref={mainScrollRef}>
+        <header
+          className="topbar"
+          {...(desktopShell ? { 'data-tauri-drag-region': 'deep' } : {})}
+          onMouseDown={startWindowDrag}
+        >
+          <div
+            className="topbar-actions"
+            {...(desktopShell ? { 'data-tauri-drag-region': 'deep' } : {})}
+            onMouseDown={startWindowDrag}
+          >
+            {desktopShell && (
+              <button
+                className="icon-button topbar-sidebar"
+                type="button"
+                onClick={toggleSidebar}
+                aria-label={sidebarRail ? 'Expand the menu' : 'Collapse the menu'}
+                aria-pressed={sidebarRail}
+                title={sidebarRail ? 'Expand the menu' : 'Collapse the menu'}
+              >
+                <Icon name="sidebar" size={17} />
+              </button>
+            )}
+            {!showProfile && activeCollection !== 'radio' && !(phoneWindow && showHome) && (
+              <div className="search-shell">
+                <label className="search-field">
+                  <Icon name="search" size={16} />
+                  <input
+                    aria-label="Search your library and accounts"
+                    onBlur={(event) => {
+                      const next = event.relatedTarget
+                      if (next instanceof Node
+                        && event.currentTarget.closest('.search-shell')?.contains(next)) {
+                        return
+                      }
+                      window.setTimeout(() => setAccountResultsOpen(false), 0)
+                    }}
+                    onChange={(event) => handleSearchInput(event.target.value, true)}
+                    onFocus={() => setAccountResultsOpen(query.trim().length >= 2)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') setAccountResultsOpen(false)
+                    }}
+                    placeholder="Search songs, artists, albums, accounts"
+                    type="search"
+                    value={query}
+                  />
+                  {query && (
+                    <button
+                      className="search-field__clear"
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={clearSearch}
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  )}
+                </label>
+                {accountResultsOpen
+                  && query.trim().length >= 2
+                  && (accountResults.length > 0 || accountSearchError) && (
+                  <div
+                    className="search-accounts"
+                    role="listbox"
+                    aria-label="Accounts"
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
+                    {accountResults.length > 0 && (
+                      <p className="search-accounts__title">Accounts</p>
+                    )}
+                    {accountResults.map((account) => (
+                      <button
+                        key={account.userId}
+                        className="search-account"
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => openSearchAccount(account)}
+                      >
+                        <Avatar
+                          accessToken={tokens.accessToken}
+                          hasAvatar={account.hasAvatar}
+                          name={account.username}
+                          size={28}
+                          userId={account.userId}
+                        />
+                        <span className="search-account__text">
+                          <span className="search-account__name">{account.username}</span>
+                          <span className="search-account__meta">
+                            {account.role === 'admin' ? 'Administrator' : 'Account'}
+                          </span>
+                        </span>
+                        {account.isOnline && (
+                          <span
+                            className="search-account__online"
+                            title="Online"
+                            aria-label="Online"
+                          />
+                        )}
+                      </button>
+                    ))}
+                    {accountSearchError && (
+                      <p className="search-accounts__error" role="alert">{accountSearchError}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="topbar-right">
+              {!showProfile && (
+                <button
+                  className="topbar-button"
+                  type="button"
+                  onClick={openImportDialog}
+                  disabled={importsBlocked}
+                  title={metadataRunning && isAdmin
+                    ? 'Wait for the metadata update to finish'
+                    : 'Add new songs'}
+                >
+                  <Icon name="plus" size={15} />
+                  <span>Add new songs</span>
+                </button>
+              )}
+              {!showProfile && (
+                <button
+                  className="icon-button"
+                  type="button"
+                  onClick={onRefresh}
+                  disabled={loading}
+                  aria-label="Refresh"
+                  title="Refresh library"
+                >
+                  <Icon name="refresh" size={16} />
+                </button>
+              )}
+              <button
+                className={`icon-button${showActivity ? ' icon-button--active' : ''}`}
+                type="button"
+                onClick={() => setShowActivity((value) => !value)}
+                aria-label={showActivity ? 'Hide friends' : 'Show friends'}
+                aria-pressed={showActivity}
+                title={showActivity ? 'Hide friends' : 'Show friends'}
+              >
+                <Icon name="users" size={16} />
+              </button>
+              <div className="topbar-notifications" ref={releasesRef}>
+                <button
+                  className={`icon-button${releasesOpen ? ' icon-button--active' : ''}`}
+                  type="button"
+                  onClick={() => {
+                    const next = !releasesOpen
+                    setReleasesOpen(next)
+                    // Opening the bell is what marks the albums as seen.
+                    if (next) releases.markSeen()
+                  }}
+                  aria-label={notificationCount > 0
+                    ? pendingSharedPlaylists.length > 0
+                      ? `Notifications: ${notificationCount} new`
+                      : `New releases: ${notificationCount} unread`
+                    : 'New releases'}
+                  aria-expanded={releasesOpen}
+                  aria-haspopup="dialog"
+                  aria-controls="releases-popover"
+                  title="New albums from artists you play"
+                >
+                  <Icon name="bell" size={17} />
+                  {notificationCount > 0 && (
+                    <span className="topbar-notifications__badge" aria-hidden="true">
+                      {notificationCount > 9 ? '9+' : notificationCount}
+                    </span>
+                  )}
+                </button>
+                {releasesOpen && (
+                  <section
+                    className="releases-popover"
+                    id="releases-popover"
+                    role="dialog"
+                    aria-label="New releases"
+                  >
+                    <header className="releases-popover__head">
+                      <strong>New releases</strong>
+                      <span>Albums from artists you play</span>
+                    </header>
+                    {sharedPlaylists.length > 0 && (
+                      <section className="shared-playlists" aria-labelledby="shared-playlists-title">
+                        <header className="shared-playlists__head">
+                          <strong id="shared-playlists-title">From your synced server</strong>
+                          <span>
+                            {pendingSharedPlaylists.length > 0
+                              ? `${pendingSharedPlaylists.length} playlist${pendingSharedPlaylists.length === 1 ? '' : 's'} waiting for you`
+                              : 'Every playlist has been looked at'}
+                          </span>
+                        </header>
+                        <button
+                          className="primary-button"
+                          type="button"
+                          onClick={() => void openSharedPlaylist(null)}
+                        >
+                          Review playlists
+                        </button>
+                      </section>
+                    )}
+                    {releases.loading && releases.releases.length === 0 ? (
+                      <p className="releases-popover__note" role="status">
+                        Checking for new albums…
+                      </p>
+                    ) : releases.releases.length === 0 ? (
+                      <p className="releases-popover__note">
+                        No new albums right now. The server checks once a day.
+                      </p>
+                    ) : (
+                      <ul className="releases-popover__list">
+                        {releases.releases.map((release) => (
+                          <li key={`${release.artist}-${release.album}`}>
+                            {release.coverUrl
+                              ? (
+                                <img
+                                  className="releases-popover__cover"
+                                  src={release.coverUrl}
+                                  alt=""
+                                  loading="lazy"
+                                />
+                              )
+                              : (
+                                <span className="releases-popover__cover releases-popover__cover--empty">
+                                  <Icon name="music" size={16} />
+                                </span>
+                              )}
+                            <div className="releases-popover__text">
+                              <strong>{release.album}</strong>
+                              <span>
+                                {release.artist} · {release.recordType === 'ep' ? 'EP' : 'Album'}
+                                {release.releaseDate
+                                  ? ` · ${formatReleaseDate(release.releaseDate)}`
+                                  : ''}
+                              </span>
+                            </div>
+                            {release.url && (
+                              <a
+                                className="releases-popover__link"
+                                href={release.url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                Open
+                              </a>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                )}
+              </div>
+              {desktopShell && desktopUpdate.phase !== 'unsupported' && (
+                <button
+                  className={`icon-button topbar-update${desktopUpdate.phase === 'available' ? ' topbar-update--available' : ''}`}
+                  type="button"
+                  onClick={() => void handleDesktopUpdate()}
+                  disabled={
+                    desktopUpdate.phase === 'checking'
+                    || desktopUpdate.phase === 'installing'
+                  }
+                  aria-label={desktopUpdate.phase === 'available' ? 'Install update' : 'Check for updates'}
+                  title={desktopUpdateTitle}
+                >
+                  {desktopUpdate.phase === 'checking' || desktopUpdate.phase === 'installing'
+                    ? <span className="topbar-update__spinner" aria-hidden="true" />
+                    : <Icon name="update" size={16} />}
+                </button>
+              )}
+              <button
+                className={`icon-button topbar-party${partySession.party ? ' icon-button--active' : ''}`}
+                type="button"
+                onClick={() => {
+                  // An old "party ended" notice belongs to the last session, not
+                  // to the dialog the user is about to reopen.
+                  partySession.clearNotice()
+                  setShowParty(true)
+                }}
+                aria-label={partySession.party
+                  ? `Listening party ${partySession.party.code}`
+                  : 'Host or join a listening party'}
+                title={partySession.party
+                  ? `Listening party ${partySession.party.code}`
+                  : 'Host or join a listening party'}
+              >
+                <Icon name="party" size={17} />
+              </button>
+              <button
+                className="icon-button topbar-theme"
+                type="button"
+                onClick={onToggleTheme}
+                aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              >
+                <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
+              </button>
+              <button
+                className="topbar-avatar"
+                type="button"
+                onClick={onOpenProfile}
+                aria-label="Open profile"
+                title="Open profile"
+              >
+                <Avatar
+                  accessToken={tokens.accessToken}
+                  hasAvatar={profile?.hasAvatar}
+                  name={tokens.username}
+                  size={30}
+                  userId={tokens.userId}
+                />
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {hasActivity && (
+          <ActivityCenter
+            analysisJob={analysisJob}
+            serverUpdating={serverUpdating}
+            metadataJob={metadataJob}
+            metadataNotice={metadataNotice}
+            metadataVisible={metadataLookupVisible}
+            matchCount={metadataMatches.length}
+            onCancelAnalysis={() => void cancelAnalysis()}
+            onShowMatches={() => setShowMetadataMatches(true)}
+          />
+        )}
+
+        {offlineMode && (
+          <div className="notice notice--offline" role="status">
+            <span>
+              You are offline. Showing the playlists downloaded on this device;
+              reconnect to load the rest of the library.
+            </span>
+            <button className="text-button" type="button" onClick={onRefresh}>
+              Try again
+            </button>
+          </div>
+        )}
+
+        <div className={`content-wrap${showMessages ? ' content-wrap--messages' : ''}`}>
+          {showMessages ? (
+            <MessagesView
+              key={messagePeer?.userId ?? 'messages'}
+              accessToken={tokens.accessToken}
+              currentUserId={tokens.userId}
+              onPlaySong={partyPlaySong}
+              onOpenArtist={openArtist}
+              onOpenAlbum={openAlbumFor}
+              onConversationRead={onMessagesRead}
+              initialPerson={messagePeer}
+              onOpenUser={(person) => setSelectedUser({ userId: person.userId, username: person.username })}
+              onPlaylistCopied={onPlaylistCopied}
+              revision={messageRevision}
+              onMessageSent={() => setMessageRevision((value) => value + 1)}
+            />
+          ) : showProfile ? (
+            <ProfilePage
+              key={profile?.userId ?? 'loading'}
+              accessToken={tokens.accessToken}
+              error={profileError}
+              loading={profileLoading}
+              notice={profileNotice}
+              onChangePassword={onChangePassword}
+              onUpdateEmail={onUpdateEmail}
+              onUploadAvatar={onUploadAvatar}
+              onRemoveAvatar={onRemoveAvatar}
+              withAccessToken={withAccessToken}
+              onUpdateRunning={setServerUpdating}
+              profile={profile}
+              onRefresh={onRefresh}
+              onLibraryChanged={onLibraryChanged}
+              onGenreLookupStatus={handleMetadataStatus}
+              onAnalysisStatus={setAnalysisJob}
+            />
+          ) : showHome ? (
+            <>
+              {phoneWindow && (
+                <div className={`mobile-search${query.trim() ? ' mobile-search--active' : ''}`}>
+                  <label className="search-field">
+                    <Icon name="search" size={16} />
+                    <input
+                      aria-label="Search your library and accounts"
+                      onChange={(event) => handleSearchInput(event.target.value, false)}
+                      onFocus={() => setAccountResultsOpen(query.trim().length >= 2)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                          setAccountResultsOpen(false)
+                          event.currentTarget.blur()
+                        }
+                      }}
+                      placeholder="Search songs, artists, albums, accounts"
+                      ref={mobileSearchInputRef}
+                      type="search"
+                      value={query}
+                    />
+                    {query && (
+                      <button
+                        className="search-field__clear"
+                        type="button"
+                        aria-label="Clear search"
+                        onClick={clearSearch}
+                      >
+                        <Icon name="close" size={13} />
+                      </button>
+                    )}
+                  </label>
+                  {query.trim() && (
+                    <button
+                      className="mobile-search__cancel"
+                      type="button"
+                      onClick={() => {
+                        clearSearch()
+                        mobileSearchInputRef.current?.blur()
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              )}
+              {phoneWindow && query.trim() ? (
+                <div className="mobile-search-results">
+                  {accountResults.length > 0 && (
+                    <section className="mobile-search-group" aria-label="Accounts">
+                      <p className="mobile-search-group__title">Accounts</p>
+                      <div className="mobile-search-accounts">
+                        {accountResults.map((account) => (
+                          <button
+                            key={account.userId}
+                            className="search-account"
+                            type="button"
+                            onClick={() => openSearchAccount(account)}
+                          >
+                            <Avatar
+                              accessToken={tokens.accessToken}
+                              hasAvatar={account.hasAvatar}
+                              name={account.username}
+                              size={28}
+                              userId={account.userId}
+                            />
+                            <span className="search-account__text">
+                              <span className="search-account__name">{account.username}</span>
+                              <span className="search-account__meta">
+                                {account.role === 'admin' ? 'Administrator' : 'Account'}
+                              </span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {accountSearchError && (
+                    <p className="search-accounts__error" role="alert">{accountSearchError}</p>
+                  )}
+                  {filteredSongs.length > 0 ? (
+                    <ul className="mobile-search-songs" aria-label="Songs">
+                      {filteredSongs.slice(0, 80).map((song, index) => (
+                        <li key={song.id}>
+                          <button
+                            className="mobile-search-song"
+                            type="button"
+                            onClick={() => partyPlaySong(song, filteredSongs, 'Search', index)}
+                          >
+                            <CoverArt song={song} accessToken={tokens.accessToken} size="sm" />
+                            <span className="mobile-search-song__text">
+                              <strong>{song.title}</strong>
+                              <span>
+                                {song.artist || 'Unknown artist'}
+                                {song.album ? ` · ${song.album}` : ''}
+                              </span>
+                            </span>
+                            <Icon name="play" size={14} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mobile-search-empty">No songs match “{query.trim()}”.</p>
+                  )}
+                </div>
+              ) : (
+                <HomeView
+                  accessToken={tokens.accessToken}
+                  username={tokens.username}
+                  data={homeData}
+                  error={homeError}
+                  filters={homeFilters}
+                  libraryLoading={loading}
+                  loading={homeLoading}
+                  notice={homeNotice}
+                  onFiltersChange={onHomeFiltersChange}
+                  onRefreshPicks={onRefreshHome}
+                  onRecommendationFeedback={onRecommendationFeedback}
+                  onPlaySong={partyPlaySong}
+                  onShufflePlay={onShufflePlay}
+                  onPlayNextInQueue={(song) => changePartyQueue(song, 'next')}
+                  onAddToQueue={(song) => changePartyQueue(song, 'end')}
+                  onSimilarSongs={(song) => setSimilarSeed(song)}
+                  onShareSong={(song) => setShareTarget({ kind: 'song', song })}
+                  likedSongIds={new Set(likedSongs.map((song) => song.id))}
+                  onToggleLike={onToggleLike}
+                  playlists={playlists}
+                  onAddToPlaylist={addToPlaylistWithSync}
+                  onOpenArtist={openArtist}
+                  playbackBusy={playbackBusy}
+                  currentSongId={currentSong?.id ?? null}
+                  isPlaying={isPlaying}
+                  songs={songs}
+                />
+              )}
+            </>
+          ) : activeCollection === 'radio' ? (
+            <RadioPage
+              withAccessToken={withAccessToken}
+              onPlayStation={onPlayRadio}
+              playingStationId={playingRadioId}
+              playbackBusy={playbackBusy}
+            />
+          ) : (
+          <>
+          <section className="collection-hero">
+            <div className={`collection-hero__art${heroCoverEditable ? ' collection-hero__art--editable' : ''}`}>
+              {activePlaylist ? (
+                <PlaylistCover
+                  accessToken={tokens.accessToken}
+                  fallbackSong={collectionSongs[0]}
+                  hasCover={activePlaylist.hasCover ?? false}
+                  playlistId={activePlaylist.id}
+                  revision={playlistCoverVersion + Date.parse(activePlaylist.updatedAt)}
+                />
+              ) : collectionCoverScope ? (
+                <CollectionCover
+                  accessToken={tokens.accessToken}
+                  scope={collectionCoverScope}
+                  hasCover={collectionCovers[collectionCoverScope].hasCover}
+                  revision={collectionCoverVersion + collectionCovers[collectionCoverScope].updatedAt}
+                  fallback={collectionCoverScope === 'liked' ? (
+                    <div className="collection-hero__tile collection-hero__tile--liked" aria-hidden="true">
+                      <Icon name="heart" size={38} />
+                    </div>
+                  ) : (
+                    <div className="collection-hero__tile" aria-hidden="true">
+                      <Icon name="music" size={38} />
+                    </div>
+                  )}
+                />
+              ) : null}
+              {heroCoverEditable && (
+                <>
+                  <button
+                    className="collection-hero__cover-edit"
+                    type="button"
+                    disabled={coverUploading}
+                    onClick={() => (activePlaylist ? coverInputRef : collectionCoverInputRef).current?.click()}
+                    aria-label={activePlaylist
+                      ? 'Change playlist cover'
+                      : `Change ${collectionCoverScope === 'liked' ? 'liked songs' : 'library'} cover`}
+                    title="Change cover"
+                  >
+                    <Icon name="upload" size={16} />
+                    <span>{coverUploading ? 'Saving…' : 'Change cover'}</span>
+                  </button>
+                  {heroHasCover && (
+                    <button
+                      className="collection-hero__cover-remove"
+                      type="button"
+                      disabled={coverUploading}
+                      onClick={() => {
+                        if (activePlaylist) {
+                          void onRemovePlaylistCover(activePlaylist.id)
+                        } else if (collectionCoverScope) {
+                          void removeCollectionCover(collectionCoverScope)
+                        }
+                      }}
+                      aria-label={activePlaylist
+                        ? 'Remove playlist cover'
+                        : `Remove ${collectionCoverScope === 'liked' ? 'liked songs' : 'library'} cover`}
+                      title="Remove cover"
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  )}
+                </>
+              )}
+              {activePlaylist ? (
+                <input
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  aria-label="Playlist cover image"
+                  hidden
+                  onChange={(event) => void submitPlaylistCover(event)}
+                  ref={coverInputRef}
+                  type="file"
+                />
+              ) : collectionCoverScope && canEditCollectionCover ? (
+                <input
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  aria-label={`${collectionCoverScope === 'liked' ? 'Liked songs' : 'Library'} cover image`}
+                  hidden
+                  onChange={(event) => void submitCollectionCover(event, collectionCoverScope)}
+                  ref={collectionCoverInputRef}
+                  type="file"
+                />
+              ) : null}
+            </div>
+            <div className="collection-hero__body">
+              <span className="collection-hero__kind">
+                {activePlaylist
+                  ? playlistIsOwned ? 'Playlist' : 'Shared playlist'
+                  : activeCollection === 'liked' ? 'Collection' : 'Library'}
+              </span>
+              <h1 id="songs-heading">{collectionTitle}</h1>
+              <p className="collection-hero__meta">
+                {activeCollection === 'library' ? (
+                  <>
+                    <span>Songs on this server.</span>
+                    <span className="meta-dot" aria-hidden="true">·</span>
+                    <span>{collectionSongs.length} {collectionSongs.length === 1 ? 'song' : 'songs'}</span>
+                  </>
+                ) : activePlaylist ? (
+                  <>
+                    {activePlaylist.isShared && (
+                      <>
+                        <span>Shared by {activePlaylist.ownerUsername ?? 'another user'}</span>
+                        <span className="meta-dot" aria-hidden="true">·</span>
+                      </>
+                    )}
+                    {playlistIsOwned && !activePlaylistIsPublic && (
+                      <>
+                        <span>Private</span>
+                        <span className="meta-dot" aria-hidden="true">·</span>
+                      </>
+                    )}
+                    <span>
+                      {collectionSongs.length} {collectionSongs.length === 1 ? 'song' : 'songs'} ·{' '}
+                      {playlistLoading
+                        ? 'Loading duration…'
+                        : playlistHasUnknownDuration
+                          ? 'Duration unavailable'
+                          : `${formatPlaylistDuration(playlistDurationSeconds)} total play time`}
+                    </span>
+                  </>
+                ) : (
+                  `${collectionSongs.length} ${collectionSongs.length === 1 ? 'song' : 'songs'} in this collection.`
+                )}
+              </p>
+              <div className="collection-hero__actions">
+                {/* The Library is click-to-play: one song starts the recommendation
+                    radio, so a whole-collection button here would queue thousands
+                    of rows. Playlists keep their Play and Shuffle actions. */}
+                {activeCollection !== 'library' && (
+                  <>
+                    <button
+                      className="hero-action hero-action--primary"
+                      type="button"
+                      aria-label="Play all"
+                      disabled={orderedCollectionSongs.length === 0 || playbackBusy}
+                      onClick={() => {
+                        const first = orderedCollectionSongs[0]
+                        if (!first) return
+                        partyPlaySong(first, orderedCollectionSongs, collectionQueueName, 0)
+                      }}
+                    >
+                      <Icon name="play" size={15} />
+                      <span>Play</span>
+                    </button>
+                    <button
+                      className="hero-action"
+                      type="button"
+                      aria-label="Shuffle all"
+                      disabled={orderedCollectionSongs.length === 0 || playbackBusy}
+                      onClick={() => {
+                        if (orderedCollectionSongs.length === 0) return
+                        onShufflePlay(orderedCollectionSongs, collectionQueueName)
+                      }}
+                    >
+                      <Icon name="shuffle" size={15} />
+                      <span>Shuffle</span>
+                    </button>
+                  </>
+                )}
+                {activePlaylist && playlistIsOwned && (
+                  <button
+                    className="hero-action"
+                    type="button"
+                    onClick={() => setShareTarget({
+                      kind: 'playlist',
+                      playlist: activePlaylist,
+                      cover: orderedCollectionSongs[0] ?? collectionSongs[0] ?? null,
+                    })}
+                  >
+                    <Icon name="share" size={15} />
+                    <span>Share</span>
+                  </button>
+                )}
+                {activePlaylist && offlineDownloadsSupported() && (
+                  <button
+                    className="hero-action"
+                    type="button"
+                    disabled={playlistOfflineProgress !== null
+                      || (!playlistIsOffline
+                        && (playlistLoading
+                          || !selectedPlaylist
+                          || selectedPlaylist.id !== activePlaylist.id))}
+                    onClick={togglePlaylistDownload}
+                    title={playlistIsOffline
+                      ? 'Remove the downloaded copy from this device'
+                      : 'Keep this playlist on this device'}
+                  >
+                    <Icon name={playlistIsOffline ? 'check' : 'download'} size={15} />
+                    <span>
+                      {playlistOfflineProgress
+                        ? `Downloading ${playlistOfflineProgress.done}/${playlistOfflineProgress.total}`
+                        : playlistIsOffline ? 'Downloaded' : 'Download'}
+                    </span>
+                  </button>
+                )}
+                {activePlaylist && canEditActivePlaylist && (
+                  <button
+                    className="hero-action"
+                    type="button"
+                    disabled={playlistLoading}
+                    onClick={() => {
+                      setAddSongQuery('')
+                      setSelectedAddSongIds(new Set())
+                      setAddSongLimit(40)
+                      setShowAddSongDialog(true)
+                    }}
+                  >
+                    <Icon name="plus" size={15} />
+                    <span>Add song</span>
+                  </button>
+                )}
+                {activePlaylist && (
+                  // Management actions live behind one overflow menu. As loose
+                  // buttons they filled a second row on desktop as soon as a
+                  // playlist was downloaded and editable.
+                  <details className="hero-more" data-menu>
+                    <summary
+                      className="hero-action hero-action--icon"
+                      aria-label="More playlist actions"
+                      title="More actions"
+                    >
+                      <Icon name="more" size={16} />
+                    </summary>
+                    <div className="hero-more__menu" role="menu" aria-label="Playlist actions">
+                      {playlistIsOwned && (
+                        <button
+                          className="hero-more__item"
+                          type="button"
+                          role="menuitem"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open')
+                            onSetPlaylistVisibility(activePlaylist.id, !activePlaylistIsPublic)
+                          }}
+                        >
+                          <Icon name={activePlaylistIsPublic ? 'lock' : 'globe'} size={15} />
+                          <span>{activePlaylistIsPublic ? 'Make private' : 'Make public'}</span>
+                        </button>
+                      )}
+                      {playlistIsOwned && (
+                        <button
+                          className="hero-more__item"
+                          type="button"
+                          role="menuitem"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open')
+                            setMembersError('')
+                            setMembersNotice('')
+                            setShowMembers(true)
+                          }}
+                        >
+                          <Icon name="users" size={15} />
+                          <span>
+                            People{playlistMembers.length > 1 ? ` (${playlistMembers.length})` : ''}
+                          </span>
+                        </button>
+                      )}
+                      {playlistIsOwned ? (
+                        <button
+                          className="hero-more__item hero-more__item--danger"
+                          type="button"
+                          role="menuitem"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open')
+                            onDeletePlaylist(activePlaylist.id)
+                          }}
+                        >
+                          <Icon name="trash" size={15} />
+                          <span>Delete playlist</span>
+                        </button>
+                      ) : (
+                        <button
+                          className="hero-more__item hero-more__item--danger"
+                          type="button"
+                          role="menuitem"
+                          onClick={(event) => {
+                            event.currentTarget.closest('details')?.removeAttribute('open')
+                            onLeavePlaylist(activePlaylist.id)
+                          }}
+                        >
+                          <Icon name="signout" size={15} />
+                          <span>Leave playlist</span>
+                        </button>
+                      )}
+                    </div>
+                  </details>
+                )}
+              </div>
+              {offline.error && (
+                <div className="notice notice--error" role="alert">
+                  <span>{offline.error}</span>
+                  <button className="text-button" type="button" onClick={offline.clearError}>
+                    Dismiss
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="songs-section" aria-labelledby="songs-heading">
+            {(error || actionError) && (
+              <div className="notice notice--error" role="alert">
+                <span>{actionError || error}</span>
+                {error && <button className="text-button" type="button" onClick={onRefresh}>Try again</button>}
+              </div>
+            )}
+
+            <div className="songs-table">
+              <div className="songs-table__head">
+                <span className="track-number">#</span>
+                <button
+                  className={`table-sort-button${sortField === 'title' ? ' table-sort-button--active' : ''}`}
+                  type="button"
+                  aria-label={`Sort by song title${sortField === 'title' ? ` (${sortDirection === 'asc' ? 'ascending' : 'descending'})` : ''}`}
+                  aria-pressed={sortField === 'title'}
+                  onClick={() => toggleSongSort('title')}
+                >
+                  Song{sortField === 'title' && <span aria-hidden="true">{sortDirection === 'asc' ? '↑' : '↓'}</span>}
+                </button>
+                <button
+                  className={`table-sort-button album-column${sortField === 'album' ? ' table-sort-button--active' : ''}`}
+                  type="button"
+                  aria-label={`Sort by album${sortField === 'album' ? ` (${sortDirection === 'asc' ? 'ascending' : 'descending'})` : ''}`}
+                  aria-pressed={sortField === 'album'}
+                  onClick={() => toggleSongSort('album')}
+                >
+                  Album{sortField === 'album' && <span aria-hidden="true">{sortDirection === 'asc' ? '↑' : '↓'}</span>}
+                </button>
+                <span className="format-column">Format</span>
+                <button
+                  className={`table-sort-button date-column${sortField === 'added' ? ' table-sort-button--active' : ''}`}
+                  type="button"
+                  aria-label={`Sort by added date${sortField === 'added' ? ` (${sortDirection === 'asc' ? 'ascending' : 'descending'})` : ''}`}
+                  aria-pressed={sortField === 'added'}
+                  onClick={() => toggleSongSort('added')}
+                >
+                  Added{sortField === 'added' && <span aria-hidden="true">{sortDirection === 'asc' ? '↑' : '↓'}</span>}
+                </button>
+                <span className="duration-column">Time</span>
+                <span className="actions-column" />
+              </div>
+
+              {(loading || (activePlaylist && playlistLoading)) ? (
+                <div className="library-state" role="status">Loading your library…</div>
+              ) : visibleSongs.length > 0 ? (
+                visibleSongs.map((song, index) => {
+                  const duration = typeof song.durationSeconds === 'number'
+                    ? formatTime(song.durationSeconds)
+                    : '—'
+                  const byline = getSongByline(song, playlistFolderNames, libraryRoot)
+                  const artistCredits = splitArtistCredit(song.artist)
+                  const fileSize = formatFileSize(song.sizeBytes)
+                  const isCurrentTrack = currentSong?.id === song.id
+                  const playThisRow = () => {
+                    playSongFromMenu(song)
+                  }
+                  return (
+                  <SwipeableSongRow
+                    key={song.id}
+                    onQueue={() => changePartyQueue(song, 'end')}
+                    onNext={() => changePartyQueue(song, 'next')}
+                  >
+                  <article
+                    className={`song-row${isCurrentTrack ? ' song-row--active' : ''}`}
+                    onDoubleClick={playThisRow}
+                    onPointerDown={(event) => {
+                      // Pens and touchpads still use pointer events; touch screens
+                      // use the touch handlers below.
+                      if (event.pointerType === 'pen') {
+                        startSongLongPress(song, event.clientX, event.clientY)
+                      }
+                    }}
+                    onPointerMove={(event) => {
+                      if (event.pointerType === 'pen') {
+                        moveSongLongPress(event.clientX, event.clientY)
+                      }
+                    }}
+                    onPointerUp={cancelSongLongPress}
+                    onPointerCancel={cancelSongLongPress}
+                    onTouchStart={(event) => {
+                      const touch = event.touches[0]
+                      if (touch) startSongLongPress(song, touch.clientX, touch.clientY)
+                    }}
+                    onTouchMove={(event) => {
+                      const touch = event.touches[0]
+                      if (touch) moveSongLongPress(touch.clientX, touch.clientY)
+                    }}
+                    onTouchEnd={cancelSongLongPress}
+                    onTouchCancel={cancelSongLongPress}
+                    onContextMenu={(event) => {
+                      event.preventDefault()
+                      setSongMenu({ song, x: event.clientX, y: event.clientY })
+                    }}
+                  >
+                    <span className="track-number song-row__number">
+                      <span className="song-row__index">{index + 1}</span>
+                      <button
+                        className="row-action row-action--play"
+                        type="button"
+                        aria-label={`Play ${song.title}`}
+                        onClick={playThisRow}
+                        disabled={playbackBusy}
+                      >
+                        <Icon name="play" size={13} />
+                      </button>
+                    </span>
+                    <div className="song-info">
+                      <CoverArt song={song} accessToken={tokens.accessToken} />
+                      <span className="song-info__text">
+                        <strong title={song.title}>{song.title}</strong>
+                        <span title={byline}>
+                          {artistCredits.length === 0
+                            ? 'Unknown artist'
+                            : artistCredits.map((part, creditIndex) => (part.isArtist && creditIndex === 0
+                              ? (
+                                <button
+                                  key={creditIndex}
+                                  className="song-info__artist"
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    openArtist(part.text)
+                                  }}
+                                  onDoubleClick={(event) => event.stopPropagation()}
+                                >
+                                  {part.text}
+                                </button>
+                              )
+                              : <span key={creditIndex}>{part.text}</span>))}
+                          {byline.slice((song.artist || 'Unknown artist').length)}
+                        </span>
+                        {song.album && (
+                          <button
+                            className="song-info__album"
+                            type="button"
+                            aria-label={`Open album ${song.album}`}
+                            title={`Open album ${song.album}`}
+                            onClick={() => openAlbumFor(song)}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                          >
+                            {song.album}
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <span className="song-album" title={song.album ?? 'No album'}>
+                      {song.album ? (
+                        <button
+                          className="song-album__open"
+                          type="button"
+                          aria-label={`Open album ${song.album}`}
+                          title={`Open album ${song.album}`}
+                          onClick={() => openAlbumFor(song)}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                        >
+                          {song.album}
+                        </button>
+                      ) : '—'}
+                    </span>
+                    <span className="song-format" title={`File size ${fileSize}`}>{song.format.toUpperCase()}</span>
+                    <time className="song-date" dateTime={song.indexedAt}>
+                      {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(song.indexedAt))}
+                    </time>
+                    <span
+                      className="song-duration"
+                      title={song.durationSeconds === null ? 'Duration unavailable' : `Duration ${duration}`}
+                    >
+                      {duration}
+                    </span>
+                    <div className="song-actions">
+                      <button
+                        className={`row-action row-action--like${likedIds.has(song.id) ? ' row-action--liked' : ''}${animatingLikeId === song.id ? ' row-action--like-pop' : ''}`}
+                        type="button"
+                        aria-label={likedIds.has(song.id) ? `Unlike ${song.title}` : `Like ${song.title}`}
+                        aria-pressed={likedIds.has(song.id)}
+                        onClick={() => {
+                          if (!likedIds.has(song.id)) setAnimatingLikeId(song.id)
+                          onToggleLike(song)
+                        }}
+                        onAnimationEnd={() => {
+                          setAnimatingLikeId((currentId) => currentId === song.id ? null : currentId)
+                        }}
+                      >
+                        <Icon name="heart" size={16} />
+                      </button>
+                      <button
+                        className="row-action row-action--more"
+                        type="button"
+                        aria-label={`More actions for ${song.title}`}
+                        title="More actions"
+                        onClick={(event) => {
+                          const rect = event.currentTarget.getBoundingClientRect()
+                          setSongMenu({ song, x: rect.left, y: rect.bottom + 6 })
+                        }}
+                      >
+                        <Icon name="more" size={16} />
+                      </button>
+                      {activePlaylist ? (
+                        <button
+                          className="row-action"
+                          type="button"
+                          aria-label={`Remove ${song.title} from ${activePlaylist.name}`}
+                          title="Remove from playlist"
+                          onClick={() => onRemoveFromPlaylist(song.id, activePlaylist.id)}
+                        >
+                          <Icon name="close" size={15} />
+                        </button>
+                      ) : playlists.length > 0 ? (
+                        <details className="playlist-picker" data-menu>
+                          <summary
+                            className="row-action playlist-picker__trigger"
+                            aria-label={`Add ${song.title} to playlist`}
+                            title="Add to playlist"
+                          >
+                            <Icon name="plus" size={16} />
+                          </summary>
+                          <div className="playlist-picker__menu" role="menu" aria-label={`Choose a playlist for ${song.title}`}>
+                            {playlists.map((playlist) => (
+                              <button
+                                key={playlist.id}
+                                type="button"
+                                role="menuitem"
+                                onClick={(event) => {
+                                  const menu = event.currentTarget.closest('details')
+                                  if (menu) menu.open = false
+                                  void addToPlaylistWithSync(song, playlist.id)
+                                }}
+                              >
+                                {playlist.name}
+                              </button>
+                            ))}
+                          </div>
+                        </details>
+                      ) : null}
+                      {isAdmin && (
+                        <button
+                          className="row-action"
+                          type="button"
+                          aria-label={`Edit ${song.title}`}
+                          title="Edit song"
+                          onClick={() => setEditingSong(song)}
+                        >
+                          <Icon name="pencil" size={15} />
+                        </button>
+                      )}
+                      {isAdmin && !activePlaylist && (
+                        <button
+                          className="row-action row-action--delete"
+                          type="button"
+                          aria-label={`Delete ${song.title} from library`}
+                          title="Delete the audio file from the server"
+                          disabled={deletingSong || playbackBusy}
+                          onClick={() => {
+                            onClearActionError()
+                            setPendingSongDeletion(song)
+                          }}
+                        >
+                          <Icon name="trash" size={15} />
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                  </SwipeableSongRow>
+                  )
+                })
+              ) : (
+                <div className="library-state library-state--empty">
+                  <span className="empty-note"><Icon name="music" size={24} /></span>
+                  <strong>{query ? 'No matching songs' : activePlaylist ? 'This playlist is empty' : activeCollection === 'liked' ? 'No liked songs yet' : 'Your library is empty'}</strong>
+                  <span>
+                    {query
+                      ? 'Try another title, artist, album, or folder.'
+                      : activePlaylist
+                        ? 'Use Add song to choose tracks from your library.'
+                        : activeCollection === 'liked'
+                          ? 'Like a song to keep it here.'
+                          : 'Scan the server music folder to add songs.'}
+                  </span>
+                </div>
+              )}
+            </div>
+            {filteredSongs.length > 0 && (
+              <div className="library-footer">
+                <span>
+                  {`Showing 1–${visibleCount} of ${filteredSongs.length} songs`}
+                </span>
+                {visibleCount < filteredSongs.length && (
+                  <button
+                    className="text-button"
+                    type="button"
+                    ref={loadMoreRef}
+                    onClick={() => setPage((current) => current + 1)}
+                  >
+                    Load more songs
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+
+          </>
+          )}
+        </div>
+      </main>
+      {quickChat && (
+        <QuickChat
+          accessToken={tokens.accessToken}
+          currentUserId={tokens.userId}
+          person={quickChat}
+          onClose={onCloseQuickChat}
+          onPlaySong={partyPlaySong}
+          onOpenArtist={openArtist}
+          onOpenAlbum={openAlbumFor}
+          onOpenUser={(person) => setSelectedUser({ userId: person.userId, username: person.username })}
+          onConversationRead={onMessagesRead}
+          onPlaylistCopied={onPlaylistCopied}
+          revision={messageRevision}
+          onMessageSent={() => setMessageRevision((value) => value + 1)}
+        />
+      )}
+      <ServerActivity
+        accessToken={tokens.accessToken}
+        currentUserId={tokens.userId}
+        withAccessToken={withAccessToken}
+        unreadVersion={messageUnreadVersion}
+        onClose={() => setShowActivity(false)}
+        onSelectUser={(userId, username) => setSelectedUser({ userId, username })}
+        onMessageUser={(user) => onMessageUser({
+          userId: user.userId,
+          username: user.username,
+          hasAvatar: user.hasAvatar,
+          isOnline: user.isOnline,
+        })}
+      />
+      {selectedUser && (
+        <UserProfileDialog
+          key={selectedUser.userId}
+          accessToken={tokens.accessToken}
+          currentUserId={tokens.userId}
+          fallbackUsername={selectedUser.username}
+          onClose={() => setSelectedUser(null)}
+          onPlaylistCopied={onPlaylistCopied}
+          onPlaySong={partyPlaySong}
+          onPlayNextInQueue={(song) => changePartyQueue(song, 'next')}
+          onAddToQueue={(song) => changePartyQueue(song, 'end')}
+          onOpenArtist={(artist) => {
+            // Show one sheet at a time: the profile closes and the artist page
+            // opens on top of the library.
+            setSelectedUser(null)
+            openArtist(artist)
+          }}
+          likedSongIds={new Set(likedSongs.map((song) => song.id))}
+          onToggleLike={onToggleLike}
+          playlists={playlists}
+          onAddToPlaylist={addToPlaylistWithSync}
+          userId={selectedUser.userId}
+          withAccessToken={withAccessToken}
+        />
+      )}
+      {showParty && (
+        <PartyDialog
+          accessToken={tokens.accessToken}
+          busy={partySession.busy}
+          currentUserId={tokens.userId}
+          error={partySession.error}
+          isHost={partySession.isHost}
+          notice={partySession.notice}
+          onClearError={partySession.clearError}
+          onClose={() => setShowParty(false)}
+          onHost={() => void partySession.host()}
+          onJoin={(code) => void partySession.join(code)}
+          onLeave={() => void partySession.leave()}
+          party={partySession.party}
+          songs={songs}
+        />
+      )}
+      {showMetadataMatches && metadataMatches.length > 0 && (
+        <MetadataMatchesDialog
+          matches={metadataMatches}
+          onClose={() => setShowMetadataMatches(false)}
+        />
+      )}
+      <section className="player-bar" aria-label="Music player">
+        <div className="player-track">
+          {currentSong ? (
+            isRadio ? (
+              <div className="player-track__open player-track__open--radio">
+                <CoverArt
+                  song={currentSong}
+                  accessToken={tokens.accessToken}
+                  size="sm"
+                  src={radioFavicon}
+                  eager
+                />
+                <span>
+                  <strong>{currentSong.title}</strong>
+                  <small>{currentSong.artist || 'Internet radio'}</small>
+                  <small className="player-source">Live radio</small>
+                </span>
+              </div>
+            ) : (
+            <button
+              className="player-track__open"
+              type="button"
+              onClick={() => setShowNowPlaying(true)}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                setSongMenu({ song: currentSong, x: event.clientX, y: event.clientY })
+              }}
+              aria-label={`Open now playing: ${currentSong.title}`}
+              title="Open now playing"
+            >
+              <CoverArt
+                song={currentSong}
+                accessToken={tokens.accessToken}
+                size="sm"
+                eager
+              />
+              <span>
+                <strong>{currentSong.title}</strong>
+                <small>{currentSong.artist || 'Unknown artist'}</small>
+                <small className="player-source" title={`Playing from ${playbackSource}`}>
+                  Playing from {playbackSource}
+                </small>
+              </span>
+            </button>
+            )
+          ) : (
+            <div className="player-idle">
+              <span className="player-idle__art" aria-hidden="true"><Icon name="music" size={18} /></span>
+              <span className="player-placeholder">Not playing</span>
+            </div>
+          )}
+        </div>
+        <div className="player-center">
+          <div className="player-controls">
+            <button
+              className={`player-control player-control--tool player-control--shuffle${shuffleEnabled ? ' player-control--active' : ''}`}
+              type="button"
+              aria-label="Random playback"
+              aria-pressed={shuffleEnabled}
+              title={partyFollowing
+                ? 'The host sets the shuffle'
+                : !shuffleAvailable
+                  ? 'Shuffle works with a playlist or an album'
+                  : shuffleEnabled ? 'Shuffle on' : 'Shuffle off'}
+              disabled={!shuffleAvailable || partyFollowing}
+              onClick={onToggleShuffle}
+            >
+              <Icon name="shuffle" size={15} />
+            </button>
+            <button
+              className="player-control player-control--skip"
+              type="button"
+              aria-label="Previous song"
+              title="Previous song"
+              disabled={partyFollowing ? false : (!currentSong || isRadio || playbackBusy)}
+              onClick={handlePreviousPress}
+            >
+              <Icon name="skipPrevious" size={17} />
+            </button>
+            <button
+              className="player-control player-control--primary"
+              type="button"
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+              title={partyFollowing
+                ? isPlaying ? 'Pause for everyone' : 'Play for everyone'
+                : isPlaying ? 'Pause' : 'Play'}
+              disabled={!playbackUrl || playbackBusy}
+              onClick={() => {
+                if (partyFollowing) {
+                  partyTransport({ action: isPlaying ? 'pause' : 'play' })
+                  return
+                }
+                togglePlayback()
+              }}
+            >
+              <Icon name={isPlaying ? 'pause' : 'play'} size={16} />
+            </button>
+            <button
+              className="player-control player-control--skip"
+              type="button"
+              aria-label="Next song"
+              title="Next song"
+              disabled={partyFollowing ? false : (!canPlayNext || playbackBusy)}
+              onClick={partyFollowing
+                ? () => partyTransport({ action: 'next' })
+                : onPlayNext}
+            >
+              <Icon name="skipNext" size={17} />
+            </button>
+            <button
+              className={`player-control player-control--tool player-control--like${currentSong && !isRadio && likedIds.has(currentSong.id) ? ' player-control--active' : ''}${currentSong && animatingLikeId === currentSong.id ? ' player-control--like-pop' : ''}`}
+              type="button"
+              aria-label={currentSong && !isRadio && likedIds.has(currentSong.id)
+                ? 'Unlike the current song'
+                : 'Like the current song'}
+              aria-pressed={Boolean(currentSong && !isRadio && likedIds.has(currentSong.id))}
+              title={!currentSong
+                ? 'Nothing is playing'
+                : isRadio
+                  ? 'Likes are available for library songs'
+                  : likedIds.has(currentSong.id) ? 'Remove from liked songs' : 'Add to liked songs'}
+              disabled={!currentSong || isRadio}
+              onClick={() => {
+                if (!currentSong || isRadio) return
+                if (!likedIds.has(currentSong.id)) setAnimatingLikeId(currentSong.id)
+                onToggleLike(currentSong)
+              }}
+              onAnimationEnd={() => {
+                if (!currentSong) return
+                setAnimatingLikeId((currentId) => currentId === currentSong.id ? null : currentId)
+              }}
+            >
+              <Icon name="heart" size={15} />
+            </button>
+          </div>
+          {isRadio ? (
+            <div className="player-live" role="status">
+              <span className="player-live__dot" aria-hidden="true" />
+              Live
+            </div>
+          ) : (
+          <div className="player-timeline">
+            <span ref={timeLabelRef}>{formatTime(0)}</span>
+            <input
+              ref={seekSliderRef}
+              aria-label="Playback position"
+              className="range-slider seek-slider"
+              type="range"
+              min="0"
+              max={Number.isFinite(duration) && duration > 0 ? duration : 1}
+              step="0.1"
+              defaultValue={0}
+              disabled={!playbackUrl || !Number.isFinite(duration) || duration <= 0}
+              style={{ '--fill': '0%' } as React.CSSProperties}
+              onChange={(event) => {
+                const nextTime = Number(event.currentTarget.value)
+                if (!partyFollowing && audioRef.current) audioRef.current.currentTime = nextTime
+                updateTimeline(nextTime)
+              }}
+              onPointerUp={(event) => {
+                if (partyFollowing) {
+                  partyTransport({
+                    action: 'seek',
+                    positionSeconds: Number(event.currentTarget.value),
+                  })
+                }
+              }}
+              onKeyUp={(event) => {
+                if (partyFollowing) {
+                  partyTransport({
+                    action: 'seek',
+                    positionSeconds: Number(event.currentTarget.value),
+                  })
+                }
+              }}
+            />
+            <span>{formatTime(duration)}</span>
+          </div>
+          )}
+        </div>
+        <div className="player-options">
+          <span className="player-message" role="status">{playbackError || playerNotice}</span>
+          <div className="device-control">
+            <button
+              className={`player-control player-control--tool${
+                devices?.activeClientId && devices.activeClientId !== getClientId()
+                  ? ' player-control--active'
+                  : ''
+              }`}
+              type="button"
+              aria-label="Playback devices"
+              aria-haspopup="menu"
+              aria-expanded={devicesOpen}
+              title={devices?.activeClientId
+                ? `Playing on ${devices.devices.find((device) => device.clientId === devices.activeClientId)?.name ?? 'another device'}`
+                : 'Playback devices'}
+              onClick={() => setDevicesOpen((open) => !open)}
+            >
+              <Icon name="devices" size={17} />
+              {devices?.activeClientId && devices.activeClientId !== getClientId() && (
+                <span className="device-control__dot" aria-hidden="true" />
+              )}
+            </button>
+            {devicesOpen && (
+              <DevicesMenu
+                activeClientId={devices?.activeClientId ?? null}
+                devices={devices?.devices ?? []}
+                thisClientId={getClientId()}
+                onClose={() => setDevicesOpen(false)}
+                onSelect={(device) => void selectDevice(device)}
+              />
+            )}
+          </div>
+          <div className="volume-control">
+            <button
+              className="player-control player-control--tool"
+              type="button"
+              aria-label="Volume controls"
+              title={volume === 0 ? 'Unmute' : 'Mute'}
+              onClick={() => {
+                const next = volume === 0 ? (volumeBeforeMute.current || 0.7) : 0
+                if (volume > 0) volumeBeforeMute.current = volume
+                setVolume(next)
+                if (audioRef.current) audioRef.current.volume = next
+              }}
+            >
+              <Icon name={volume === 0 ? 'volumeMute' : 'volume'} size={17} />
+            </button>
+            <input
+              aria-label="Volume"
+              className="range-slider volume-slider"
+              type="range"
+              min="0"
+              max="1"
+              step="0.02"
+              value={volume}
+              style={{ '--fill': `${volume * 100}%` } as React.CSSProperties}
+              onChange={(event) => {
+                const nextVolume = Number(event.currentTarget.value)
+                setVolume(nextVolume)
+                if (audioRef.current) audioRef.current.volume = nextVolume
+              }}
+            />
+          </div>
+        </div>
+        <audio
+          key={playbackRevision}
+          className="player-audio"
+          ref={audioRef}
+          preload="auto"
+          aria-label="Audio player"
+          onDurationChange={(event) => setDuration(event.currentTarget.duration)}
+          onEnded={() => {
+            // Played to the end: the listening log gets a completed play.
+            onPlaybackEnded()
+            setIsPlaying(false)
+            // A guest waits for the host's next track; advancing locally would
+            // race the host and snap back on the next poll.
+            if (partySession.party && !partySession.isHost) return
+            onPlayNext()
+          }}
+          onError={() => playbackUrl && setPlayerNotice(
+            isRadio
+              ? 'Could not stream this radio station.'
+              : 'Could not stream this song from the server.'
+          )}
+          onLoadedMetadata={(event) => {
+            setDuration(event.currentTarget.duration)
+            const seek = pendingSeekRef.current
+            if (seek !== null) {
+              pendingSeekRef.current = null
+              // The stream may have taken a while to open; the host moved on by
+              // that much, so seek onto where it is now, not the stale snapshot.
+              const elapsed = seek.playing ? (Date.now() - seek.at) / 1000 : 0
+              const target = seek.position + elapsed
+              const limit = Number.isFinite(event.currentTarget.duration)
+                ? Math.max(0, event.currentTarget.duration - 0.5)
+                : target
+              event.currentTarget.currentTime = Math.min(Math.max(0, target), limit)
+            }
+          }}
+          onPause={() => {
+            setIsPlaying(false)
+            setMediaSessionPlaybackState('paused')
+            syncNativeMediaState(buildNativeMediaState(false, false))
+          }}
+          onPlay={(event) => {
+            if (Date.now() < playGuardUntilRef.current) {
+              // A late resume from WebKit/the OS after sleep or a hidden tab.
+              // Deliberate plays clear the guard before calling play().
+              event.currentTarget.pause()
+              return
+            }
+            setIsPlaying(true)
+            setMediaSessionPlaybackState('playing')
+            syncNativeMediaState(buildNativeMediaState(true, true))
+          }}
+          onTimeUpdate={(event) => {
+            const position = event.currentTarget.currentTime
+            onPlaybackTime(position)
+            updateTimeline(position)
+          }}
+          src={playbackUrl || undefined}
+        />
+      </section>
+      <ScrollToTopButton target={mainScrollRef} />
+      {showNowPlaying && currentSong && (
+        <NowPlayingPanel
+          accessToken={tokens.accessToken}
+          currentSong={currentSong}
+          onClose={() => setShowNowPlaying(false)}
+          onPlayIndex={partyPlayQueueIndex}
+          onReorder={reorderPartyQueue}
+          onRemoveQueueItem={onRemoveQueueItem}
+          onReplaceQueueItem={onReplaceQueueItem}
+          canReorder
+          canEditQueue={!partyFollowing}
+          onShareSong={(song) => setShareTarget({ kind: 'song', song })}
+          onOpenArtist={(artist) => {
+            setShowNowPlaying(false)
+            openArtist(artist)
+          }}
+          onOpenAlbum={(song) => {
+            setShowNowPlaying(false)
+            openAlbumFor(song)
+          }}
+          playlists={playlists}
+          onAddToPlaylist={addToPlaylistWithSync}
+          queue={playbackQueue}
+          queueIndex={playbackQueueIndex}
+          queueName={playbackSource}
+          radioTuner={radioTuner}
+          onTuneRadio={onTuneRadio}
+        />
+      )}
+      {albumDialog && (
+        <AlbumDialog
+          album={albumDialog}
+          accessToken={tokens.accessToken}
+          playbackBusy={playbackBusy}
+          currentSongId={currentSong?.id ?? null}
+          isPlaying={isPlaying}
+          onPlaySong={partyPlaySong}
+          onShufflePlay={onShufflePlay}
+          onAddToQueue={(song) => changePartyQueue(song, 'end')}
+          onPlayNext={(song) => changePartyQueue(song, 'next')}
+          onOpenArtist={(artist) => {
+            setAlbumDialog(null)
+            openArtist(artist)
+          }}
+          onShare={(album) => setShareTarget({
+            kind: 'album',
+            album: album.album,
+            artist: album.artist,
+            cover: album.cover ?? album.songs[0] ?? null,
+            coverUrl: null,
+            deezerUrl: null,
+          })}
+          onClose={() => setAlbumDialog(null)}
+        />
+      )}
+      {artistDialog && (
+        <ArtistDialog
+          key={artistDialog}
+          artist={artistDialog}
+          songs={songs}
+          accessToken={tokens.accessToken}
+          withAccessToken={withAccessToken}
+          onClose={() => setArtistDialog(null)}
+          onPlaySong={partyPlaySong}
+          onShufflePlay={onShufflePlay}
+          onOpenAlbum={(song) => {
+            setArtistDialog(null)
+            openAlbumFor(song)
+          }}
+          onShare={(artist) => setShareTarget({ kind: 'artist', artist })}
+          onShareAlbum={(album) => setShareTarget({
+            kind: 'album',
+            album: album.title,
+            artist: album.artist,
+            cover: album.cover,
+            coverUrl: album.coverUrl,
+            deezerUrl: album.deezerUrl,
+          })}
+        />
+      )}
+      {shareTarget && (
+        <ShareDialog
+          accessToken={tokens.accessToken}
+          currentUserId={tokens.userId}
+          target={shareTarget}
+          onClose={() => setShareTarget(null)}
+        />
+      )}
+      {similarSeed && (
+        <SimilarSongsDialog
+          key={similarSeed.id}
+          seed={similarSeed}
+          accessToken={tokens.accessToken}
+          currentSongId={currentSong?.id ?? null}
+          isPlaying={isPlaying}
+          playbackBusy={playbackBusy}
+          onPlaySong={partyPlaySong}
+          onShufflePlay={onShufflePlay}
+          onAddToQueue={(song) => changePartyQueue(song, 'end')}
+          onPlayNext={(song) => changePartyQueue(song, 'next')}
+          onClose={() => setSimilarSeed(null)}
+        />
+      )}
+      {showAddSongDialog && activePlaylist && (
+        <div
+          className="dialog-scrim dialog-scrim--add-song"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !addingSelectedSongs) closeAddSongDialog()
+          }}
+        >
+          <section
+            className="add-song-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-song-dialog-title"
+          >
+            <header className="add-song-dialog__header">
+              <div>
+                <h2 id="add-song-dialog-title">Add songs to {activePlaylist.name}</h2>
+                
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                disabled={addingSelectedSongs}
+                onClick={closeAddSongDialog}
+                aria-label="Close add song dialog"
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <label className="add-song-dialog__search">
+              <Icon name="search" size={16} />
+              <input
+                autoFocus
+                aria-label="Search songs to add"
+                disabled={addingSelectedSongs}
+                onChange={(event) => {
+                  setAddSongQuery(event.target.value)
+                  setAddSongLimit(40)
+                }}
+                placeholder="Search songs, artists, albums"
+                type="search"
+                value={addSongQuery}
+              />
+            </label>
+            <div className="add-song-dialog__list" aria-label="Songs in your library">
+              {loading ? (
+                <div className="library-state" role="status">Loading your library…</div>
+              ) : addSongCandidates.length > 0 ? (
+                <>
+                  {visibleAddSongCandidates.map((song) => {
+                    const alreadyInPlaylist = playlistSongIds.has(song.id)
+                    return (
+                      <label
+                        className={`add-song-option${alreadyInPlaylist ? ' add-song-option--present' : ''}`}
+                        key={song.id}
+                      >
+                        <input
+                          aria-label={alreadyInPlaylist
+                            ? `${song.title} is already in ${activePlaylist.name}`
+                            : `Select ${song.title}`}
+                          checked={!alreadyInPlaylist && selectedAddSongIds.has(song.id)}
+                          disabled={alreadyInPlaylist || addingSelectedSongs}
+                          onChange={() => toggleAddSongSelection(song.id)}
+                          type="checkbox"
+                        />
+                        <span className="add-song-option__info">
+                          <strong>{song.title}</strong>
+                          <small>
+                            {getSongByline(song, playlistFolderNames, libraryRoot)} · {typeof song.durationSeconds === 'number' ? formatTime(song.durationSeconds) : 'Duration unavailable'}
+                          </small>
+                        </span>
+                        {alreadyInPlaylist && (
+                          <span className="add-song-option__status">
+                            Already in playlist
+                          </span>
+                        )}
+                      </label>
+                    )
+                  })}
+                  {addSongCandidates.length > visibleAddSongCandidates.length && (
+                    <button
+                      className="add-song-dialog__more"
+                      type="button"
+                      disabled={addingSelectedSongs}
+                      onClick={() => setAddSongLimit((limit) => limit + 40)}
+                    >
+                      Show {Math.min(40, addSongCandidates.length - visibleAddSongCandidates.length)} more
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="library-state library-state--empty">
+                  <strong>{addSongQuery ? 'No matching songs' : 'Your library is empty'}</strong>
+                  <span>{addSongQuery ? 'Try another title, artist, album, or folder.' : 'Scan the server music folder to add songs.'}</span>
+                </div>
+              )}
+            </div>
+            {actionError && <p className="add-song-dialog__error" role="alert">{actionError}</p>}
+            <footer className="add-song-dialog__footer">
+              <span className="add-song-dialog__selection">
+                <span role="status">
+                  {selectedAddSongIds.size} selected
+                  {alreadyInPlaylistCount > 0 && ` · ${alreadyInPlaylistCount} already in playlist`}
+                </span>
+                <button
+                  className="text-button"
+                  type="button"
+                  disabled={addingSelectedSongs || selectableAddSongIds.length === 0}
+                  onClick={toggleSelectAllAddSongs}
+                >
+                  {allAddSongsSelected ? 'Deselect all' : 'Select all'}
+                </button>
+              </span>
+              <div>
+                <button
+                  className="dialog-secondary"
+                  type="button"
+                  disabled={addingSelectedSongs}
+                  onClick={closeAddSongDialog}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={selectedAddSongIds.size === 0 || addingSelectedSongs}
+                  onClick={() => void submitSelectedSongs()}
+                >
+                  {addingSelectedSongs
+                    ? 'Adding…'
+                    : selectedAddSongIds.size > 0
+                      ? `Add ${selectedAddSongIds.size} ${selectedAddSongIds.size === 1 ? 'song' : 'songs'}`
+                      : 'Add selected'}
+                </button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      )}
+      {showImportDialog && (
+        <div
+          className="dialog-scrim dialog-scrim--add-song"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !importingSongs) closeImportDialog()
+          }}
+        >
+          <section
+            className="import-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="import-dialog-title"
+          >
+            <header className="add-song-dialog__header">
+              <div>
+                <h2 id="import-dialog-title">Add new songs</h2>
+                <p>Files are copied to the server. Your originals are not changed.</p>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                disabled={importingSongs}
+                onClick={closeImportDialog}
+                aria-label="Close import dialog"
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <div className="import-tabpanel" role="region" aria-label="Import">
+              <div
+                className={`import-dropzone${importDragActive ? ' import-dropzone--active' : ''}`}
+                role="region"
+                aria-label="Drop audio files here"
+                onDragEnter={(event) => {
+                  event.preventDefault()
+                  setImportDragActive(true)
+                }}
+                onDragOver={(event) => {
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'copy'
+                  setImportDragActive(true)
+                }}
+                onDragLeave={(event) => {
+                  event.preventDefault()
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    setImportDragActive(false)
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  setImportDragActive(false)
+                  addImportFiles(Array.from(event.dataTransfer.files))
+                }}
+              >
+                <span className="import-dropzone__icon" aria-hidden="true"><Icon name="upload" size={18} /></span>
+                <strong>Drop audio files here</strong>
+                <span>WAV, MP3, FLAC, M4A, AAC, OGG, OPUS · up to 250 MB in total</span>
+                <button
+                  className="dialog-secondary import-dropzone__browse"
+                  type="button"
+                  disabled={importingSongs}
+                  onClick={() => importInputRef.current?.click()}
+                >
+                  Choose files
+                </button>
+                <input
+                  ref={importInputRef}
+                  className="import-file-input"
+                  type="file"
+                  multiple
+                  accept=".wav,.mp3,.flac,.m4a,.aac,.ogg,.opus,audio/*"
+                  aria-label="Choose audio files"
+                  disabled={importingSongs}
+                  onChange={(event) => {
+                    if (event.currentTarget.files) addImportFiles(Array.from(event.currentTarget.files))
+                    event.currentTarget.value = ''
+                  }}
+                />
+              </div>
+              {importFiles.length > 0 && (
+                <ul className="import-file-list" aria-label="Selected audio files">
+                  {importFiles.map((file, index) => (
+                    <li key={fileKey(file)}>
+                      <span className="import-file-list__badge" aria-hidden="true"><Icon name="music" size={14} /></span>
+                      <span className="import-file-list__name" title={file.name}>{file.name}</span>
+                      <small>{formatFileSize(file.size)}</small>
+                      <button
+                        className="icon-button"
+                        type="button"
+                        aria-label={`Remove ${file.name}`}
+                        disabled={importingSongs}
+                        onClick={() => {
+                          setImportFiles((currentFiles) => currentFiles.filter((_, fileIndex) => fileIndex !== index))
+                          setImportError('')
+                        }}
+                      >
+                        <Icon name="close" size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(importError || actionError) && (
+                <p className="add-song-dialog__error" role="alert">{importError || actionError}</p>
+              )}
+            </div>
+            <footer className="add-song-dialog__footer">
+              {importFiles.length > 0 ? (
+                <>
+                  <span role="status">
+                    {importFiles.length} {importFiles.length === 1 ? 'file' : 'files'} ·{' '}
+                    {formatFileSize(importFiles.reduce((total, file) => total + file.size, 0))}
+                  </span>
+                  <div>
+                    <button
+                      className="primary-button"
+                      type="button"
+                      disabled={importingSongs}
+                      onClick={() => void submitImportSongs()}
+                    >
+                      {importingSongs
+                        ? 'Importing…'
+                        : importFiles.length === 1
+                          ? 'Add song'
+                          : `Add ${importFiles.length} songs`}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span role="status">No files selected</span>
+                  <div>
+                    <button className="primary-button" type="button" disabled>
+                      Add songs
+                    </button>
+                  </div>
+                </>
+              )}
+            </footer>
+          </section>
+        </div>
+      )}
+      {sharedDialogOpen && (
+        <SharedPlaylistsDialog
+          withAccessToken={withAccessToken}
+          initialId={sharedDialogId}
+          onClose={() => setSharedDialogOpen(false)}
+          onChanged={refreshSharedPlaylists}
+          onOpenPlaylist={(playlistId) => {
+            setSharedDialogOpen(false)
+            refreshSharedPlaylists()
+            selectCollection(playlistId)
+          }}
+        />
+      )}
+      {editingSong && (
+        <EditSongDialog
+          key={editingSong.id}
+          albums={editAlbumSuggestions}
+          song={editingSong}
+          onClose={() => setEditingSong(null)}
+          onSave={async (edit) => {
+            await onUpdateSong(editingSong.id, edit)
+            setEditingSong(null)
+          }}
+        />
+      )}
+      {duplicatePrompt && (
+        <div className="dialog-scrim">
+          <section
+            className="duplicate-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="duplicate-dialog-title"
+          >
+            <h2 id="duplicate-dialog-title">Song already in playlist</h2>
+            <p>
+              <strong>{duplicatePrompt.song.title}</strong> is already in{' '}
+              <strong>{duplicatePlaylist?.name ?? 'this playlist'}</strong>. Add another copy?
+            </p>
+            <div className="duplicate-dialog__actions">
+              <button
+                className="dialog-secondary"
+                type="button"
+                onClick={onCancelDuplicate}
+                disabled={duplicateBusy}
+              >
+                Cancel
+              </button>
+              <button
+                className="primary-button"
+                type="button"
+                onClick={onConfirmDuplicate}
+                disabled={duplicateBusy}
+              >
+                {duplicateBusy ? 'Adding…' : 'Add another copy'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {pendingSongDeletion && (
+        <div className="dialog-scrim">
+          <section
+            className="delete-song-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-song-dialog-title"
+          >
+            <h2 id="delete-song-dialog-title">Delete this song?</h2>
+            <p>
+              This permanently deletes <strong>{pendingSongDeletion.title}</strong> from the server,
+              removes it from playlists, and deletes any empty album folders. This cannot be undone.
+            </p>
+            {actionError && <p className="delete-song-dialog__error" role="alert">{actionError}</p>}
+            <div className="duplicate-dialog__actions">
+              <button
+                className="dialog-secondary"
+                type="button"
+                onClick={() => setPendingSongDeletion(null)}
+                disabled={deletingSong}
+              >
+                Cancel
+              </button>
+              <button
+                className="danger-button"
+                type="button"
+                onClick={() => void confirmSongDeletion()}
+                disabled={deletingSong}
+              >
+                {deletingSong ? 'Deleting…' : 'Delete song'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {showMembers && activePlaylist && (
+        <div
+          className="dialog-scrim"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setShowMembers(false)
+          }}
+        >
+          <section
+            className="dialog playlist-members-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="playlist-members-title"
+          >
+            <header className="dialog__header">
+              <div>
+                <h2 id="playlist-members-title">People in “{activePlaylist.name}”</h2>
+                <p className="playlist-members-dialog__subtitle">
+                  Everyone here can add and remove songs. Only you can manage people.
+                </p>
+              </div>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={() => setShowMembers(false)}
+                aria-label="Close"
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <form
+              className="playlist-members-dialog__form"
+              onSubmit={(event) => void invitePlaylistMember(event)}
+            >
+              <label>
+                <span>Invite by username</span>
+                <input
+                  autoFocus
+                  disabled={membersBusy}
+                  onChange={(event) => setMemberName(event.target.value)}
+                  placeholder="username"
+                  value={memberName}
+                />
+              </label>
+              <button
+                className="primary-button"
+                type="submit"
+                disabled={membersBusy || !memberName.trim()}
+              >
+                {membersBusy ? 'Working…' : 'Invite'}
+              </button>
+            </form>
+            {membersError && <p className="dialog__error" role="alert">{membersError}</p>}
+            {membersNotice && (
+              <p className="playlist-members-dialog__notice" role="status">{membersNotice}</p>
+            )}
+            {playlistMembers.length === 0 ? (
+              <p className="user-profile-dialog__empty">Only you so far.</p>
+            ) : (
+              <ul className="playlist-members">
+                {playlistMembers.map((member) => (
+                  <li key={member.userId}>
+                    <Avatar
+                      accessToken={tokens.accessToken}
+                      hasAvatar={member.hasAvatar}
+                      name={member.username}
+                      size={28}
+                      userId={member.userId}
+                    />
+                    <span className="playlist-members__name">
+                      {member.username}
+                      {member.isOwner && <small>Owner</small>}
+                    </span>
+                    {!member.isOwner && (
+                      <button
+                        className="text-button"
+                        type="button"
+                        disabled={membersBusy}
+                        onClick={() => void removeMember(member.userId)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      )}
+      {songMenu && (
+        <SongContextMenu
+          song={songMenu.song}
+          x={songMenu.x}
+          y={songMenu.y}
+          onClose={() => setSongMenu(null)}
+          onPlay={(song) => playSongFromMenu(song)}
+          onPlayNext={(song) => changePartyQueue(song, 'next')}
+          onAddToQueue={(song) => changePartyQueue(song, 'end')}
+          onToggleLike={(song) => onToggleLike(song)}
+          isLiked={likedSongs.some((liked) => liked.id === songMenu.song.id)}
+          playlists={playlists}
+          onAddToPlaylist={addToPlaylistWithSync}
+          onOpenAlbum={(song) => openAlbumFor(song)}
+          onOpenArtist={(song) => openArtist(song.artist)}
+          onSimilarSongs={(song) => setSimilarSeed(song)}
+          onShare={(song) => setShareTarget({ kind: 'song', song })}
+          onRemoveFromPlaylist={activePlaylist
+            ? (song) => onRemoveFromPlaylist(song.id, activePlaylist.id)
+            : undefined}
+          onDeleteSong={isAdmin ? (song) => setPendingSongDeletion(song) : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
+function App() {
+  const [tokens, setTokens] = useState<AuthTokens | null>(readSession)
+  // A ref keeps the newest tokens available to stable callbacks without making
+  // every one of them reset (and restart their effects) on each refresh. It is
+  // written during render, not in an effect, so a child mounted by the same
+  // render that signs in reads the new tokens immediately (child effects run
+  // before the parent's effects).
+  const tokensRef = useRef(tokens)
+  tokensRef.current = tokens
+  const [booting, setBooting] = useState(true)
+  const [songs, setSongs] = useState<Song[]>([])
+  const [likedSongs, setLikedSongs] = useState<Song[]>([])
+  const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
+  const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetails | null>(null)
+  const [playlistCoverVersion, setPlaylistCoverVersion] = useState(0)
+  const [activeCollection, setActiveCollection] = useState('home')
+  // A downloaded playlist is already on this device, so its copy is the page
+  // until the server answers. Derived during render (not written into state by
+  // an effect) so opening it never waits on a request that may never come back.
+  const downloadedPlaylist = useMemo(() => {
+    if (!isPlaylistCollection(activeCollection)) return null
+    const saved = getOfflinePlaylist(activeCollection)
+    return saved ? offlinePlaylistDetails(saved) : null
+  }, [activeCollection])
+  const shownPlaylist = selectedPlaylist?.id === activeCollection
+    ? selectedPlaylist
+    : downloadedPlaylist
+  const [showProfile, setShowProfile] = useState(false)
+  const [showMessages, setShowMessages] = useState(false)
+  const [messageUnread, setMessageUnread] = useState(0)
+  const [messageUnreadVersion, setMessageUnreadVersion] = useState(0)
+  const [messagePeer, setMessagePeer] = useState<MessagePerson | null>(null)
+  const [quickChat, setQuickChat] = useState<MessagePerson | null>(null)
+  const [profile, setProfile] = useState<AccountProfile | null>(null)
+  const [profileLoading, setProfileLoading] = useState(false)
+  const [profileError, setProfileError] = useState('')
+  const [profileNotice, setProfileNotice] = useState('')
+  const [loading, setLoading] = useState(() => readSession() !== null)
+  const [libraryError, setLibraryError] = useState('')
+  const [offlineMode, setOfflineMode] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [authMode, setAuthMode] = useState<AuthMode>('login')
+  const [serverUrl, setServerUrlState] = useState(getServerUrl())
+  const [query, setQuery] = useState('')
+  const [theme, setTheme] = useState<Theme>(readTheme)
+  const [currentSong, setCurrentSong] = useState<Song | null>(null)
+  const [radioStation, setRadioStation] = useState<RadioStation | null>(null)
+  const isRadio = isRadioSong(currentSong)
+  const playingRadioId = isRadio && currentSong ? currentSong.id.slice(RADIO_SONG_PREFIX.length) : null
+  const [playbackQueue, setPlaybackQueue] = useState<Song[]>([])
+  const [playbackQueueName, setPlaybackQueueName] = useState('Your library')
+  const [playbackQueueIndex, setPlaybackQueueIndex] = useState(-1)
+  const [shuffleEnabled, setShuffleEnabled] = useState(false)
+  // The unshuffled order, kept so turning shuffle off can restore it.
+  const originalQueueRef = useRef<Song[]>([])
+  const [playbackUrl, setPlaybackUrl] = useState('')
+  const [playbackRevision, setPlaybackRevision] = useState(0)
+  const [playbackBusy, setPlaybackBusy] = useState(false)
+  const [playbackError, setPlaybackError] = useState('')
+  const [duplicatePrompt, setDuplicatePrompt] = useState<DuplicatePrompt | null>(null)
+  const [duplicateBusy, setDuplicateBusy] = useState(false)
+  const [homeData, setHomeData] = useState<HomeData | null>(null)
+  const [homeLoading, setHomeLoading] = useState(false)
+  const [homeError, setHomeError] = useState('')
+  const [homeNotice, setHomeNotice] = useState('')
+  const [homeFilters, setHomeFilters] = useState<HomeFilters>(defaultHomeFilters)
+  // The Up Next tuner applies to the radio that follows the current track.
+  const [radioTuner, setRadioTuner] = useState<UpNextTuner>('all')
+  const homeStale = useRef(true)
+  const [homeVersion, setHomeVersion] = useState(0)
+  // A nonce sent only by the Refresh picks button; the server turns it into a new
+  // sampling seed so the shelf changes immediately.
+  const [homeRefresh, setHomeRefresh] = useState<string | undefined>(undefined)
+  // The Home shelves follow the listening profile. While the tab is open a
+  // finished or skipped track refreshes them, but not more than once every 20s
+  // so a quick run of skips cannot hammer the recommendation endpoint.
+  const lastHomeRefreshRef = useRef(0)
+
+  // Clears everything that belongs to the signed-in session. Used by the sign-out
+  // button and by every automatic sign-out (expired token, another tab), so none
+  // of them leaves covers, audio or a half-playing queue behind. Declared early so
+  // the session effects below can call it.
+  const resetSessionState = useCallback(() => {
+    setSongs([])
+    setLikedSongs([])
+    setPlaylists([])
+    setSelectedPlaylist(null)
+    setHomeData(null)
+    setHomeError('')
+    homeStale.current = true
+    setShowProfile(false)
+    setShowMessages(false)
+    setMessageUnread(0)
+    setMessagePeer(null)
+    setQuickChat(null)
+    setProfile(null)
+    setCurrentSong(null)
+    setPlaybackUrl('')
+    setPlaybackError('')
+    setPlaybackQueue([])
+    setPlaybackQueueIndex(-1)
+    setPlaybackQueueName('Your library')
+    setRadioStation(null)
+    setShuffleEnabled(false)
+    setOfflineMode(false)
+    clearMediaSession()
+    setDuplicatePrompt(null)
+    setQuery('')
+    // Covers and avatars are keyed by id only; drop them so switching servers or
+    // accounts never shows artwork from the previous one.
+    clearCovers()
+    clearAudioCache()
+    clearAvatarCache()
+  }, [])
+
+  // The Messages badge is shared by every tab: poll the unread count while the
+  // session is open, and let Messages clear it as soon as a chat is read.
+  useEffect(() => {
+    if (!tokens) {
+      return
+    }
+
+    let active = true
+    const load = async () => {
+      try {
+        const result = await getUnreadMessageCount(tokens.accessToken)
+        if (active) setMessageUnread(result.count)
+      } catch {
+        // The next tick retries; a transient server restart must not hide the badge.
+      }
+    }
+    void load()
+    const timer = window.setInterval(() => void load(), 25_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [tokens])
+
+  // Jobs (imports, analysis, genre lookup) change the shelves and the facets
+  // without touching the filters, so bump a version to make the Home effect run.
+  const markHomeStale = useCallback(() => {
+    homeStale.current = true
+    setHomeVersion((version) => version + 1)
+  }, [])
+  // An explicit refresh re-rolls the shelf right away instead of waiting for the
+  // three-hour rotation or the impression cooldown.
+  const refreshHome = useCallback(() => {
+    homeStale.current = true
+    setHomeRefresh(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
+    setHomeVersion((version) => version + 1)
+  }, [])
+  // Listening log: one session id per sitting plus the track playing right now, so
+  // the server learns how much of it was heard when the next one starts.
+  const playSessionRef = useRef<{ id: string; lastAt: number } | null>(null)
+  const activePlayRef = useRef<{ songId: string; sessionId: string } | null>(null)
+  const listenedSecondsRef = useRef(0)
+  const lastPositionRef = useRef(0)
+  const finishPlayRef = useRef<(() => void) | null>(null)
+  const mediaTrackGenRef = useRef(0)
+  // Tracks the radio appended, with the reason to show in the listening log.
+  const radioReasonsRef = useRef(new Map<string, string>())
+  // One radio request at a time; everyone waiting shares its result. The
+  // generation makes an answer that arrives after a new queue started useless.
+  const radioAppendRef = useRef<Promise<{ songs: Song[]; startIndex: number }> | null>(null)
+  const radioGenerationRef = useRef(0)
+  // A queue owned by the radio keeps RADIO_TAIL songs after the one playing.
+  // Playlists and albums keep the length the user chose until they end. The ref
+  // drives the radio fill; the state lets the player disable shuffle for it.
+  const radioModeRef = useRef(false)
+  const [radioMode, setRadioMode] = useState(false)
+  // The track the queue started from (or the last one a playlist ended on). The
+  // server leans toward its genre and towards what this listener usually plays
+  // after it, so a new start changes the recommendations instead of repeating.
+  const radioSeedRef = useRef<string | null>(null)
+  // When the current station started, so the server's live window begins there
+  // even if the first recommendation request beats the play row.
+  const radioStartedAtRef = useRef<string | null>(null)
+  const radioAvoidRef = useRef<string[]>([])
+  const playbackQueueRef = useRef<Song[]>([])
+  const playbackQueueIndexRef = useRef(-1)
+  useEffect(() => {
+    playbackQueueRef.current = playbackQueue
+    playbackQueueIndexRef.current = playbackQueueIndex
+  })
+
+  // Queue edits also write the refs immediately. A radio fill that resolves
+  // between the edit and the next render must see the new queue; otherwise it
+  // replaced the whole queue with the older snapshot and dropped the edit.
+  function writeQueue(next: Song[]) {
+    playbackQueueRef.current = next
+    setPlaybackQueue(next)
+  }
+
+  function writeQueueIndex(next: number) {
+    playbackQueueIndexRef.current = next
+    setPlaybackQueueIndex(next)
+  }
+
+  function writeRadioMode(next: boolean) {
+    radioModeRef.current = next
+    setRadioMode(next)
+  }
+
+  // Shuffle only makes sense for a queue the listener chose (a playlist or an
+  // album). A single library song and a Home recommendation hand the queue to
+  // the radio, where the order is the recommender's, not the listener's.
+  const shuffleAvailable = !isRadio && !radioMode && playbackQueue.length > 1
+  // The filters every radio request uses. Home filters still drive a fresh start;
+  // the tuner only overrides its own knobs until the queue is replaced.
+  const radioFiltersRef = useRef<HomeFilters>(homeFilters)
+  // The tail fill reads the tuner through a ref: a request started by the tap
+  // must use the new mode before React commits the toolbar state.
+  const radioTunerRef = useRef<UpNextTuner>('all')
+  useEffect(() => {
+    radioFiltersRef.current = upNextFilters(homeFilters, radioTuner)
+    radioTunerRef.current = radioTuner
+  }, [homeFilters, radioTuner])
+
+  // The player's source follows the track that is actually playing: songs the
+  // recommendation radio appended say so instead of keeping the original queue
+  // name ("Recently played", a playlist and so on).
+  const playbackSourceName = useMemo(() => {
+    if (!currentSong) return playbackQueueName
+    if (isRadioSong(currentSong)) return 'Radio'
+    return radioReasonsRef.current.has(currentSong.id) ? 'Recommendations' : playbackQueueName
+  }, [currentSong, playbackQueueName])
+
+  useEffect(() => {
+    finishPlayRef.current = () => finishActivePlay()
+  })
+
+  // The theme paints `::selection` in the accent, so a stray drag across the
+  // tracklist reads as "every song got selected". Block text selection in the app
+  // chrome; form fields and lyrics keep it so text can still be copied.
+  useEffect(() => {
+    function blockStraySelection(event: Event) {
+      const target = event.target
+      if (target instanceof Element
+        && target.closest('input, textarea, select, [contenteditable="true"], .lyrics__scroll')) {
+        return
+      }
+      event.preventDefault()
+    }
+
+    document.addEventListener('selectstart', blockStraySelection)
+    return () => document.removeEventListener('selectstart', blockStraySelection)
+  }, [])
+
+  // Closing the window should still record what was heard of the last track.
+  useEffect(() => {
+    const flush = () => finishPlayRef.current?.()
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('beforeunload', flush)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('beforeunload', flush)
+    }
+  }, [])
+  const roleRefreshNeeded = useRef(sessionNeedsRoleRefresh())
+  const playlistLoading = isPlaylistCollection(activeCollection)
+    && shownPlaylist?.id !== activeCollection
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem(themeKey, theme)
+  }, [theme])
+
+  useEffect(() => {
+    if (!tokens || !roleRefreshNeeded.current) return
+    roleRefreshNeeded.current = false
+    refreshTokens(tokens.refreshToken)
+      .then(setTokens)
+      .catch(() => undefined)
+  }, [tokens])
+
+  useEffect(() => {
+    const area = sessionArea()
+    rememberAuthTokens(tokens)
+    if (tokens) {
+      area.setItem(sessionKey, JSON.stringify(tokens))
+    } else {
+      area.removeItem(sessionKey)
+    }
+
+    // Drop the per-tab copy older builds wrote so it never shadows the shared one.
+    if (area !== sessionStorage) sessionStorage.removeItem(sessionKey)
+  }, [tokens])
+
+  // Keep tabs of the same browser in step: when one refreshes the token pair or
+  // signs out, the others follow instead of replaying a token that is now stale.
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key !== sessionKey) return
+      if (!event.newValue) {
+        rememberAuthTokens(null)
+        setTokens(null)
+        resetSessionState()
+        return
+      }
+
+      try {
+        const next = JSON.parse(event.newValue) as AuthTokens
+        rememberAuthTokens(next)
+        setTokens((current) => current?.refreshToken === next.refreshToken ? current : next)
+      } catch {
+        // Ignore a payload another build wrote in an unexpected shape.
+      }
+    }
+
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [resetSessionState])
+
+  // Hold the splash until the first screen can actually be used: the library and
+  // Home data are in (signed in), or the sign-in form has mounted (signed out).
+  // The deadline keeps an unreachable server from trapping the user behind it.
+  useEffect(() => {
+    if (!booting) return
+
+    const ready = !tokens || !loading
+    const wait = ready ? (tokens ? 900 : 1100) : 6000
+
+    const timer = window.setTimeout(() => setBooting(false), wait)
+    return () => window.clearTimeout(timer)
+  }, [booting, loading, tokens])
+
+  // Refresh a minute before the access token expires so a long idle session never
+  // gets signed out by the first request after waking up.
+  useEffect(() => {
+    if (!tokens) return
+    const expiresAt = Date.parse(tokens.accessTokenExpiresAt)
+    if (Number.isNaN(expiresAt)) return
+
+    const refreshIn = expiresAt - Date.now() - 60_000
+    // Already expired: the next request refreshes on its own 401 instead.
+    if (refreshIn <= 0) return
+
+    const timer = window.setTimeout(() => {
+      refreshTokens(tokens.refreshToken).then(setTokens).catch(() => undefined)
+    }, Math.min(refreshIn, 2_000_000_000))
+    return () => window.clearTimeout(timer)
+  }, [tokens])
+
+  useEffect(() => {
+    if (!tokens) return
+
+    let active = true
+
+    scanLibraryForSession(tokens)
+      .then(loadLibraryForSession)
+      .then((result) => {
+        if (!active) return
+        setSongs(result.songs)
+        setLikedSongs(result.likedSongs)
+        setPlaylists(result.playlists)
+        setOfflineMode(false)
+        if (result.tokens.accessToken !== tokens.accessToken) setTokens(result.tokens)
+      })
+      .catch(async (error: unknown) => {
+        if (!active) return
+
+        if (error instanceof ApiError && error.status === 401) {
+          rememberAuthTokens(null)
+          setTokens(null)
+          resetSessionState()
+          setAuthError('Your session expired. Please sign in again.')
+          return
+        }
+
+        // Only a real connection failure switches to the downloaded playlists.
+        // A 5xx or a 409 from a busy server shows a normal error instead of the
+        // misleading "You are offline" banner.
+        const downloaded = isOfflineError(error) ? getOfflinePlaylists() : []
+        if (downloaded.length > 0) {
+          setSongs(getOfflineSongs())
+          setLikedSongs([])
+          setPlaylists(getOfflineSummaries())
+          setOfflineMode(true)
+          setLibraryError('')
+          // Home needs the server; open the downloaded playlists instead.
+          setActiveCollection((current) => current === 'home' ? 'library' : current)
+          return
+        }
+
+        if (active) {
+          setLibraryError(error instanceof Error ? error.message : 'Could not load your library.')
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [resetSessionState, tokens])
+
+  useEffect(() => {
+    if (!tokens || !isPlaylistCollection(activeCollection)) {
+      return
+    }
+
+    let active = true
+    const loadPlaylist = async () => {
+      try {
+        let playlist: PlaylistDetails
+        try {
+          playlist = await getPlaylist(tokens.accessToken, activeCollection)
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 401) throw error
+          const refreshed = await refreshTokens(tokens.refreshToken)
+          if (!active) return
+          setTokens(refreshed)
+          playlist = await getPlaylist(refreshed.accessToken, activeCollection)
+        }
+        if (active) setSelectedPlaylist(playlist)
+      } catch (error) {
+        // A failed refresh must not replace the downloaded copy with an error:
+        // the local list is the playlist until the server answers again.
+        if (getOfflinePlaylist(activeCollection)) return
+        if (active) setLibraryError(error instanceof Error ? error.message : 'Could not load this playlist.')
+      }
+    }
+    void loadPlaylist()
+
+    return () => {
+      active = false
+    }
+  }, [activeCollection, tokens])
+
+  useEffect(() => {
+    if (!tokens || activeCollection !== 'home' || !homeStale.current) return
+
+    let active = true
+    const loadHome = async () => {
+      setHomeLoading(true)
+      setHomeError('')
+      // Only the Refresh picks button adds the nonce, so a normal load keeps the
+      // request unchanged.
+      const fetchHome = (accessToken: string) => homeRefresh
+        ? getHome(accessToken, homeFilters, homeRefresh)
+        : getHome(accessToken, homeFilters)
+      try {
+        let home: HomeData
+        try {
+          home = await fetchHome(tokens.accessToken)
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 401) throw error
+          const refreshed = await refreshTokens(tokens.refreshToken)
+          if (!active) return
+          setTokens(refreshed)
+          home = await fetchHome(refreshed.accessToken)
+        }
+        if (!active) return
+        homeStale.current = false
+        setHomeData(home)
+        // The nonce did its job; later loads return to the clock-based rotation.
+        setHomeRefresh(undefined)
+      } catch (error) {
+        if (!active) return
+        setHomeError(error instanceof ApiError && error.status === 404
+          ? 'Recommendations need a newer server version. Restart the server to update it.'
+          : error instanceof Error ? error.message : 'Could not load recommendations.')
+      } finally {
+        if (active) setHomeLoading(false)
+      }
+    }
+    void loadHome()
+
+    return () => {
+      active = false
+    }
+  }, [activeCollection, homeFilters, homeRefresh, homeVersion, tokens])
+
+  function changeHomeFilters(patch: Partial<HomeFilters>) {
+    setHomeFilters((current) => ({ ...current, ...patch }))
+    // The effect only fetches when the shelf is stale.
+    homeStale.current = true
+  }
+
+  async function handleRecommendationFeedback(song: Song, kind: RecommendationFeedback) {
+    if (!tokens) return
+    try {
+      await withFreshAccessToken((accessToken) =>
+        sendRecommendationFeedback(accessToken, song.id, kind))
+      if (kind === 'less') {
+        setHomeData((current) => current
+          ? {
+              ...current,
+              recommended: current.recommended.filter((item) => item.song.id !== song.id),
+              community: current.community?.filter((item) => item.song.id !== song.id),
+            }
+          : current)
+      }
+      // Recompute the shelves right away: the feedback changes the next mix.
+      markHomeStale()
+      setHomeNotice(kind === 'more'
+        ? 'More like this is in your mix now.'
+        : 'Got it — less like this.')
+      window.setTimeout(() => setHomeNotice(''), 4000)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not save that feedback.')
+    }
+  }
+
+  const withFreshAccessToken = useCallback(
+    async <T,>(action: (accessToken: string) => Promise<T>): Promise<T> => {
+      const current = tokensRef.current
+      if (!current) throw new Error('Sign in to manage your library.')
+      try {
+        return await action(current.accessToken)
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 401) throw error
+        const refreshed = await refreshTokens(current.refreshToken)
+        // The session may have been signed out or replaced while the refresh was in
+        // flight; never resurrect a session the user just left.
+        if (tokensRef.current?.refreshToken !== current.refreshToken) {
+          throw new ApiError('Signed out.', 401)
+        }
+        tokensRef.current = refreshed
+        setTokens(refreshed)
+        return action(refreshed.accessToken)
+      }
+    },
+    [],
+  )
+
+  // Warm the covers around the active track (previous 2 + current + next 8) so
+  // both the player bar and the macOS notch swap artwork in the same frame.
+  useEffect(() => {
+    if (!tokens || isRadio || playbackQueue.length === 0) return
+    const start = Math.max(0, playbackQueueIndex - 2)
+    const end = Math.min(playbackQueue.length, playbackQueueIndex + 9)
+    // A track can start long after the last request, so refresh the token before
+    // warming: an expired token made the first song of a playlist fall back to
+    // the app icon in the notch while later songs (warmed with a fresh token) worked.
+    void withFreshAccessToken(async (accessToken) => {
+      for (let index = start; index < end; index += 1) {
+        const song = playbackQueue[index]
+        if (!song) continue
+        if (index >= playbackQueueIndex - 1 && index <= playbackQueueIndex + 2) {
+          await loadMediaArtwork(accessToken, song.id)
+        } else {
+          await loadSongCover(accessToken, song.id)
+        }
+      }
+    }).catch(() => undefined)
+  }, [tokens, isRadio, playbackQueue, playbackQueueIndex, withFreshAccessToken])
+
+  /**
+   * Replays the listening-log writes kept on this device. A downloaded track
+   * plays without the server, so a play heard while the connection was gone is
+   * kept and sent here, in order, once the server answers again.
+   */
+  const flushPendingPlays = useCallback(async () => {
+    const current = tokensRef.current
+    if (!current) return
+    const server = currentServerKey()
+    for (const entry of pendingPlays(server, current.userId)) {
+      try {
+        await withFreshAccessToken((accessToken) => entry.kind === 'play'
+          ? recordPlay(accessToken, entry.songId, entry.start)
+          : recordListened(accessToken, entry.songId, entry.result))
+        forgetPendingPlays([entry.id])
+      } catch (error) {
+        // Still unreachable: keep this one and the rest for the next attempt.
+        if (error instanceof ApiError && error.status === 0) return
+        // The server rejected it, so it would fail again; drop it instead of
+        // blocking the writes behind it.
+        forgetPendingPlays([entry.id])
+      }
+    }
+  }, [withFreshAccessToken])
+
+  useEffect(() => {
+    if (!tokens) return
+    void flushPendingPlays()
+    const onOnline = () => { void flushPendingPlays() }
+    window.addEventListener('online', onOnline)
+    return () => { window.removeEventListener('online', onOnline) }
+  }, [flushPendingPlays, tokens])
+
+  // Keep the songs around the one playing downloaded: the next six start from
+  // disk instead of waiting for the server, and the two behind make "previous"
+  // just as quick. The window follows every skip and the cache keeps nine tracks
+  // at most, so a long radio session does not accumulate audio.
+  const prefetchRunRef = useRef(0)
+  const prefetchingRef = useRef(new Set<string>())
+  const prefetchAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    if (!currentSong || isRadioSong(currentSong)) {
+      markPlayingSong(null)
+      return
+    }
+
+    markPlayingSong(currentSong.id)
+    if (playbackQueue.length === 0 || playbackQueueIndex < 0) return
+
+    const upcoming = playbackQueue.slice(
+      playbackQueueIndex + 1,
+      playbackQueueIndex + 1 + audioPrefetchAhead,
+    )
+    const recent = playbackQueue.slice(
+      Math.max(0, playbackQueueIndex - audioPrefetchBehind),
+      playbackQueueIndex,
+    )
+    const window = [...upcoming, ...recent]
+    if (window.length === 0) return
+
+    // Covers are part of the track too: warming the same window means the queue
+    // and the OS media widget paint the artwork as a track starts.
+    void withFreshAccessToken(async (accessToken) => {
+      await Promise.all(
+        [currentSong, ...window].map((track) => loadSongCover(accessToken, track.id)),
+      )
+    })
+
+    // A new window replaces the previous one: its downloads are no longer useful.
+    prefetchAbortRef.current?.abort()
+    const controller = new AbortController()
+    prefetchAbortRef.current = controller
+
+    const runId = prefetchRunRef.current + 1
+    prefetchRunRef.current = runId
+
+    const load = async (track: Song) => {
+      if (prefetchingRef.current.has(track.id)) return
+      prefetchingRef.current.add(track.id)
+      try {
+        if (getCachedAudioUrl(track.id)) return
+        if (await loadCachedAudioUrl(track.id)) return
+        const ticket = await withFreshAccessToken(
+          (accessToken) => getPlaybackTicket(accessToken, track.id))
+        if (controller.signal.aborted) return
+        const response = await fetch(playbackUrlFor(ticket), { signal: controller.signal })
+        if (!response.ok) return
+        const blob = await response.blob()
+        await storeCachedAudio(track.id, blob)
+      } catch {
+        // Best effort: the ticketed stream still plays when the track is needed.
+      } finally {
+        prefetchingRef.current.delete(track.id)
+      }
+    }
+
+    void (async () => {
+      // Two at a time keeps the queue warm without saturating the connection,
+      // so the track that is playing keeps enough bandwidth to start cleanly.
+      const lanes = 2
+      await Promise.all(Array.from({ length: lanes }, async (_, lane) => {
+        for (let index = lane; index < window.length; index += lanes) {
+          if (prefetchRunRef.current !== runId || controller.signal.aborted) return
+          const track = window[index]
+          if (track) await load(track)
+        }
+      }))
+    })()
+  }, [currentSong, playbackQueue, playbackQueueIndex, withFreshAccessToken])
+
+  // Keep RADIO_TAIL songs queued after the current one. Topping the tail up on
+  // every advance, instead of waiting for the queue to run dry, means reaching
+  // the last known song never triggers a large recommendation fetch or a burst
+  // of audio downloads. The queue helpers are rebuilt every render, so the
+  // effect reaches the newest one through this ref.
+  const extendRadioRef = useRef<(playFirst: boolean, count?: number) => void>(() => {})
+  useEffect(() => {
+    extendRadioRef.current = (playFirst, count) => { void extendQueueWithRadio(playFirst, count) }
+  })
+
+  useEffect(() => {
+    if (!tokens || !currentSong || isRadioSong(currentSong)) return
+    if (!radioModeRef.current || playbackQueueIndex < 0) return
+    const remaining = playbackQueue.length - 1 - playbackQueueIndex
+    if (remaining >= RADIO_TAIL) return
+    if (radioAppendRef.current) return
+    extendRadioRef.current(false, RADIO_TAIL - remaining)
+  }, [currentSong, playbackQueue.length, playbackQueueIndex, tokens])
+
+  function handlePlaylistCopied(playlist: PlaylistSummary) {
+    setPlaylists((current) =>
+      [...current.filter((item) => item.id !== playlist.id), playlist]
+        .sort((left, right) => left.name.localeCompare(right.name)))
+  }
+
+  async function handleInvitePlaylistMember(playlistId: string, username: string): Promise<void> {
+    await withFreshAccessToken((accessToken) =>
+      addPlaylistMember(accessToken, playlistId, username))
+    await reloadPlaylistDetails(playlistId)
+  }
+
+  async function handleRemovePlaylistMember(playlistId: string, memberUserId: string): Promise<void> {
+    await withFreshAccessToken((accessToken) =>
+      removePlaylistMember(accessToken, playlistId, memberUserId))
+    await reloadPlaylistDetails(playlistId)
+  }
+
+  async function reloadPlaylistDetails(playlistId: string) {
+    const details = await withFreshAccessToken((accessToken) =>
+      getPlaylist(accessToken, playlistId))
+    setSelectedPlaylist((current) => (current?.id === playlistId ? details : current))
+  }
+
+  async function refreshCollections() {
+    const [nextLikes, nextPlaylists] = await withFreshAccessToken((accessToken) =>
+      Promise.all([getLikedSongs(accessToken), getPlaylists(accessToken)]))
+    setLikedSongs(nextLikes)
+    setPlaylists(nextPlaylists)
+  }
+
+  async function handleOpenProfile() {
+    setShowMessages(false)
+    setShowProfile(true)
+    setProfileError('')
+    setProfileNotice('')
+    if (profile) return
+
+    setProfileLoading(true)
+    try {
+      setProfile(await withFreshAccessToken((accessToken) => getAccountProfile(accessToken)))
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not load your profile.')
+    } finally {
+      setProfileLoading(false)
+    }
+  }
+
+  async function handleUpdateEmail(email: string): Promise<boolean> {
+    setProfileError('')
+    setProfileNotice('')
+    const normalizedEmail = email.trim().toLowerCase()
+    try {
+      await withFreshAccessToken((accessToken) => updateAccountEmail(accessToken, normalizedEmail))
+      setProfile((current) => current ? { ...current, email: normalizedEmail } : current)
+      setProfileNotice('Email address updated.')
+      return true
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not update your email address.')
+      return false
+    }
+  }
+
+  async function handleChangePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<boolean> {
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      const updatedTokens = await withFreshAccessToken((accessToken) =>
+        changeAccountPassword(accessToken, currentPassword, newPassword))
+      setTokens(updatedTokens)
+      setProfileNotice('Password updated. Your other sessions have been signed out.')
+      return true
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not update your password.')
+      return false
+    }
+  }
+
+  async function handleUploadAvatar(file: File): Promise<boolean> {
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      await withFreshAccessToken((accessToken) => uploadAvatar(accessToken, file))
+      if (tokens) clearAvatarCache(tokens.userId)
+      setProfile((current) => (current ? { ...current, hasAvatar: true } : current))
+      setProfileNotice('Profile picture updated.')
+      return true
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not update your picture.')
+      return false
+    }
+  }
+
+  async function handleRemoveAvatar(): Promise<boolean> {
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      await withFreshAccessToken((accessToken) => deleteAvatar(accessToken))
+      if (tokens) clearAvatarCache(tokens.userId)
+      setProfile((current) => (current ? { ...current, hasAvatar: false } : current))
+      setProfileNotice('Profile picture removed.')
+      return true
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not remove your picture.')
+      return false
+    }
+  }
+
+  async function handleAuth(
+    username: string,
+    email: string,
+    password: string,
+    inviteCode: string,
+  ) {
+    setAuthBusy(true)
+    setAuthError('')
+    setLibraryError('')
+    try {
+      const result = authMode === 'login'
+        ? await login(username, password)
+        : await registerAccount(username, email, password, inviteCode)
+      setLoading(true)
+      setActiveCollection('home')
+      setShowProfile(false)
+      setProfile(null)
+      homeStale.current = true
+      setHomeData(null)
+      rememberUsername(getServerUrl(), result.username)
+      // Remember it before any screen can start refreshing this session.
+      rememberAuthTokens(result)
+      setTokens(result)
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not sign in.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  function handleChangeServer(origin: string) {
+    if (origin === getServerUrl()) return
+    // Accounts and tokens belong to one server, so drop the old session first.
+    const refreshToken = tokens?.refreshToken
+    if (refreshToken) void logout(refreshToken).catch(() => undefined)
+    setServerUrl(origin)
+    setServerUrlState(origin)
+    setAuthError('')
+    void handleLogout(false)
+  }
+
+  // Clears everything that belongs to the signed-in session. Used by the sign-out
+  // button and by the automatic sign-out when the refresh token is rejected, so
+  // neither path leaves covers, audio or a half-playing queue behind.
+  async function handleLogout(revoke = true) {
+    const refreshToken = tokens?.refreshToken
+    rememberAuthTokens(null)
+    setTokens(null)
+    resetSessionState()
+    if (!refreshToken || !revoke) return
+
+    try {
+      await logout(refreshToken)
+    } catch {
+      setAuthError('Signed out here, but the server could not revoke this refresh token.')
+    }
+  }
+
+  const reloadSongs = useCallback(async () => {
+    if (!tokens) return
+    setLoading(true)
+    setLibraryError('')
+    try {
+      const scannedTokens = await scanLibraryForSession(tokens)
+      const result = await loadLibraryForSession(scannedTokens)
+      setSongs(result.songs)
+      setLikedSongs(result.likedSongs)
+      setPlaylists(result.playlists)
+      setOfflineMode(false)
+      if (result.tokens.accessToken !== tokens.accessToken) setTokens(result.tokens)
+      if (isPlaylistCollection(activeCollection)) {
+        const detail = await getPlaylist(result.tokens.accessToken, activeCollection)
+        setSelectedPlaylist(detail)
+      }
+      // A rescan can add or re-read tracks, so the Home shelf (and its reasons)
+      // must be rebuilt instead of keeping the recommendation set from before it.
+      markHomeStale()
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        rememberAuthTokens(null)
+        setTokens(null)
+        resetSessionState()
+        setAuthError('Your session expired. Please sign in again.')
+      } else {
+        setLibraryError(error instanceof Error ? error.message : 'Could not load your library.')
+      }
+    } finally {
+      setLoading(false)
+    }
+  }, [activeCollection, markHomeStale, resetSessionState, tokens])
+
+  useEffect(() => {
+    if (!tokens) return
+
+    let wasVisible = document.visibilityState === 'visible'
+    function refreshWhenVisible() {
+      const isVisible = document.visibilityState === 'visible'
+      if (isVisible && !wasVisible) void reloadSongs()
+      wasVisible = isVisible
+    }
+
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => document.removeEventListener('visibilitychange', refreshWhenVisible)
+  }, [reloadSongs, tokens])
+
+  async function handleCreatePlaylist(name: string) {
+    setActionError('')
+    try {
+      const playlist = await withFreshAccessToken((accessToken) => createPlaylist(accessToken, name))
+      await refreshCollections()
+      setActiveCollection(playlist.id)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not create the playlist.')
+    }
+  }
+
+  async function handleDeletePlaylist(playlistId: string) {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) => deletePlaylist(accessToken, playlistId))
+      // The playlist is gone from the server, so its downloaded copy would be
+      // unreachable; drop it unless another download still needs the files.
+      await removeOfflinePlaylist(playlistId).catch(() => undefined)
+      await refreshCollections()
+      if (activeCollection === playlistId) setActiveCollection('home')
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not delete the playlist.')
+    }
+  }
+
+  async function handleLeavePlaylist(playlistId: string) {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) => leavePlaylist(accessToken, playlistId))
+      // A playlist the listener left cannot be opened again, so its downloaded
+      // copy is an orphan unless another download shares the files.
+      await removeOfflinePlaylist(playlistId).catch(() => undefined)
+      await refreshCollections()
+      if (activeCollection === playlistId) {
+        setSelectedPlaylist(null)
+        setActiveCollection('library')
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not leave the playlist.')
+    }
+  }
+
+  async function handleSetPlaylistVisibility(playlistId: string, isPublic: boolean) {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) =>
+        setPlaylistVisibility(accessToken, playlistId, isPublic))
+      setPlaylists((current) => current.map((playlist) =>
+        playlist.id === playlistId ? { ...playlist, isPublic } : playlist))
+      setSelectedPlaylist((current) => current && current.id === playlistId
+        ? { ...current, isPublic }
+        : current)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not change the playlist visibility.')
+    }
+  }
+
+  function setPlaylistHasCover(playlistId: string, hasCover: boolean) {
+    setPlaylists((current) => current.map((playlist) =>
+      playlist.id === playlistId ? { ...playlist, hasCover } : playlist))
+    setSelectedPlaylist((current) => current && current.id === playlistId
+      ? { ...current, hasCover }
+      : current)
+    setPlaylistCoverVersion((version) => version + 1)
+  }
+
+  async function handleUploadPlaylistCover(playlistId: string, file: File): Promise<boolean> {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) => uploadPlaylistCover(accessToken, playlistId, file))
+      setPlaylistHasCover(playlistId, true)
+      return true
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not update the playlist cover.')
+      return false
+    }
+  }
+
+  async function handleRemovePlaylistCover(playlistId: string): Promise<boolean> {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) => deletePlaylistCover(accessToken, playlistId))
+      setPlaylistHasCover(playlistId, false)
+      return true
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not remove the playlist cover.')
+      return false
+    }
+  }
+
+  async function handleDeleteSong(songId: string): Promise<boolean> {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) => deleteSong(accessToken, songId))
+      setSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
+      setLikedSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
+      const deletedQueueIndex = playbackQueue.findIndex((song) => song.id === songId)
+      setPlaybackQueue((currentQueue) => currentQueue.filter((song) => song.id !== songId))
+      originalQueueRef.current = originalQueueRef.current.filter((song) => song.id !== songId)
+      if (deletedQueueIndex >= 0 && deletedQueueIndex < playbackQueueIndex) {
+        setPlaybackQueueIndex((currentIndex) => Math.max(0, currentIndex - 1))
+      }
+      if (currentSong?.id === songId) {
+        setCurrentSong(null)
+        setPlaybackUrl('')
+        setPlaybackError('')
+        setPlaybackQueue([])
+        setPlaybackQueueIndex(-1)
+      }
+
+      try {
+        await refreshCollections()
+        if (isPlaylistCollection(activeCollection)) {
+          const playlist = await withFreshAccessToken((accessToken) =>
+            getPlaylist(accessToken, activeCollection))
+          setSelectedPlaylist(playlist)
+        }
+      } catch (error) {
+        setActionError(error instanceof Error
+          ? `Song deleted, but the library could not be refreshed: ${error.message}`
+          : 'Song deleted, but the library could not be refreshed.')
+      }
+      return true
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not delete this song.')
+      return false
+    }
+  }
+
+  async function handleUpdateSong(songId: string, edit: SongEdit): Promise<void> {
+    const updated = await withFreshAccessToken((accessToken) => updateSong(accessToken, songId, edit))
+    setSongs((current) => replaceSong(current, updated))
+    setLikedSongs((current) => replaceSong(current, updated))
+    setSelectedPlaylist((current) => current
+      ? { ...current, songs: replaceSong(current.songs, updated) }
+      : current)
+    setCurrentSong((current) => current?.id === updated.id ? updated : current)
+    setPlaybackQueue((current) => replaceSong(current, updated))
+    setHomeData((current) => current
+      ? {
+          ...current,
+          recommended: current.recommended.map((item) =>
+            item.song.id === updated.id ? { ...item, song: updated } : item),
+          recentlyPlayed: replaceSong(current.recentlyPlayed, updated),
+          recommendedAlbums: (current.recommendedAlbums ?? []).map((album) => ({
+            ...album,
+            songs: replaceSong(album.songs, updated),
+          })),
+        }
+      : current)
+  }
+
+  /**
+   * Id of the current listening session. A gap longer than half an hour starts a
+   * new sitting, which is what session-based analysis expects.
+   */
+  function currentPlaySession(): string {
+    const now = Date.now()
+    const current = playSessionRef.current
+    if (current && now - current.lastAt <= 30 * 60_000) {
+      current.lastAt = now
+      return current.id
+    }
+
+    const created = { id: createId(), lastAt: now }
+    playSessionRef.current = created
+    return created.id
+  }
+
+  /** Where the play started, so a shelf or a playlist can be credited for it. */
+  function playContextFor(song: Song, sessionId: string): PlayStart {
+    const base: PlayStart = { sessionId, device: desktopShell ? 'desktop' : 'web' }
+    // The radio keeps playing after a queue ends, on whatever screen is open.
+    const radioReason = radioReasonsRef.current.get(song.id)
+    if (radioReason) {
+      return { ...base, source: 'recommendation', recommendationReason: radioReason }
+    }
+
+    if (showProfile) return { ...base, source: 'profile' }
+    if (activeCollection === 'home') {
+      const rank = homeData?.recommended.findIndex((item) => item.song.id === song.id) ?? -1
+      if (homeData && rank >= 0) {
+        return {
+          ...base,
+          source: 'recommendation',
+          recommendationReason: homeData.recommended[rank].reason,
+          recommendationRank: rank,
+        }
+      }
+
+      return { ...base, source: 'home' }
+    }
+
+    if (activeCollection === 'liked') return { ...base, source: 'liked' }
+    const playlist = playlists.find((item) => item.id === activeCollection)
+    if (playlist) return { ...base, source: 'playlist', sourceId: playlist.id }
+    return { ...base, source: 'library' }
+  }
+
+  /** Accumulates the seconds actually heard, ignoring the jumps made by a seek. */
+  function handlePlaybackTime(position: number) {
+    const delta = position - lastPositionRef.current
+    if (activePlayRef.current && delta > 0 && delta <= 2) {
+      listenedSecondsRef.current += delta
+    }
+
+    lastPositionRef.current = position
+  }
+
+  /**
+   * Sends a play to the listening log. A lost connection keeps it on this
+   * device instead of dropping it, so a downloaded track heard offline still
+   * counts once the server answers again.
+   */
+  function recordPlayOrQueue(songId: string, start: PlayStart) {
+    const current = tokensRef.current
+    if (!current) return
+    void withFreshAccessToken((accessToken) => recordPlay(accessToken, songId, start))
+      .catch((error: unknown) => {
+        // Only a lost connection is worth replaying; a request the server itself
+        // rejected would fail again.
+        if (!(error instanceof ApiError) || error.status !== 0) return
+        queuePendingPlay(currentServerKey(), current.userId, { kind: 'play', songId, start })
+      })
+  }
+
+  /** Ends the current track in the listening log with the seconds actually heard. */
+  function finishActivePlay() {
+    const active = activePlayRef.current
+    if (!active) return
+    activePlayRef.current = null
+    const listened = Math.round(listenedSecondsRef.current)
+    listenedSecondsRef.current = 0
+    lastPositionRef.current = 0
+    if (!tokens) return
+    const result = {
+      sessionId: active.sessionId,
+      listenedSeconds: listened,
+      // The server recomputes both flags from the duration when it knows it.
+      completed: listened >= 30,
+      skipped: listened < 30,
+    } satisfies PlayResult
+    void withFreshAccessToken((accessToken) => recordListened(accessToken, active.songId, result))
+      .then(() => {
+        // A skip or a finished track changes the listening profile. Only the Home
+        // tab shows that profile, and only it needs the new mix right away.
+        if (activeCollection !== 'home') return
+        const now = Date.now()
+        if (now - lastHomeRefreshRef.current < 20_000) return
+        lastHomeRefreshRef.current = now
+        markHomeStale()
+      })
+      .catch((error: unknown) => {
+        const current = tokensRef.current
+        if (!current || !(error instanceof ApiError) || error.status !== 0) return
+        queuePendingPlay(currentServerKey(), current.userId, {
+          kind: 'listened',
+          songId: active.songId,
+          result,
+        })
+      })
+  }
+
+  async function startPlayback(song: Song) {
+    if (!tokens) return
+    // A normal song always replaces whatever radio station was playing.
+    setRadioStation(null)
+    // A click that lands while a button is being disabled can leave a text
+    // selection behind; the accent-coloured selection looks like the whole list
+    // was selected, so drop it as soon as playback starts.
+    const selection = window.getSelection()
+    if (selection && !selection.isCollapsed) selection.removeAllRanges()
+    // The track that was playing ends here, with the seconds it was actually heard.
+    finishActivePlay()
+    setPlaybackBusy(true)
+    setPlaybackError('')
+    setPlaybackUrl('')
+    setCurrentSong(song)
+    const mediaGen = ++mediaTrackGenRef.current
+    const cachedArtwork = getCachedMediaArtwork(coverKeys.song(song.id))
+    // Push the new track immediately with its cached data URL (or clear the
+    // previous cover when uncached) so the notch never lingers on the old art.
+    setMediaSessionTrack(song, cachedArtwork)
+    try {
+      // A downloaded track plays from this device even when the server is away;
+      // the listening log catches up the next time the server answers.
+      if (isSongDownloaded(song.id)) {
+        const offlineAudio = await offlineSongUrl(song.id)
+        if (offlineAudio) {
+          const sessionId = currentPlaySession()
+          activePlayRef.current = { songId: song.id, sessionId }
+          homeStale.current = true
+          // The offline branch used to return before publishing artwork, so the
+          // webview Media Session (notch, lock screen) kept an empty cover even
+          // though the UI could fetch it.
+          if (!cachedArtwork) {
+            void withFreshAccessToken((accessToken) => loadMediaArtwork(accessToken, song.id))
+              .then((resolved) => {
+                if (mediaTrackGenRef.current !== mediaGen) return
+                if (resolved) setMediaSessionTrack(song, resolved)
+              })
+              .catch(() => undefined)
+          }
+          setMediaSessionPlaybackState('playing')
+          recordPlayOrQueue(song.id, playContextFor(song, sessionId))
+          markPlayingSong(song.id)
+          setPlaybackUrl(offlineAudio)
+          setPlaybackRevision((revision) => revision + 1)
+          return
+        }
+      }
+
+      // A prefetched track is already in memory. Start it before asking for a
+      // ticket: skipping then needs no round trip, which is what made playback
+      // feel slow when the link to the server was busy.
+      const prefetchedAudio = getCachedAudioUrl(song.id)
+      if (prefetchedAudio) {
+        const sessionId = currentPlaySession()
+        activePlayRef.current = { songId: song.id, sessionId }
+        homeStale.current = true
+        if (!cachedArtwork) {
+          void withFreshAccessToken((accessToken) => loadMediaArtwork(accessToken, song.id))
+            .then((resolved) => {
+              if (mediaTrackGenRef.current !== mediaGen) return
+              if (resolved) setMediaSessionTrack(song, resolved)
+            })
+            .catch(() => undefined)
+        }
+        setMediaSessionPlaybackState('playing')
+        recordPlayOrQueue(song.id, playContextFor(song, sessionId))
+        markPlayingSong(song.id)
+        setPlaybackUrl(prefetchedAudio)
+        setPlaybackRevision((revision) => revision + 1)
+        return
+      }
+
+      let activeToken = tokens.accessToken
+      const ticket = await withFreshAccessToken((accessToken) => {
+        activeToken = accessToken
+        return getPlaybackTicket(accessToken, song.id)
+      })
+      const sessionId = currentPlaySession()
+      activePlayRef.current = { songId: song.id, sessionId }
+      homeStale.current = true
+      if (!cachedArtwork) {
+        const fallbackUrl = ticket.ticket
+          ? new URL(
+            `${apiUrl(`/api/songs/${encodeURIComponent(song.id)}/artwork`)}?ticket=${encodeURIComponent(ticket.ticket)}`,
+            window.location.origin,
+          ).href
+          : null
+        void loadMediaArtwork(activeToken, song.id).then((resolved) => {
+          if (mediaTrackGenRef.current !== mediaGen) return
+          const artwork = resolved ?? fallbackUrl
+          if (artwork) setMediaSessionTrack(song, artwork)
+        })
+      }
+      setMediaSessionPlaybackState('playing')
+      recordPlayOrQueue(song.id, playContextFor(song, sessionId))
+      // Stream straight away. Reading the disk cache here put the Cache Storage
+      // latency on every start (noticeable in the Windows and Linux webviews);
+      // the prefetch warms the upcoming tracks into memory instead.
+      markPlayingSong(song.id)
+      setPlaybackUrl(playbackUrlFor(ticket))
+      setPlaybackRevision((revision) => revision + 1)
+    } catch (error) {
+      setPlaybackError(error instanceof Error ? error.message : 'Could not start playback.')
+    } finally {
+      setPlaybackBusy(false)
+    }
+  }
+
+  async function handlePlaySong(
+    song: Song,
+    queue: Song[],
+    queueName: string,
+    queueIndex: number,
+    seedRadio = true,
+  ) {
+    originalQueueRef.current = queue
+    // A new queue starts here, so anything the radio added earlier is forgotten.
+    radioReasonsRef.current.clear()
+    radioGenerationRef.current += 1
+    radioAppendRef.current = null
+    // When shuffle is on, keep the chosen track first and shuffle every other
+    // track, not only the ones after it, so the whole playlist is in play. The
+    // filter is by position so a playlist that lists the same song twice keeps
+    // both copies.
+    const nextQueue = shuffleEnabled
+      ? [song, ...shuffleSongs(queue.filter((_, index) => index !== queueIndex))]
+      : queue
+    // Only a single-song start hands the queue to the radio. A playlist or an
+    // album keeps the tracks the user chose; the radio takes over at its end.
+    const seedsRadio = seedRadio && nextQueue.length <= 1
+    writeRadioMode(seedsRadio)
+    // A queue the radio owns has no order for the listener to shuffle.
+    if (seedsRadio) setShuffleEnabled(false)
+    radioSeedRef.current = seedsRadio ? song.id : null
+    radioStartedAtRef.current = seedsRadio ? new Date().toISOString() : null
+    if (seedsRadio) {
+      // A song picked on Home keeps the rest of its shelf out of the mix, so
+      // playing a recommendation starts a fresh run.
+      const rank = activeCollection === 'home'
+        ? homeData?.recommended.findIndex((item) => item.song.id === song.id) ?? -1
+        : -1
+      radioAvoidRef.current = rank >= 0
+        ? (homeData?.recommended ?? []).map((item) => item.song.id)
+        : []
+    } else {
+      radioAvoidRef.current = []
+    }
+    setPlaybackQueue(nextQueue)
+    setPlaybackQueueName(queueName)
+    setPlaybackQueueIndex(shuffleEnabled ? 0 : queueIndex)
+    setRadioTuner('all')
+    await startPlayback(song)
+  }
+
+  async function handleShufflePlay(queue: Song[], queueName: string) {
+    if (queue.length === 0) return
+    originalQueueRef.current = queue
+    radioReasonsRef.current.clear()
+    radioGenerationRef.current += 1
+    radioAppendRef.current = null
+    writeRadioMode(false)
+    radioSeedRef.current = null
+    radioStartedAtRef.current = null
+    radioAvoidRef.current = []
+    const shuffled = shuffleSongs(queue)
+    const first = shuffled[0]
+    if (!first) return
+    setShuffleEnabled(true)
+    setPlaybackQueue(shuffled)
+    setPlaybackQueueName(queueName)
+    setPlaybackQueueIndex(0)
+    setRadioTuner('all')
+    await startPlayback(first)
+  }
+
+  /**
+   * Internet radio: the station's own stream plays directly, without a playback
+   * ticket or a listening-log entry, because a station is not a library song.
+   */
+  function handlePlayRadio(station: RadioStation) {
+    const tags = station.tags
+      ?.split(',')
+      .map((tag) => tag.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ')
+    const now = new Date().toISOString()
+    const radioSong: Song = {
+      id: `${RADIO_SONG_PREFIX}${station.id}`,
+      title: station.name,
+      artist: [station.country, tags].filter(Boolean).join(' · ') || 'Internet radio',
+      album: null,
+      filePath: station.streamUrl,
+      format: station.codec ?? 'stream',
+      durationSeconds: null,
+      sizeBytes: 0,
+      modifiedAt: now,
+      indexedAt: now,
+    }
+
+    finishActivePlay()
+    radioReasonsRef.current.clear()
+    radioGenerationRef.current += 1
+    radioAppendRef.current = null
+    writeRadioMode(false)
+    radioSeedRef.current = null
+    radioStartedAtRef.current = null
+    radioAvoidRef.current = []
+    setRadioStation(station)
+    setCurrentSong(radioSong)
+    setPlaybackQueue([radioSong])
+    setPlaybackQueueIndex(0)
+    setPlaybackQueueName('Radio')
+    setShuffleEnabled(false)
+    setPlaybackBusy(false)
+    setPlaybackError('')
+    markPlayingSong(null)
+    setPlaybackUrl(station.streamUrl)
+    setPlaybackRevision((revision) => revision + 1)
+    mediaTrackGenRef.current += 1
+    setMediaSessionTrack(radioSong, station.favicon)
+    setMediaSessionPlaybackState('playing')
+  }
+
+  /**
+   * Appends up to `count` recommendations that are not already queued. The tail
+   * effect asks for exactly the number of songs missing after the current one,
+   * so the queue grows one step at a time instead of in bursts.
+   */
+  function ensureRadioTracks(
+    queue: Song[],
+    avoidIds: string[] = [],
+    count = RADIO_TAIL,
+    options: { filters?: HomeFilters } = {},
+  ) {
+    if (radioAppendRef.current) return radioAppendRef.current
+    const generation = radioGenerationRef.current
+
+    const request = (async () => {
+      const queued = queue.map((song) => song.id)
+      // The Similar tuner swaps the recommender for the sound-alike ranking:
+      // same seed, but a queue ordered by how close each track sounds. The
+      // endpoint has no exclusion list, so ask for the whole ranked set and
+      // drop what is already queued below.
+      const similarSeed = radioTunerRef.current === 'similar' ? radioSeedRef.current : null
+      const items = await withFreshAccessToken((accessToken) =>
+        similarSeed
+          ? getSimilarSongs(
+            accessToken,
+            similarSeed,
+            Math.max(1, Math.min(50, count + queued.length)),
+          )
+          : getRadioRecommendations(
+            accessToken,
+            [...queued.slice(-200), ...avoidIds],
+            Math.max(1, Math.min(50, count)),
+            // The seed, filters and station start must describe the queue being
+            // extended, not an old one: the refs always hold the current values,
+            // and a tuner that rebuilds the tail passes its own filters and base.
+            {
+              seedSongId: radioSeedRef.current,
+              filters: options.filters ?? radioFiltersRef.current,
+              stationStartedAt: radioStartedAtRef.current,
+            },
+          ))
+      // A different queue started while this was in flight; the answer no longer applies.
+      if (generation !== radioGenerationRef.current) {
+        return { songs: [] as Song[], startIndex: -1 }
+      }
+
+      const current = playbackQueueRef.current
+      const known = new Set([...queued, ...avoidIds, ...current.map((song) => song.id)])
+      const fresh = items.filter((item) => !known.has(item.song.id))
+      const songs = fresh.map((item) => item.song)
+      if (songs.length === 0) {
+        return { songs, startIndex: -1 }
+      }
+
+      // The reasons come back with the tracks, so the listening log can still say
+      // why an autoplayed song was played.
+      for (const item of fresh) radioReasonsRef.current.set(item.song.id, item.reason)
+      const startIndex = current.length
+      writeQueue([...current, ...songs])
+      return { songs, startIndex }
+    })().finally(() => {
+      // Only the request that still owns the slot may clear it: a newer queue may
+      // have replaced it while this one was in flight.
+      if (radioAppendRef.current === request) {
+        radioAppendRef.current = null
+      }
+    })
+
+    radioAppendRef.current = request
+    return request
+  }
+
+  async function extendQueueWithRadio(playFirst: boolean, count = RADIO_TAIL) {
+    if (!tokens) return
+    try {
+      const { songs, startIndex } = await ensureRadioTracks(
+        playbackQueueRef.current,
+        radioAvoidRef.current,
+        count,
+      )
+      if (!playFirst || songs.length === 0 || startIndex < 0) return
+      setPlaybackQueueIndex(startIndex)
+      void startPlayback(songs[0])
+    } catch {
+      // The radio is unreachable: playback stops rather than skipping tracks.
+    }
+  }
+
+  /**
+   * Up Next tuner: keeps everything up to the playing track and replaces only the
+   * radio tail, so one tap reshapes what follows without restarting the song.
+   */
+  async function handleTuneRadio(tuner: UpNextTuner) {
+    setRadioTuner(tuner)
+    // The fill below must see the new mode before the state effect runs.
+    radioTunerRef.current = tuner
+    if (!tokens || !currentSong || isRadioSong(currentSong) || playbackQueueIndexRef.current < 0) return
+    const kept = playbackQueueRef.current.slice(0, playbackQueueIndexRef.current + 1)
+    if (kept.length === 0) return
+
+    const filters = upNextFilters(homeFilters, tuner)
+    // This request must use the new knobs before React commits the state change.
+    radioFiltersRef.current = filters
+    writeRadioMode(true)
+    setShuffleEnabled(false)
+    radioSeedRef.current = currentSong.id
+    radioStartedAtRef.current ??= new Date().toISOString()
+    radioGenerationRef.current += 1
+    radioAppendRef.current = null
+    if (!shuffleEnabled) originalQueueRef.current = kept
+    writeQueue(kept)
+    writeQueueIndex(kept.length - 1)
+
+    try {
+      await ensureRadioTracks(kept, radioAvoidRef.current, RADIO_TAIL, { filters })
+    } catch {
+      // The current track keeps playing even when the tuner cannot reach the server.
+    }
+  }
+
+  function handleToggleShuffle() {
+    // Only a playlist or album queue has an order worth shuffling: a live stream
+    // has no queue, and a radio's picks are already its own order.
+    if (!shuffleAvailable) return
+    if (shuffleEnabled) {
+      const original = originalQueueRef.current
+      const current = playbackQueue[playbackQueueIndex]
+      if (original.length > 0) {
+        setPlaybackQueue(original)
+        if (current) {
+          const restoredIndex = original.findIndex((song) => song.id === current.id)
+          if (restoredIndex >= 0) setPlaybackQueueIndex(restoredIndex)
+        }
+      }
+      setShuffleEnabled(false)
+      return
+    }
+    // Shuffle the whole queue, keeping the current track first, like the phone
+    // does. Shuffling only what comes after left the earlier songs unplayable.
+    // The filter is by position so a repeated song keeps its other copies.
+    originalQueueRef.current = playbackQueue
+    const currentEntry = playbackQueue[playbackQueueIndex]
+    const rest = currentEntry
+      ? playbackQueue.filter((_, index) => index !== playbackQueueIndex)
+      : playbackQueue
+    setPlaybackQueue(currentEntry ? [currentEntry, ...shuffleSongs(rest)] : shuffleSongs(playbackQueue))
+    setPlaybackQueueIndex(0)
+    setShuffleEnabled(true)
+  }
+
+  function handlePlayPrevious() {
+    const queue = playbackQueueRef.current
+    const index = playbackQueueIndexRef.current
+    if (isRadioSong(currentSong) || playbackBusy || index <= 0) return
+    const previousSong = queue[index - 1]
+    if (!previousSong) return
+    writeQueueIndex(index - 1)
+    void startPlayback(previousSong)
+  }
+
+  function handleEnqueueNext(song: Song) {
+    // Read the refs, not this render's state: Play next and Add to queue can be
+    // clicked one after the other before React commits the first edit.
+    const queue = playbackQueueRef.current
+    const index = playbackQueueIndexRef.current
+    if (queue.length === 0 || index < 0) {
+      void handlePlaySong(song, [song], 'Queue', 0)
+      return
+    }
+
+    const current = queue[index]
+    if (!current || current.id === song.id) return
+
+    // Move the track instead of adding a duplicate: drop any existing entry and
+    // insert it right after the song that is playing.
+    const before = queue.slice(0, index).filter((item) => item.id !== song.id)
+    const after = queue.slice(index + 1).filter((item) => item.id !== song.id)
+    const nextQueue = [...before, current, song, ...after]
+    writeQueue(nextQueue)
+    writeQueueIndex(before.length)
+    if (!shuffleEnabled) originalQueueRef.current = nextQueue
+  }
+
+  function handleEnqueueLast(song: Song) {
+    const queue = playbackQueueRef.current
+    const index = playbackQueueIndexRef.current
+    if (queue.length === 0 || index < 0) {
+      void handlePlaySong(song, [song], 'Queue', 0)
+      return
+    }
+
+    const current = queue[index]
+    if (!current || current.id === song.id) return
+
+    const before = queue.slice(0, index).filter((item) => item.id !== song.id)
+    const after = queue.slice(index + 1).filter((item) => item.id !== song.id)
+    // Appending must not disturb the radio tail that is already queued.
+    const nextQueue = [...before, current, ...after, song]
+    writeQueue(nextQueue)
+    writeQueueIndex(before.length)
+    if (!shuffleEnabled) originalQueueRef.current = nextQueue
+  }
+
+  function handlePlayNext() {
+    const queue = playbackQueueRef.current
+    const index = playbackQueueIndexRef.current
+    if (isRadioSong(currentSong) || playbackBusy || index < 0) return
+    const nextIndex = index + 1
+    const nextSong = queue[nextIndex]
+    if (!nextSong) {
+      // The end of the queue is where the radio takes over. The tail effect
+      // keeps this from happening on a radio queue, but a playlist still needs
+      // the first recommendation played here. It continues from the last track
+      // the listener heard, so the next picks follow that song.
+      radioSeedRef.current = currentSong?.id ?? null
+      radioStartedAtRef.current = new Date().toISOString()
+      writeRadioMode(true)
+      setShuffleEnabled(false)
+      void extendQueueWithRadio(true)
+      return
+    }
+
+    setPlaybackQueueIndex(nextIndex)
+    void startPlayback(nextSong)
+  }
+
+  function handlePlayQueueIndex(index: number) {
+    const queue = playbackQueueRef.current
+    if (playbackBusy || index < 0 || index >= queue.length) return
+    const song = queue[index]
+    if (!song) return
+    writeQueueIndex(index)
+    void startPlayback(song)
+  }
+
+  /** Applies the host's queue to a guest without restarting the current track. */
+  function handleSyncPartyQueue(nextQueue: Song[], nextIndex: number, name: string) {
+    if (nextQueue.length === 0) return
+    const index = Math.max(0, Math.min(nextIndex, nextQueue.length - 1))
+    // The host owns a party queue; a guest must not grow it with its own radio.
+    writeRadioMode(false)
+    radioSeedRef.current = null
+    radioStartedAtRef.current = null
+    radioAvoidRef.current = []
+    writeQueue(nextQueue)
+    writeQueueIndex(index)
+    setPlaybackQueueName(name)
+    originalQueueRef.current = nextQueue
+  }
+
+  function handleReorderQueue(fromIndex: number, toIndex: number) {
+    const queue = playbackQueueRef.current
+    if (fromIndex === toIndex) return
+    if (fromIndex < 0 || toIndex < 0 || fromIndex >= queue.length || toIndex >= queue.length) return
+    const next = [...queue]
+    const [moved] = next.splice(fromIndex, 1)
+    if (!moved) return
+    next.splice(toIndex, 0, moved)
+    writeQueue(next)
+    // Manual order becomes the new baseline so toggling shuffle off keeps it.
+    if (!shuffleEnabled) originalQueueRef.current = next
+    // Keep the currently playing track pointing at the same song after the move.
+    const index = playbackQueueIndexRef.current
+    const nextIndex = fromIndex === index
+      ? toIndex
+      : index < fromIndex
+        ? (toIndex <= index ? index + 1 : index)
+        : (toIndex <= index - 1 ? index : index - 1)
+    writeQueueIndex(nextIndex)
+  }
+
+  /** Drops one queued track; the radio tops the tail back up by itself. */
+  function handleRemoveQueueItem(index: number) {
+    const currentQueue = playbackQueueRef.current
+    const playing = playbackQueueIndexRef.current
+    if (!currentQueue[index] || index === playing) return
+    const next = currentQueue.filter((_, position) => position !== index)
+    writeQueue(next)
+    if (!shuffleEnabled) originalQueueRef.current = next
+    if (index < playing) writeQueueIndex(playing - 1)
+  }
+
+  /** Swaps one queued track for a fresh recommendation at the same position. */
+  async function handleReplaceQueueItem(index: number) {
+    if (!tokens) return
+    const target = playbackQueueRef.current[index]
+    if (!target || index === playbackQueueIndexRef.current) return
+    const known = playbackQueueRef.current.map((song) => song.id)
+    // Avoid both sides of every earlier swap as well as the queue: the track the
+    // listener replaced has left the queue, so without this, pressing Replace on
+    // the same slot would alternate between the same two songs forever.
+    const exclude = Array.from(new Set([...known.slice(-200), ...radioAvoidRef.current]))
+    const seed = radioSeedRef.current ?? currentSong?.id ?? null
+    try {
+      const items = await withFreshAccessToken((accessToken) =>
+        getRadioRecommendations(
+          accessToken,
+          exclude,
+          5,
+          {
+            seedSongId: seed,
+            filters: radioFiltersRef.current,
+            stationStartedAt: radioStartedAtRef.current,
+          },
+        ))
+      const replacement = items.find((item) => !known.includes(item.song.id))
+      if (!replacement) return
+      // The queue may have advanced while the request was in flight; only the
+      // same entry, still at the same position, is replaced.
+      if (playbackQueueRef.current[index]?.id !== target.id) return
+      radioAvoidRef.current = Array.from(new Set([
+        ...radioAvoidRef.current,
+        target.id,
+        replacement.song.id,
+      ])).slice(-200)
+      radioReasonsRef.current.set(replacement.song.id, replacement.reason)
+      const next = [...playbackQueueRef.current]
+      next[index] = replacement.song
+      writeQueue(next)
+      if (!shuffleEnabled) originalQueueRef.current = next
+    } catch {
+      // Keep the queue as it is when the radio cannot answer.
+    }
+  }
+
+  // Next is always available while something is playing: the radio takes over at
+  // the end of the queue instead of the button going dead.
+  const canPlayNext = playbackQueueIndex >= 0 && playbackQueue.length > 0 && !isRadioSong(currentSong)
+
+  async function handleToggleLike(song: Song) {
+    setActionError('')
+    try {
+      const isLiked = likedSongs.some((likedSong) => likedSong.id === song.id)
+      await withFreshAccessToken((accessToken) =>
+        isLiked ? unlikeSong(accessToken, song.id) : likeSong(accessToken, song.id))
+      const updatedLikes = await withFreshAccessToken(getLikedSongs)
+      setLikedSongs(updatedLikes)
+      // A like steers the recommendations; let the Home shelves pick it up.
+      markHomeStale()
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not update liked songs.')
+    }
+  }
+
+  async function handleAddToPlaylist(
+    song: Song,
+    playlistId: string,
+    allowDuplicate = false,
+  ) {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) =>
+        addSongToPlaylist(accessToken, playlistId, song.id, allowDuplicate))
+      setDuplicatePrompt(null)
+      await refreshCollections()
+      if (activeCollection === playlistId) {
+        const detail = await withFreshAccessToken((accessToken) => getPlaylist(accessToken, playlistId))
+        setSelectedPlaylist(detail)
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && !allowDuplicate) {
+        setDuplicatePrompt({ song, playlistId })
+        return
+      }
+      setActionError(error instanceof Error ? error.message : 'Could not add this song to the playlist.')
+    }
+  }
+
+  async function handleAddSongsToPlaylist(selectedSongs: Song[], playlistId: string): Promise<boolean> {
+    if (!tokens) {
+      setActionError('Your session has expired. Sign in again to add songs.')
+      return false
+    }
+
+    setActionError('')
+    let batchTokens = tokens
+    let addedCount = 0
+    const failures: string[] = []
+
+    async function withBatchAccessToken<T>(request: (accessToken: string) => Promise<T>): Promise<T> {
+      try {
+        return await request(batchTokens.accessToken)
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 401) throw error
+        batchTokens = await refreshTokens(batchTokens.refreshToken)
+        setTokens(batchTokens)
+        return request(batchTokens.accessToken)
+      }
+    }
+
+    for (const song of selectedSongs) {
+      try {
+        await withBatchAccessToken((accessToken) => addSongToPlaylist(accessToken, playlistId, song.id))
+        addedCount += 1
+      } catch (error) {
+        const reason = error instanceof ApiError && error.status === 409
+          ? 'is already in this playlist'
+          : error instanceof Error ? error.message : 'could not be added'
+        failures.push(`${song.title} ${reason}`)
+      }
+    }
+
+    if (addedCount > 0) {
+      try {
+        const [nextLikes, nextPlaylists] = await withBatchAccessToken((accessToken) =>
+          Promise.all([getLikedSongs(accessToken), getPlaylists(accessToken)]))
+        setLikedSongs(nextLikes)
+        setPlaylists(nextPlaylists)
+        if (activeCollection === playlistId) {
+          const detail = await withBatchAccessToken((accessToken) => getPlaylist(accessToken, playlistId))
+          setSelectedPlaylist(detail)
+        }
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : 'Songs were added, but the playlist could not be refreshed.')
+        return addedCount > 0
+      }
+    }
+
+    if (failures.length > 0) {
+      setActionError(`Could not add ${failures.join('; ')}.`)
+      return addedCount > 0
+    }
+    return true
+  }
+
+  async function handleImportSongs(files: File[]): Promise<boolean> {
+    if (!tokens) {
+      setActionError('Your session has expired. Sign in again to import songs.')
+      return false
+    }
+
+    setActionError('')
+    let activeTokens = tokens
+
+    async function withActiveAccessToken<T>(request: (accessToken: string) => Promise<T>): Promise<T> {
+      try {
+        return await request(activeTokens.accessToken)
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 401) throw error
+        activeTokens = await refreshTokens(activeTokens.refreshToken)
+        setTokens(activeTokens)
+        return request(activeTokens.accessToken)
+      }
+    }
+
+    try {
+      await withActiveAccessToken((accessToken) => importSongs(accessToken, files))
+      const library = await loadLibraryForSession(activeTokens)
+      setSongs(library.songs)
+      setLikedSongs(library.likedSongs)
+      setPlaylists(library.playlists)
+      if (library.tokens.accessToken !== activeTokens.accessToken) setTokens(library.tokens)
+      return true
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not import these audio files.')
+      return false
+    }
+  }
+
+  async function handleConfirmDuplicate() {
+    if (!duplicatePrompt || duplicateBusy) return
+    setDuplicateBusy(true)
+    await handleAddToPlaylist(duplicatePrompt.song, duplicatePrompt.playlistId, true)
+    setDuplicateBusy(false)
+  }
+
+  async function handleRemoveFromPlaylist(songId: string, playlistId: string) {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) => removeSongFromPlaylist(accessToken, playlistId, songId))
+      await refreshCollections()
+      const detail = await withFreshAccessToken((accessToken) => getPlaylist(accessToken, playlistId))
+      setSelectedPlaylist(detail)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not remove this song from the playlist.')
+    }
+  }
+
+  const toggleTheme = () => setTheme((current) => current === 'dark' ? 'light' : 'dark')
+
+  if (!tokens) {
+    return (
+      <>
+        {booting && <JestySplash />}
+        {desktopShell && <WindowDragRegion />}
+        <LoginScreen
+          key={serverUrl}
+          busy={authBusy}
+          error={authError}
+          mode={authMode}
+          onSubmit={handleAuth}
+          onChangeServer={handleChangeServer}
+          serverUrl={serverUrl}
+          onToggleTheme={toggleTheme}
+          setMode={(mode) => {
+            setAuthMode(mode)
+            setAuthError('')
+          }}
+          theme={theme}
+        />
+      </>
+    )
+  }
+
+  return (
+    <>
+      {booting && <JestySplash />}
+      {desktopShell && <WindowDragRegion />}
+      <LibraryScreen
+        actionError={actionError}
+        activeCollection={activeCollection}
+        currentSong={currentSong}
+        duplicateBusy={duplicateBusy}
+        duplicatePrompt={duplicatePrompt}
+        error={libraryError}
+        likedSongs={likedSongs}
+        loading={loading}
+        offlineMode={offlineMode}
+        onAddToPlaylist={(song, playlistId) => handleAddToPlaylist(song, playlistId)}
+        onAddSongsToPlaylist={handleAddSongsToPlaylist}
+        onImportSongs={handleImportSongs}
+        onDeleteSong={handleDeleteSong}
+        onUpdateSong={handleUpdateSong}
+        homeData={homeData}
+        homeLoading={homeLoading}
+        homeError={homeError}
+        homeNotice={homeNotice}
+        homeFilters={homeFilters}
+        onHomeFiltersChange={changeHomeFilters}
+        onRefreshHome={refreshHome}
+        onRecommendationFeedback={(song, kind) => void handleRecommendationFeedback(song, kind)}
+        onClearActionError={() => setActionError('')}
+        onSetActionError={setActionError}
+        onCancelDuplicate={() => setDuplicatePrompt(null)}
+        onConfirmDuplicate={() => void handleConfirmDuplicate()}
+        onCreatePlaylist={handleCreatePlaylist}
+        onDeletePlaylist={(playlistId) => void handleDeletePlaylist(playlistId)}
+        onLeavePlaylist={(playlistId) => void handleLeavePlaylist(playlistId)}
+        onSetPlaylistVisibility={(playlistId, isPublic) =>
+          void handleSetPlaylistVisibility(playlistId, isPublic)}
+        onUploadPlaylistCover={handleUploadPlaylistCover}
+        onRemovePlaylistCover={handleRemovePlaylistCover}
+        onPlaylistCopied={handlePlaylistCopied}
+        onInvitePlaylistMember={handleInvitePlaylistMember}
+        onRemovePlaylistMember={handleRemovePlaylistMember}
+        playlistCoverVersion={playlistCoverVersion}
+        onPlayPrevious={handlePlayPrevious}
+        onPlayNext={handlePlayNext}
+        onPlaySong={(song, queue, queueName, queueIndex, seedRadio) =>
+          void handlePlaySong(song, queue, queueName, queueIndex, seedRadio)}
+        onPlayNextInQueue={handleEnqueueNext}
+        onAddToQueue={handleEnqueueLast}
+        onShufflePlay={(queue, queueName) => void handleShufflePlay(queue, queueName)}
+        onPlayRadio={handlePlayRadio}
+        isRadio={isRadio}
+        playingRadioId={playingRadioId}
+        radioFavicon={radioStation?.favicon ?? null}
+        onRemoveFromPlaylist={(songId, playlistId) => void handleRemoveFromPlaylist(songId, playlistId)}
+        onLogout={() => void handleLogout()}
+        onRefresh={reloadSongs}
+        onLibraryChanged={markHomeStale}
+        onSelectCollection={(collection) => {
+          setActiveCollection(collection)
+          setShowProfile(false)
+          setShowMessages(false)
+          setLibraryError('')
+          setActionError('')
+        }}
+        onOpenProfile={() => void handleOpenProfile()}
+        onUpdateEmail={handleUpdateEmail}
+        onChangePassword={handleChangePassword}
+        onUploadAvatar={handleUploadAvatar}
+        onRemoveAvatar={handleRemoveAvatar}
+        withAccessToken={withFreshAccessToken}
+        onToggleLike={(song) => void handleToggleLike(song)}
+        onToggleShuffle={handleToggleShuffle}
+        onToggleTheme={toggleTheme}
+        canPlayNext={canPlayNext}
+        shuffleAvailable={shuffleAvailable}
+        playbackBusy={playbackBusy}
+        playbackError={playbackError}
+        playbackQueue={playbackQueue}
+        playbackQueueIndex={playbackQueueIndex}
+        playbackSource={playbackSourceName}
+        playbackRevision={playbackRevision}
+        onPlaybackTime={handlePlaybackTime}
+        onPlaybackEnded={finishActivePlay}
+        onPlayQueueIndex={handlePlayQueueIndex}
+        onSyncQueue={handleSyncPartyQueue}
+        onReorderQueue={handleReorderQueue}
+        onRemoveQueueItem={handleRemoveQueueItem}
+        onReplaceQueueItem={handleReplaceQueueItem}
+        radioTuner={radioTuner}
+        onTuneRadio={handleTuneRadio}
+        playbackUrl={playbackUrl}
+        playlistLoading={playlistLoading}
+        playlists={playlists}
+        profile={profile}
+        profileError={profileError}
+        profileLoading={profileLoading}
+        profileNotice={profileNotice}
+        query={query}
+        setQuery={setQuery}
+        songs={songs}
+        selectedPlaylist={shownPlaylist}
+        shuffleEnabled={shuffleEnabled}
+        showProfile={showProfile}
+        showMessages={showMessages}
+        onSelectMessages={() => {
+          setShowMessages(true)
+          setShowProfile(false)
+          setMessagePeer(null)
+          setActionError('')
+        }}
+        messageUnread={messageUnread}
+        messageUnreadVersion={messageUnreadVersion}
+        onMessagesRead={() => {
+          setMessageUnread(0)
+          setMessageUnreadVersion((version) => version + 1)
+        }}
+        messagePeer={messagePeer}
+        quickChat={quickChat}
+        onCloseQuickChat={() => setQuickChat(null)}
+        onMessageUser={(person) => {
+          setQuickChat(person)
+          setShowProfile(false)
+          setActionError('')
+        }}
+        theme={theme}
+        tokens={tokens}
+      />
+    </>
+  )
+}
+
+export default App

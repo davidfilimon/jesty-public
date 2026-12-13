@@ -1,0 +1,703 @@
+//! Offline downloads for the desktop app.
+//!
+//! The packaged UI is served from a loopback HTTP server, so the shell can expose
+//! playlist downloads on the same origin (`/__offline/*`). Files are written to a
+//! folder the user chooses in Profile, and playback streams them back with byte
+//! ranges so seeking keeps working. The browser build never reaches these routes;
+//! it stores downloads in Cache Storage instead.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
+use tiny_http::{Header, Method, Request, Response, ResponseBox, StatusCode};
+
+#[derive(Default, Serialize, Deserialize)]
+struct Settings {
+    #[serde(default, rename = "downloadDir")]
+    download_dir: Option<PathBuf>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    path: PathBuf,
+    name: String,
+    size: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Index {
+    #[serde(default)]
+    songs: BTreeMap<String, Entry>,
+}
+
+pub struct OfflineState {
+    settings_path: PathBuf,
+    index_path: PathBuf,
+    default_dir: PathBuf,
+    settings: Mutex<Settings>,
+    index: Mutex<Index>,
+}
+
+impl OfflineState {
+    pub fn new(app: &AppHandle) -> io::Result<Self> {
+        let config_dir = app
+            .path()
+            .app_config_dir()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        fs::create_dir_all(&config_dir)?;
+
+        let default_dir = app
+            .path()
+            .audio_dir()
+            .or_else(|_| app.path().app_data_dir())
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .join("Jesty");
+
+        let settings_path = config_dir.join("offline.json");
+        let index_path = config_dir.join("offline-index.json");
+
+        let settings = read_json::<Settings>(&settings_path).unwrap_or_default();
+        let index = read_json::<Index>(&index_path).unwrap_or_default();
+
+        Ok(Self {
+            settings_path,
+            index_path,
+            default_dir,
+            settings: Mutex::new(settings),
+            index: Mutex::new(index),
+        })
+    }
+
+    fn location(&self) -> PathBuf {
+        self.settings
+            .lock()
+            .expect("offline settings lock")
+            .download_dir
+            .clone()
+            .unwrap_or_else(|| self.default_dir.clone())
+    }
+
+    fn set_location(&self, path: PathBuf) -> io::Result<PathBuf> {
+        fs::create_dir_all(&path)?;
+        let mut settings = self.settings.lock().expect("offline settings lock");
+        settings.download_dir = Some(path.clone());
+        write_json(&self.settings_path, &*settings)?;
+        Ok(path)
+    }
+
+    fn usage(&self) -> (usize, u64) {
+        let index = self.index.lock().expect("offline index lock");
+        (
+            index.songs.len(),
+            index.songs.values().map(|entry| entry.size).sum(),
+        )
+    }
+
+    fn entry(&self, id: &str) -> Option<Entry> {
+        self.index
+            .lock()
+            .expect("offline index lock")
+            .songs
+            .get(id)
+            .cloned()
+    }
+
+    fn store(&self, id: &str, name: &str, reader: &mut dyn Read, limit: u64) -> io::Result<Entry> {
+        let directory = self.location();
+        fs::create_dir_all(&directory)?;
+
+        let file_name = unique_file_name(&directory, id, name, &self.index);
+        let target = directory.join(&file_name);
+        // A per-upload temporary name so two concurrent uploads of the same song
+        // cannot clobber each other's half-written file.
+        let temporary = directory.join(format!(".{id}.{}.part", unique_token()));
+
+        let result = (|| -> io::Result<u64> {
+            let mut file = File::create(&temporary)?;
+            // Read one byte past the limit so an oversized chunked upload is
+            // rejected instead of silently stored truncated.
+            let mut limited = reader.take(limit.saturating_add(1));
+            let written = io::copy(&mut limited, &mut file)?;
+            if written > limit {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "file too large",
+                ));
+            }
+            if written == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the uploaded file was empty",
+                ));
+            }
+            file.flush()?;
+            drop(file);
+            fs::rename(&temporary, &target)?;
+            Ok(written)
+        })();
+
+        let size = match result {
+            Ok(size) => size,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                return Err(error);
+            }
+        };
+
+        let entry = Entry {
+            path: target,
+            name: file_name,
+            size,
+        };
+
+        let mut index = self.index.lock().expect("offline index lock");
+        index.songs.insert(id.to_string(), entry.clone());
+        write_json(&self.index_path, &*index)?;
+        Ok(entry)
+    }
+
+    fn remove(&self, id: &str) -> io::Result<()> {
+        let entry = {
+            let mut index = self.index.lock().expect("offline index lock");
+            let entry = index.songs.remove(id);
+            write_json(&self.index_path, &*index)?;
+            entry
+        };
+
+        if let Some(entry) = entry {
+            if entry.path.is_absolute() {
+                let _ = fs::remove_file(&entry.path);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn init(app: &AppHandle) -> io::Result<()> {
+    app.manage(OfflineState::new(app)?);
+    Ok(())
+}
+
+pub fn route(
+    method: &Method,
+    path: &str,
+    raw_url: &str,
+    request: &mut Request,
+    app: &AppHandle,
+) -> Option<ResponseBox> {
+    if !path.starts_with("/__offline/") {
+        return None;
+    }
+
+    let state = app.try_state::<OfflineState>()?;
+
+    match (method, path) {
+        (Method::Get, "/__offline/config") => {
+            if !crate::media_request_allowed(request) {
+                return Some(forbidden());
+            }
+            Some(config_response(&state))
+        }
+        (Method::Put, "/__offline/config") => {
+            if !crate::media_request_allowed(request) {
+                return Some(forbidden());
+            }
+            Some(update_config(&state, request))
+        }
+        (Method::Get, "/__offline/usage") => {
+            if !crate::media_request_allowed(request) {
+                return Some(forbidden());
+            }
+            let (count, bytes) = state.usage();
+            Some(json(200, serde_json::json!({ "count": count, "bytes": bytes })).boxed())
+        }
+        _ => {
+            let Some(id) = path.strip_prefix("/__offline/songs/") else {
+                return Some(json(404, serde_json::json!({ "error": "unknown route" })).boxed());
+            };
+            if id.is_empty() || id.contains('/') || !valid_id(id) {
+                return Some(json(400, serde_json::json!({ "error": "invalid song id" })).boxed());
+            }
+
+            match method {
+                Method::Get | Method::Head => {
+                    if !crate::media_request_allowed(request) {
+                        return Some(forbidden());
+                    }
+                    Some(serve_song(&state, id, method, request))
+                }
+                Method::Post | Method::Put => {
+                    if !crate::media_request_allowed(request) {
+                        return Some(forbidden());
+                    }
+                    let name = query_param(raw_url, "name").unwrap_or_else(|| format!("{id}.bin"));
+                    Some(upload_song(&state, id, &name, request))
+                }
+                Method::Delete => {
+                    if !crate::media_request_allowed(request) {
+                        return Some(forbidden());
+                    }
+                    match state.remove(id) {
+                        Ok(()) => Some(json(200, serde_json::json!({ "removed": true })).boxed()),
+                        Err(error) => Some(
+                            json(500, serde_json::json!({ "error": error.to_string() })).boxed(),
+                        ),
+                    }
+                }
+                _ => Some(json(405, serde_json::json!({ "error": "method not allowed" })).boxed()),
+            }
+        }
+    }
+}
+
+fn config_response(state: &OfflineState) -> ResponseBox {
+    let location = state.location();
+    let (count, bytes) = state.usage();
+    json(
+        200,
+        serde_json::json!({
+            "configurable": true,
+            "platform": std::env::consts::OS,
+            "location": location,
+            "defaultLocation": state.default_dir,
+            "songCount": count,
+            "bytes": bytes,
+        }),
+    )
+    .boxed()
+}
+
+fn update_config(state: &OfflineState, request: &mut Request) -> ResponseBox {
+    let mut body = String::new();
+    if request
+        .as_reader()
+        .take(8 * 1024)
+        .read_to_string(&mut body)
+        .is_err()
+    {
+        return json(400, serde_json::json!({ "error": "could not read body" })).boxed();
+    }
+
+    #[derive(Deserialize)]
+    struct Update {
+        location: String,
+    }
+
+    let update: Update = match serde_json::from_str(&body) {
+        Ok(update) => update,
+        Err(_) => return json(400, serde_json::json!({ "error": "invalid JSON" })).boxed(),
+    };
+
+    let trimmed = update.location.trim();
+    let candidate = PathBuf::from(trimmed);
+    if trimmed.is_empty() || !candidate.is_absolute() {
+        return json(
+            400,
+            serde_json::json!({ "error": "Choose an absolute folder path." }),
+        )
+        .boxed();
+    }
+
+    match state.set_location(candidate) {
+        Ok(location) => json(
+            200,
+            serde_json::json!({
+                "configurable": true,
+                "location": location,
+                "defaultLocation": state.default_dir,
+            }),
+        )
+        .boxed(),
+        Err(error) => json(
+            400,
+            serde_json::json!({ "error": format!("That folder cannot be used: {error}") }),
+        )
+        .boxed(),
+    }
+}
+
+fn upload_song(state: &OfflineState, id: &str, name: &str, request: &mut Request) -> ResponseBox {
+    const MAX_BYTES: u64 = 512 * 1024 * 1024;
+    if request
+        .body_length()
+        .is_some_and(|length| length as u64 > MAX_BYTES)
+    {
+        return json(
+            413,
+            serde_json::json!({ "error": "That file is too large." }),
+        )
+        .boxed();
+    }
+
+    let reader = request.as_reader();
+    match state.store(id, name, reader, MAX_BYTES) {
+        Ok(entry) => json(
+            201,
+            serde_json::json!({
+                "id": id,
+                "name": entry.name,
+                "size": entry.size,
+                "path": entry.path,
+            }),
+        )
+        .boxed(),
+        Err(error) => {
+            let status = match error.kind() {
+                io::ErrorKind::InvalidInput => 413,
+                io::ErrorKind::InvalidData => 400,
+                _ => 500,
+            };
+            json(status, serde_json::json!({ "error": error.to_string() })).boxed()
+        }
+    }
+}
+
+fn serve_song(state: &OfflineState, id: &str, method: &Method, request: &Request) -> ResponseBox {
+    let Some(entry) = state.entry(id) else {
+        return json(
+            404,
+            serde_json::json!({ "error": "song is not downloaded" }),
+        )
+        .boxed();
+    };
+
+    let metadata = match fs::metadata(&entry.path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => return json(404, serde_json::json!({ "error": "the file is missing" })).boxed(),
+    };
+    let length = metadata.len();
+    let content_type = crate::mime_for(&entry.name);
+
+    if method == &Method::Head {
+        let mut response = Response::empty(StatusCode(200))
+            // Keep the Content-Length on a HEAD response too; the default 32 KiB
+            // chunked threshold would drop it for a large file.
+            .with_chunked_threshold(usize::MAX)
+            .with_header(header("Content-Type", content_type))
+            .with_header(header("Content-Length", &length.to_string()))
+            .with_header(header("Accept-Ranges", "bytes"));
+        response.add_header(header("Cache-Control", "no-store"));
+        return response.boxed();
+    }
+
+    let range = request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("Range"))
+        .map(|header| header.value.as_str().to_string());
+
+    match range
+        .as_deref()
+        .and_then(|value| parse_range(value, length))
+    {
+        Some(Ok((start, end))) => {
+            let count = end - start + 1;
+            let mut file = match File::open(&entry.path) {
+                Ok(file) => file,
+                Err(error) => {
+                    return json(500, serde_json::json!({ "error": error.to_string() })).boxed()
+                }
+            };
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                return json(
+                    500,
+                    serde_json::json!({ "error": "could not read the file" }),
+                )
+                .boxed();
+            }
+            let headers = vec![
+                header("Content-Type", content_type),
+                header("Accept-Ranges", "bytes"),
+                header("Content-Range", &format!("bytes {start}-{end}/{length}")),
+                header("Cache-Control", "no-store"),
+            ];
+            Response::new(
+                StatusCode(206),
+                headers,
+                file.take(count),
+                Some(count as usize),
+                None,
+            )
+            // Keep Content-Length so the <audio> element can seek; a chunked
+            // response has no length and range playback breaks.
+            .with_chunked_threshold(usize::MAX)
+            .boxed()
+        }
+        Some(Err(())) => json(
+            416,
+            serde_json::json!({ "error": "requested range is not available" }),
+        )
+        .boxed(),
+        None => match File::open(&entry.path) {
+            Ok(file) => Response::new(
+                StatusCode(200),
+                vec![
+                    header("Content-Type", content_type),
+                    header("Accept-Ranges", "bytes"),
+                    header("Cache-Control", "no-store"),
+                ],
+                file,
+                Some(length as usize),
+                None,
+            )
+            .with_chunked_threshold(usize::MAX)
+            .boxed(),
+            Err(error) => json(500, serde_json::json!({ "error": error.to_string() })).boxed(),
+        },
+    }
+}
+
+/// Parses a single `bytes=` range. Returns `None` when the header is absent or
+/// cannot be understood (the caller then sends the whole file), and `Some(Err)`
+/// when the range is syntactically valid but outside the file.
+fn parse_range(value: &str, length: u64) -> Option<Result<(u64, u64), ()>> {
+    if length == 0 {
+        return Some(Err(()));
+    }
+    let spec = value.strip_prefix("bytes=")?;
+    let spec = spec.split(',').next()?.trim();
+    let (start, end) = spec.split_once('-')?;
+
+    let (start, end) = if start.trim().is_empty() {
+        // `bytes=-500` means the last 500 bytes.
+        let suffix: u64 = end.trim().parse().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        let start = length.saturating_sub(suffix);
+        (start, length - 1)
+    } else {
+        let start: u64 = start.trim().parse().ok()?;
+        let end: u64 = if end.trim().is_empty() {
+            length - 1
+        } else {
+            end.trim().parse().ok()?
+        };
+        (start, end)
+    };
+
+    if start >= length || start > end {
+        return Some(Err(()));
+    }
+    Some(Ok((start, end.min(length - 1))))
+}
+
+fn unique_file_name(directory: &Path, id: &str, name: &str, index: &Mutex<Index>) -> String {
+    let cleaned = sanitize_file_name(name, id);
+    let candidate = directory.join(&cleaned);
+    if !candidate.exists() {
+        return cleaned;
+    }
+
+    let index = index.lock().expect("offline index lock");
+    if index
+        .songs
+        .get(id)
+        .is_some_and(|entry| entry.path == candidate)
+    {
+        return cleaned;
+    }
+
+    // The name belongs to a file Jesty does not own (often a real track in a
+    // folder the user picked), so never overwrite it: always suffix the new copy.
+    let suffix = &id[..id.len().min(8)];
+    let path = Path::new(&cleaned);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("track");
+    let extension = path.extension().and_then(|value| value.to_str());
+    match extension {
+        Some(extension) => format!("{stem} - {suffix}.{extension}"),
+        None => format!("{stem} - {suffix}"),
+    }
+}
+
+fn sanitize_file_name(name: &str, id: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_matches(|character: char| character == '.' || character == ' ');
+
+    let mut cleaned: String = base
+        .chars()
+        .filter(|character| {
+            !character.is_control() && !matches!(character, ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .take(120)
+        .collect();
+    cleaned = cleaned.trim().trim_matches('.').to_string();
+
+    if cleaned.is_empty() || cleaned == ".." {
+        return format!("{id}.bin");
+    }
+
+    // Windows treats these as device names even with an extension, so a track
+    // literally called "CON" or "NUL" cannot be written there.
+    let stem = cleaned
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(&cleaned)
+        .to_ascii_lowercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    );
+    if reserved {
+        return format!("{id}-{cleaned}");
+    }
+
+    cleaned
+}
+
+fn unique_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    format!("{nanos:x}{:x}", COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+}
+
+fn query_param(raw_url: &str, key: &str) -> Option<String> {
+    let query = raw_url.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == key {
+            return Some(percent_decode(value));
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                output.push(high * 16 + low);
+                index += 3;
+                continue;
+            }
+        }
+        if bytes[index] == b'+' {
+            output.push(b' ');
+        } else {
+            output.push(bytes[index]);
+        }
+        index += 1;
+    }
+    String::from_utf8_lossy(&output).into_owned()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, serde_json::to_vec_pretty(value)?)?;
+    fs::rename(temporary, path)
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).unwrap_or_else(|_| {
+        Header::from_bytes(&b"X-Jesty"[..], &b"1"[..]).expect("fallback header")
+    })
+}
+
+fn json(status: u16, body: serde_json::Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    crate::json_response(status, body)
+}
+
+fn forbidden() -> ResponseBox {
+    json(403, serde_json::json!({ "error": "cross-site request" })).boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_byte_ranges() {
+        assert_eq!(parse_range("bytes=0-99", 1000), Some(Ok((0, 99))));
+        assert_eq!(parse_range("bytes=900-", 1000), Some(Ok((900, 999))));
+        assert_eq!(parse_range("bytes=-100", 1000), Some(Ok((900, 999))));
+        assert_eq!(parse_range("bytes=900-5000", 1000), Some(Ok((900, 999))));
+        assert_eq!(parse_range("bytes=1000-", 1000), Some(Err(())));
+        assert_eq!(parse_range("bytes=10-5", 1000), Some(Err(())));
+        assert_eq!(parse_range("seconds=0-1", 1000), None);
+        assert_eq!(parse_range("bytes=-0", 1000), Some(Err(())));
+    }
+
+    #[test]
+    fn keeps_file_names_inside_the_download_folder() {
+        assert_eq!(sanitize_file_name("../../evil.mp3", "song"), "evil.mp3");
+        assert_eq!(
+            sanitize_file_name("Artist - Title.mp3", "song"),
+            "Artist - Title.mp3"
+        );
+        assert_eq!(sanitize_file_name("a:b?.mp3", "song"), "ab.mp3");
+        assert_eq!(sanitize_file_name("..", "song"), "song.bin");
+        assert_eq!(sanitize_file_name("", "song"), "song.bin");
+    }
+
+    #[test]
+    fn rejects_ids_that_could_escape_a_path() {
+        assert!(valid_id("c0a80101-0000-0000-0000-000000000000"));
+        assert!(!valid_id("../song"));
+        assert!(!valid_id("song/other"));
+        assert!(!valid_id(""));
+    }
+}

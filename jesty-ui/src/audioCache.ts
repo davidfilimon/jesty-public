@@ -1,0 +1,167 @@
+import { clearImageDisk, readImageFromDisk, removeImageFromDisk, writeImageToDisk } from './imageDisk'
+
+/**
+ * Rolling cache for the songs around the one playing: the next six tracks are
+ * fetched in the background so skipping starts instantly, and the previous two
+ * stay around so going back is just as quick. The window is capped at nine
+ * tracks (playing + six ahead + two behind) so a long radio session cannot
+ * fill the disk with audio that will never play again. Like the cover cache it
+ * lives in memory and in Cache Storage, so it survives a reload.
+ */
+
+export const audioPrefetchAhead = 6
+export const audioPrefetchBehind = 2
+
+const cacheName = 'jesty-audio'
+// Only the number of tracks is capped: a lossless file can be large, and keeping
+// those is the listener's choice, so there is no per-track byte limit.
+const maxEntries = audioPrefetchAhead + audioPrefetchBehind + 1
+
+const memory = new Map<string, string>()
+const pending = new Map<string, Promise<string | null>>()
+const storing = new Set<string>()
+const order: string[] = []
+let playingSongId: string | null = null
+let prunedDisk = false
+
+function diskKey(songId: string): string {
+  return `song:${songId}`
+}
+
+function remember(songId: string, url: string) {
+  const existing = memory.get(songId)
+  if (existing && existing !== url) {
+    URL.revokeObjectURL(existing)
+  }
+  // A concurrent load/store could have queued this id twice; keep one entry so
+  // the eviction loop below always makes progress.
+  for (let index = order.length - 1; index >= 0; index -= 1) {
+    if (order[index] === songId) {
+      order.splice(index, 1)
+    }
+  }
+  memory.set(songId, url)
+  order.push(songId)
+  let guard = order.length + 1
+  while (order.length > maxEntries && guard > 0) {
+    guard -= 1
+    const oldest = order.shift()
+    if (!oldest) {
+      break
+    }
+
+    if (oldest === playingSongId) {
+      // Never pull the file out from under the player; try the next one instead.
+      order.push(oldest)
+      continue
+    }
+
+    const stale = memory.get(oldest)
+    memory.delete(oldest)
+    if (stale) {
+      URL.revokeObjectURL(stale)
+    }
+    void removeImageFromDisk(cacheName, diskKey(oldest))
+  }
+}
+
+async function pruneDisk(): Promise<void> {
+  if (prunedDisk) {
+    return
+  }
+  prunedDisk = true
+  try {
+    const cache = await caches.open(cacheName)
+    const requests = await cache.keys()
+    let remaining = requests.length
+    // Trim only the excess beyond the rolling window. The first store after a
+    // reload used to delete everything because the in-memory map was empty.
+    for (const request of requests) {
+      if (remaining <= maxEntries) {
+        return
+      }
+      const rawKey = request.url.split('/').pop() ?? ''
+      const key = decodeURIComponent(rawKey)
+      const songId = key.startsWith('song:') ? key.slice('song:'.length) : ''
+      if (songId
+        && (memory.has(songId) || pending.has(songId) || songId === playingSongId)) {
+        continue
+      }
+      await cache.delete(request)
+      remaining -= 1
+    }
+  } catch {
+    // No Cache Storage (or it is full): the in-memory copy still works.
+  }
+}
+
+/** Tells the cache which track is playing so it is never evicted. */
+export function markPlayingSong(songId: string | null): void {
+  playingSongId = songId
+}
+
+export function getCachedAudioUrl(songId: string): string | null {
+  return memory.get(songId) ?? null
+}
+
+/** Blob URL for a song, from memory or from the disk cache. */
+export function loadCachedAudioUrl(songId: string): Promise<string | null> {
+  const cached = memory.get(songId)
+  if (cached) {
+    return Promise.resolve(cached)
+  }
+
+  const existing = pending.get(songId)
+  if (existing) {
+    return existing
+  }
+
+  const request = (async () => {
+    const blob = await readImageFromDisk(cacheName, diskKey(songId))
+    if (!blob || blob.size === 0) {
+      return null
+    }
+
+    const url = URL.createObjectURL(blob)
+    remember(songId, url)
+    return url
+  })().finally(() => {
+    pending.delete(songId)
+  })
+
+  pending.set(songId, request)
+  return request
+}
+
+/** Stores a downloaded track, both for this session and for the next one. */
+export async function storeCachedAudio(songId: string, blob: Blob): Promise<void> {
+  if (blob.size === 0) {
+    return
+  }
+
+  if (memory.has(songId) || pending.has(songId) || storing.has(songId)) {
+    return
+  }
+
+  storing.add(songId)
+  try {
+    remember(songId, URL.createObjectURL(blob))
+    await writeImageToDisk(cacheName, diskKey(songId), blob)
+    await pruneDisk()
+  } finally {
+    storing.delete(songId)
+  }
+}
+
+export function clearAudioCache(): void {
+  for (const url of memory.values()) {
+    URL.revokeObjectURL(url)
+  }
+  memory.clear()
+  order.length = 0
+  pending.clear()
+  storing.clear()
+  playingSongId = null
+  prunedDisk = false
+  void clearImageDisk(cacheName)
+}

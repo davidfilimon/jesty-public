@@ -1,0 +1,16 @@
+{
+  "name": "jesty-desktop",
+  "private": true,
+  "version": "0.1.10",
+  "description": "Native desktop shell for Jesty",
+  "scripts": {
+    "dev": "npm run build:ui && tauri dev",
+    "build": "tauri build",
+    "build:app": "tauri build --no-bundle",
+    "build:ui": "npm --prefix ../jesty-ui run build && node scripts/sync-ui.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

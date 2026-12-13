@@ -1,0 +1,538 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The `block` crate's macro probes for `cargo-clippy`, which current rustc does
+// not know about; the probe is harmless.
+#![allow(unexpected_cfgs)]
+
+use include_dir::{include_dir, Dir};
+use serde_json::json;
+use std::io::{self, Read};
+use std::thread;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+#[cfg(target_os = "macos")]
+use tauri::RunEvent;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_updater::UpdaterExt;
+use tiny_http::{Header, Method, Response, Server, StatusCode};
+
+mod media;
+mod offline;
+mod power;
+mod taskbar;
+
+/// The built Jesty UI is embedded at compile time so release builds do not need
+/// any extra files on disk. `npm run build:ui` refreshes it before `tauri build`.
+static UI: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/ui");
+
+/// A stable loopback origin keeps the webview's localStorage/sessionStorage
+/// (chosen server, theme, session) between launches.
+const UI_PORT: u16 = 43_117;
+
+// The window loads the UI from this loopback server (WebviewUrl::External), so
+// Tauri's `security.csp` is not applied to it; the policy is sent as an HTTP
+// header instead. `blob:` is needed because covers are cached as blob: URLs.
+const CONTENT_SECURITY_POLICY: &str =
+    "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost http: https: blob:; \
+     img-src 'self' data: blob: http: https:; media-src 'self' blob: http: https:; \
+     style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:";
+
+/// Used only when the user has not picked a server yet.
+const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:5080";
+
+fn default_server_script(native_media: bool) -> String {
+    // `__JESTY_DESKTOP__` tells the UI it runs inside the desktop shell, where the
+    // session must be persisted in localStorage (sessionStorage does not survive
+    // closing the window). `__JESTY_NATIVE_MEDIA__` switches the UI from the
+    // webview Media Session API to the native Now Playing bridge (macOS only).
+    let native = if native_media {
+        "window.__JESTY_NATIVE_MEDIA__ = true;"
+    } else {
+        ""
+    };
+    format!(
+        "{native} window.__JESTY_DESKTOP__ = true; try {{ if (!localStorage.getItem('jesty-server-url')) {{ localStorage.setItem('jesty-server-url', '{DEFAULT_SERVER_URL}'); }} }} catch (error) {{}}"
+    )
+}
+
+fn main() {
+    // macOS reopens apps that were running at logout by default. Jesty lives in the
+    // tray, so that brought it back every time the laptop was signed back in even
+    // though the listener never opened it. Opt out so it only starts on demand.
+    #[cfg(target_os = "macos")]
+    disable_relaunch_on_login();
+
+    tauri::Builder::default()
+        // Registered first so a second launch only brings the running window back
+        // instead of starting a new instance on a different UI origin.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            // Registered before the UI server starts so a download request can
+            // never arrive before the state exists.
+            offline::init(app.handle())?;
+
+            let url = if tauri::is_dev() {
+                app.config()
+                    .build
+                    .dev_url
+                    .clone()
+                    .unwrap_or_else(|| "http://localhost:5173".parse().expect("valid dev URL"))
+            } else {
+                let port = start_ui_server(app.handle().clone())?;
+                format!("http://127.0.0.1:{port}")
+                    .parse()
+                    .expect("valid UI URL")
+            };
+
+            // The macOS-only branch below mutates this; Windows and Linux use it
+            // as-is, so silence the unused-mut warning there.
+            #[allow(unused_mut)]
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title("Jesty")
+                .inner_size(1280.0, 820.0)
+                // The layout switches to the phone tab bar below 900px, which
+                // cannot hold the playlist list; the sidebar only collapses to
+                // its icon rail from 1100px down, so keep the window above 900.
+                .min_inner_size(940.0, 620.0)
+                // Tauri's own drag-drop handler swallows HTML5 drags, which breaks
+                // reordering the play queue and the file drop zone. The UI handles
+                // drag and drop itself, so let the webview own it.
+                .disable_drag_drop_handler()
+                .initialization_script(default_server_script(cfg!(target_os = "macos")));
+
+            // Let the traffic lights float over the app's own sidebar instead of
+            // drawing a system-colored title bar above it.
+            #[cfg(target_os = "macos")]
+            {
+                window = window
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+
+            let main_window = window.build()?;
+
+            // Closing the window keeps Jesty (and playback) alive in the tray; the
+            // explicit Quit item is the only way to stop the process.
+            let hidden_window = main_window.clone();
+            main_window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = hidden_window.hide();
+                }
+            });
+
+            let show_item = MenuItem::with_id(app, "show", "Show Jesty", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit Jesty", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let _tray = TrayIconBuilder::with_id("jesty-tray")
+                .icon(tauri::include_image!("icons/icon.png"))
+                .tooltip("Jesty")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => show_main_window(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            media::init(app.handle());
+            power::init(app.handle());
+            taskbar::init(app.handle());
+
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building Jesty")
+        .run(|app, event| {
+            // On macOS the app stays alive with no visible window, so clicking the
+            // Dock icon should bring Jesty back instead of doing nothing. The
+            // variant only exists there; Windows and Linux do not have it.
+            #[cfg(target_os = "macos")]
+            {
+                if let RunEvent::Reopen { .. } = event {
+                    show_main_window(app);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (app, event);
+            }
+        });
+}
+
+/// Opts out of macOS's "reopen apps on login" behavior, which otherwise brings
+/// the tray app back whenever the laptop is signed back in after a power-off.
+#[cfg(target_os = "macos")]
+fn disable_relaunch_on_login() {
+    use objc::runtime::{Object, BOOL};
+    use objc::{class, msg_send, sel, sel_impl};
+
+    unsafe {
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        if app.is_null() {
+            return;
+        }
+        // The selector is deprecated on newer systems but still present; guard it
+        // so a future removal cannot crash the shell. `BOOL` is `bool` on Apple
+        // Silicon but `i8` on Intel, so the cast keeps both target builds happy.
+        let responds: BOOL = msg_send![app, respondsToSelector: sel!(disableRelaunchOnLogin)];
+        if responds as i8 != 0 {
+            let _: () = msg_send![app, disableRelaunchOnLogin];
+        }
+    }
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Answers the update endpoints the UI calls from the same loopback origin.
+/// Updates are only installed when the user presses the button in the app, so a
+/// running import or a listening session is never interrupted by a silent restart.
+fn update_route(
+    method: &Method,
+    path: &str,
+    app: &tauri::AppHandle,
+) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    match (method, path) {
+        // The shell is the only client that knows its own build number, so the UI
+        // asks it for the version it shows in the listening panel.
+        (Method::Get, "/__update/version") => Some(json_response(
+            200,
+            json!({ "version": app.package_info().version.to_string() }),
+        )),
+        (Method::Get, "/__update/check") => Some(json_response(200, check_updates(app))),
+        (Method::Post, "/__update/install") => {
+            let result = install_update(app);
+            if result
+                .get("installed")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false)
+            {
+                // Let the response reach the UI before the process restarts.
+                let handle = app.clone();
+                thread::spawn(move || {
+                    thread::sleep(std::time::Duration::from_millis(600));
+                    handle.restart();
+                });
+            }
+            Some(json_response(200, result))
+        }
+        _ => None,
+    }
+}
+
+/// Rejects a cross-site browser request to the loopback media route. Browsers
+/// send `Origin` for cross-origin POSTs and modern WebKit adds
+/// `Sec-Fetch-Site`; native clients send neither, so they still pass.
+pub(crate) fn media_request_allowed(request: &tiny_http::Request) -> bool {
+    let mut fetch_site: Option<&str> = None;
+    let mut origin: Option<&str> = None;
+    let mut host: Option<&str> = None;
+    for header in request.headers() {
+        let value = header.value.as_str();
+        if header.field.equiv("Sec-Fetch-Site") {
+            fetch_site = Some(value);
+        } else if header.field.equiv("Origin") {
+            origin = Some(value);
+        } else if header.field.equiv("Host") {
+            host = Some(value);
+        }
+    }
+
+    // DNS rebinding lets an attacker's page keep its own origin while the name
+    // resolves to loopback, so require the Host header to name loopback too.
+    if let Some(value) = host {
+        let name = value
+            .rsplit_once(':')
+            .map(|(name, _)| name)
+            .unwrap_or(value);
+        if name != "127.0.0.1" && name != "localhost" && name != "[::1]" {
+            return false;
+        }
+    }
+
+    if let Some(site) = fetch_site {
+        if !site.eq_ignore_ascii_case("same-origin") {
+            return false;
+        }
+    }
+
+    if let Some(value) = origin {
+        let loopback = value.starts_with("http://127.0.0.1:")
+            || value.starts_with("http://localhost:")
+            || value == "tauri://localhost";
+        if !loopback {
+            return false;
+        }
+    }
+
+    true
+}
+
+/// Syncs native macOS media command state (next/previous, like, shuffle) from
+/// the webview over the same loopback origin.
+fn media_route(
+    method: &Method,
+    path: &str,
+    request: &mut tiny_http::Request,
+    app: &tauri::AppHandle,
+) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    if path != "/__media/state" {
+        return None;
+    }
+    if method != &Method::Post {
+        return Some(json_response(405, json!({ "error": "use POST" })));
+    }
+    if !media_request_allowed(request) {
+        return Some(json_response(403, json!({ "error": "cross-site request" })));
+    }
+
+    let mut body = Vec::new();
+    if request
+        .as_reader()
+        .take(4096)
+        .read_to_end(&mut body)
+        .is_err()
+    {
+        return Some(json_response(
+            400,
+            json!({ "error": "could not read body" }),
+        ));
+    }
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => return Some(json_response(400, json!({ "error": "invalid JSON" }))),
+    };
+
+    media::sync_state(app, &payload);
+    taskbar::sync_state(app, &payload);
+    Some(json_response(200, json!({ "ok": true })))
+}
+
+fn check_updates(app: &tauri::AppHandle) -> serde_json::Value {
+    if tauri::is_dev() {
+        return json!({
+            "supported": false,
+            "available": false,
+            "error": "Updates are disabled in development builds."
+        });
+    }
+
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(error) => {
+            return json!({
+                "supported": false,
+                "available": false,
+                "error": error.to_string()
+            })
+        }
+    };
+
+    match tauri::async_runtime::block_on(updater.check()) {
+        Ok(Some(update)) => json!({
+            "supported": true,
+            "available": true,
+            "version": update.version
+        }),
+        Ok(None) => json!({ "supported": true, "available": false }),
+        Err(error) => json!({
+            "supported": true,
+            "available": false,
+            "error": error.to_string()
+        }),
+    }
+}
+
+fn install_update(app: &tauri::AppHandle) -> serde_json::Value {
+    if tauri::is_dev() {
+        return json!({
+            "installed": false,
+            "error": "Updates are disabled in development builds."
+        });
+    }
+
+    let updater = match app.updater() {
+        Ok(updater) => updater,
+        Err(error) => return json!({ "installed": false, "error": error.to_string() }),
+    };
+
+    let update = match tauri::async_runtime::block_on(updater.check()) {
+        Ok(Some(update)) => update,
+        Ok(None) => return json!({ "installed": false, "error": "Jesty is already up to date." }),
+        Err(error) => return json!({ "installed": false, "error": error.to_string() }),
+    };
+
+    let version = update.version.clone();
+    match tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {})) {
+        Ok(()) => json!({ "installed": true, "version": version }),
+        Err(error) => json!({ "installed": false, "error": error.to_string() }),
+    }
+}
+
+pub(crate) fn json_response(
+    status: u16,
+    body: serde_json::Value,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let content_type = Header::from_bytes(
+        &b"Content-Type"[..],
+        &b"application/json; charset=utf-8"[..],
+    )
+    .expect("valid content type header");
+    let cache_control =
+        Header::from_bytes(&b"Cache-Control"[..], &b"no-store"[..]).expect("valid cache header");
+
+    Response::from_data(body.to_string().into_bytes())
+        .with_status_code(StatusCode(status))
+        .with_header(content_type)
+        .with_header(cache_control)
+}
+
+/// Starts a tiny static file server for the embedded UI and returns its port.
+/// The preferred port is fixed so the webview origin (and its storage) is stable;
+/// if it is taken, a random free port is used instead.
+fn start_ui_server(app: tauri::AppHandle) -> io::Result<u16> {
+    let server = Server::http(("127.0.0.1", UI_PORT))
+        .or_else(|_| Server::http(("127.0.0.1", 0)))
+        .map_err(|error| io::Error::other(error.to_string()))?;
+
+    let port = server
+        .server_addr()
+        .to_ip()
+        .ok_or_else(|| io::Error::other("the UI server did not bind to a TCP address"))?
+        .port();
+
+    thread::spawn(move || {
+        for request in server.incoming_requests() {
+            // One request per thread: a large upload or a streaming track must not
+            // stall the UI assets and the media-state calls behind it.
+            let app = app.clone();
+            thread::spawn(move || serve_request(request, &app));
+        }
+    });
+
+    Ok(port)
+}
+
+fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
+    let raw_url = request.url().to_string();
+    let path = raw_url
+        .split(|c| c == '?' || c == '#')
+        .next()
+        .unwrap_or("/");
+    let method = request.method().clone();
+
+    // The update endpoints restart the app, so they must not be reachable from a
+    // cross-site page on the loopback origin.
+    if path.starts_with("/__update/") && !media_request_allowed(&request) {
+        let _ = request.respond(json_response(403, json!({ "error": "forbidden" })));
+        return;
+    }
+
+    if let Some(response) = update_route(&method, path, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if let Some(response) = media_route(&method, path, &mut request, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if let Some(response) = offline::route(&method, path, &raw_url, &mut request, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if method != Method::Get && method != Method::Head {
+        let _ = request.respond(Response::empty(StatusCode(405)));
+        return;
+    }
+
+    let relative = path.trim_start_matches('/');
+
+    let (body, mime) = if relative.is_empty() {
+        index_asset()
+    } else if let Some(file) = UI.get_file(relative) {
+        (file.contents().to_vec(), mime_for(relative))
+    } else if !relative.contains('.') {
+        // Client-side routes fall back to the SPA entry point.
+        index_asset()
+    } else {
+        let _ = request.respond(Response::empty(StatusCode(404)));
+        return;
+    };
+
+    let content_type = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes())
+        .expect("valid content type header");
+    let cache_control =
+        Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).expect("valid cache header");
+    let csp = Header::from_bytes(
+        &b"Content-Security-Policy"[..],
+        CONTENT_SECURITY_POLICY.as_bytes(),
+    )
+    .expect("valid CSP header");
+
+    let _ = request.respond(
+        Response::from_data(body)
+            // Keep Content-Length instead of chunking anything over 32 KiB; the
+            // webview caches assets better and the audio path needs a real length.
+            .with_chunked_threshold(usize::MAX)
+            .with_header(content_type)
+            .with_header(cache_control)
+            .with_header(csp),
+    );
+}
+
+fn index_asset() -> (Vec<u8>, &'static str) {
+    match UI.get_file("index.html") {
+        Some(file) => (file.contents().to_vec(), "text/html; charset=utf-8"),
+        None => (
+            b"Jesty UI is missing. Run `npm run build:ui` and rebuild the app.".to_vec(),
+            "text/plain; charset=utf-8",
+        ),
+    }
+}
+
+pub(crate) fn mime_for(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
+        "ogg" | "opus" => "audio/ogg",
+        "wav" => "audio/wav",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}

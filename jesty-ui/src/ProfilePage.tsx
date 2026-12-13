@@ -1,0 +1,330 @@
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import type { AccountProfile, AudioAnalysisStatus, GenreLookupStatus, WithAccessToken } from './api'
+import { InviteManager } from './InviteManager'
+import { Avatar } from './Avatar'
+import { Icon, type IconName } from './Icon'
+import { ServerUpdateCard } from './ServerUpdateCard'
+import { AudioAnalysisCard } from './AudioAnalysisCard'
+import { OfflineDownloadsCard } from './OfflineDownloadsCard'
+import { LibraryLocationCard } from './LibraryLocationCard'
+import { ServerSyncCard } from './ServerSyncCard'
+import { ConnectDeviceCard } from './ConnectDeviceCard'
+
+type ProfileTab = 'account' | 'downloads' | 'library' | 'server'
+
+function tabIcon(name: ProfileTab): IconName {
+  switch (name) {
+    case 'account':
+      return 'users'
+    case 'downloads':
+      return 'download'
+    case 'library':
+      return 'music'
+    case 'server':
+      return 'globe'
+  }
+}
+
+function tabLabel(name: ProfileTab): string {
+  switch (name) {
+    case 'account':
+      return 'Account'
+    case 'downloads':
+      return 'Downloads'
+    case 'library':
+      return 'Library'
+    case 'server':
+      return 'Server'
+  }
+}
+
+export function ProfilePage({
+  profile,
+  loading,
+  error,
+  notice,
+  accessToken,
+  onUpdateEmail,
+  onChangePassword,
+  onUploadAvatar,
+  onRemoveAvatar,
+  withAccessToken,
+  onRefresh,
+  onLibraryChanged,
+  onGenreLookupStatus,
+  onAnalysisStatus,
+  onUpdateRunning,
+}: {
+  profile: AccountProfile | null
+  loading: boolean
+  error: string
+  notice: string
+  accessToken: string
+  onUpdateEmail: (email: string) => Promise<boolean>
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>
+  onUploadAvatar: (file: File) => Promise<boolean>
+  onRemoveAvatar: () => Promise<boolean>
+  withAccessToken: WithAccessToken
+  onRefresh?: () => void
+  onLibraryChanged?: () => void
+  onGenreLookupStatus?: (status: GenreLookupStatus | null) => void
+  onAnalysisStatus?: (status: AudioAnalysisStatus | null) => void
+  onUpdateRunning?: (running: boolean) => void
+}) {
+  const [email, setEmail] = useState(profile?.email ?? '')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordError, setPasswordError] = useState('')
+  const [savingEmail, setSavingEmail] = useState(false)
+  const [savingPassword, setSavingPassword] = useState(false)
+  const [savingAvatar, setSavingAvatar] = useState(false)
+  const [tab, setTab] = useState<ProfileTab>('account')
+  // Bumped when the pairing QR creates the reusable invite, so the list below
+  // reloads without the admin leaving the page.
+  const [invitesVersion, setInvitesVersion] = useState(0)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
+
+  const isAdmin = profile?.role === 'admin'
+  const tabs: ProfileTab[] = isAdmin
+    ? ['account', 'downloads', 'library', 'server']
+    : ['account', 'downloads']
+  // The profile can arrive after the page rendered; never leave the panel on a
+  // tab that just disappeared.
+  const activeTab = tabs.includes(tab) ? tab : 'account'
+
+  async function submitAvatar(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setSavingAvatar(true)
+    await onUploadAvatar(file)
+    setSavingAvatar(false)
+  }
+
+  async function removeAvatar() {
+    setSavingAvatar(true)
+    await onRemoveAvatar()
+    setSavingAvatar(false)
+  }
+
+  async function submitEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setSavingEmail(true)
+    const updated = await onUpdateEmail(email.trim().toLowerCase())
+    if (updated) setEmail(email.trim().toLowerCase())
+    setSavingEmail(false)
+  }
+
+  async function submitPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setPasswordError('')
+    if (newPassword !== confirmPassword) {
+      setPasswordError('The new passwords do not match.')
+      return
+    }
+
+    setSavingPassword(true)
+    const updated = await onChangePassword(currentPassword, newPassword)
+    setSavingPassword(false)
+    if (updated) {
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+    }
+  }
+
+  return (
+    <section className="profile-page" aria-labelledby="profile-heading">
+      <header className="profile-hero">
+        {profile ? (
+          <Avatar
+            accessToken={accessToken}
+            hasAvatar={profile.hasAvatar}
+            name={profile.username}
+            size={64}
+            userId={profile.userId}
+          />
+        ) : (
+          <span className="profile-hero__avatar" aria-hidden="true" />
+        )}
+        <div className="profile-hero__text">
+          <h1 id="profile-heading">Profile</h1>
+          {profile && (
+            <p className="profile-role">
+              Signed in as {profile.username} · {profile.role === 'admin' ? 'Administrator' : 'User'}
+            </p>
+          )}
+          {profile?.email && <span className="profile-hero__email">{profile.email}</span>}
+        </div>
+        {profile && (
+          <div className="profile-avatar-actions">
+            <button
+              className="primary-button"
+              type="button"
+              disabled={savingAvatar}
+              onClick={() => avatarInputRef.current?.click()}
+            >
+              {savingAvatar ? 'Saving…' : 'Upload picture'}
+            </button>
+            {profile.hasAvatar && (
+              <button
+                className="text-button"
+                type="button"
+                disabled={savingAvatar}
+                onClick={() => void removeAvatar()}
+              >
+                Remove
+              </button>
+            )}
+            <input
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              hidden
+              onChange={(event) => void submitAvatar(event)}
+              ref={avatarInputRef}
+              type="file"
+            />
+          </div>
+        )}
+      </header>
+
+      {error && <div className="notice notice--error" role="alert">{error}</div>}
+      {notice && <div className="notice notice--success" role="status">{notice}</div>}
+
+      {loading && !profile ? (
+        <div className="library-state" role="status">Loading your profile…</div>
+      ) : profile ? (
+        <>
+          <nav className="profile-tabs" role="tablist" aria-label="Profile sections">
+            {tabs.map((id) => (
+              <button
+                key={id}
+                className={`profile-tab${activeTab === id ? ' profile-tab--active' : ''}`}
+                type="button"
+                role="tab"
+                id={`profile-tab-${id}`}
+                aria-selected={activeTab === id}
+                aria-controls={`profile-panel-${id}`}
+                onClick={() => setTab(id)}
+              >
+                <Icon name={tabIcon(id)} size={15} />
+                <span>{tabLabel(id)}</span>
+              </button>
+            ))}
+          </nav>
+
+          <div
+            className="profile-panel"
+            role="tabpanel"
+            id={`profile-panel-${activeTab}`}
+            aria-labelledby={`profile-tab-${activeTab}`}
+          >
+            {profile && activeTab === 'account' && (
+              <div className="profile-grid">
+                <form className="profile-card profile-form" onSubmit={(event) => void submitEmail(event)}>
+                  <div>
+                    <h2>Email address</h2>
+                    <p>Stored on this server and not verified.</p>
+                  </div>
+                  <label htmlFor="profile-username">Username</label>
+                  <input id="profile-username" readOnly value={profile.username} />
+                  <label htmlFor="profile-email">Email</label>
+                  <input
+                    autoComplete="email"
+                    id="profile-email"
+                    maxLength={254}
+                    onChange={(event) => setEmail(event.target.value)}
+                    required
+                    type="email"
+                    value={email}
+                  />
+                  <button
+                    className="primary-button"
+                    disabled={savingEmail || email.trim().toLowerCase() === (profile.email ?? '')}
+                    type="submit"
+                  >
+                    {savingEmail ? 'Saving…' : 'Save email'}
+                  </button>
+                </form>
+
+                <form className="profile-card profile-form" onSubmit={(event) => void submitPassword(event)}>
+                  <div>
+                    <h2>Change password</h2>
+                    <p>Your other signed-in devices will be logged out.</p>
+                  </div>
+                  <label htmlFor="current-password">Current password</label>
+                  <input
+                    autoComplete="current-password"
+                    id="current-password"
+                    onChange={(event) => setCurrentPassword(event.target.value)}
+                    required
+                    type="password"
+                    value={currentPassword}
+                  />
+                  <label htmlFor="new-password">New password</label>
+                  <input
+                    autoComplete="new-password"
+                    id="new-password"
+                    minLength={12}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    required
+                    type="password"
+                    value={newPassword}
+                  />
+                  <label htmlFor="confirm-password">Confirm new password</label>
+                  <input
+                    autoComplete="new-password"
+                    id="confirm-password"
+                    minLength={12}
+                    onChange={(event) => setConfirmPassword(event.target.value)}
+                    required
+                    type="password"
+                    value={confirmPassword}
+                  />
+                  {passwordError && <p className="form-error" role="alert">{passwordError}</p>}
+                  <button
+                    className="primary-button"
+                    disabled={savingPassword || !currentPassword || newPassword.length < 12 || !confirmPassword}
+                    type="submit"
+                  >
+                    {savingPassword ? 'Updating…' : 'Update password'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {activeTab === 'downloads' && <OfflineDownloadsCard />}
+
+            {profile && isAdmin && activeTab === 'library' && (
+              <>
+                <LibraryLocationCard withAccessToken={withAccessToken} />
+                <AudioAnalysisCard
+                  withAccessToken={withAccessToken}
+                  onRefresh={onRefresh}
+                  onLibraryChanged={onLibraryChanged}
+                  onGenreLookupStatus={onGenreLookupStatus}
+                  onAnalysisStatus={onAnalysisStatus}
+                />
+              </>
+            )}
+
+            {profile && isAdmin && activeTab === 'server' && (
+              <>
+                <ServerUpdateCard
+                  withAccessToken={withAccessToken}
+                  onUpdateRunning={onUpdateRunning}
+                />
+                <ServerSyncCard withAccessToken={withAccessToken} />
+                <ConnectDeviceCard
+                  withAccessToken={withAccessToken}
+                  onCodeCreated={() => setInvitesVersion((version) => version + 1)}
+                />
+                <InviteManager key={invitesVersion} withAccessToken={withAccessToken} />
+              </>
+            )}
+          </div>
+        </>
+      ) : null}
+    </section>
+  )
+}

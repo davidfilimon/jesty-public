@@ -1,0 +1,26 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import './platform'
+import './index.css'
+import App from './App.tsx'
+import { watchTextSuggestions } from './textSuggestions'
+
+// The webview's own autocomplete, autocorrect and spell-check cards sit over the
+// app while typing, so turn them off everywhere, including later dialogs.
+watchTextSuggestions()
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+)
+
+// The desktop shell always serves its own UI; the browser build keeps the shell
+// on the device so it can still open without a connection.
+const desktopShell = (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
+  || '__TAURI_INTERNALS__' in window
+if ('serviceWorker' in navigator && !desktopShell && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined)
+  })
+}

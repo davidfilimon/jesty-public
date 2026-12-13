@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Jesty Server</title>
+  <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg?v=2">
+  <link rel="apple-touch-icon" href="/admin/apple-touch-icon.png?v=2">
+  <link rel="stylesheet" href="/admin/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark brand-mark--logo"><img src="/admin/favicon.svg" alt=""></span>
+        <span class="brand-text">
+          <strong>Jesty</strong>
+          <small>Server panel</small>
+        </span>
+      </div>
+
+      <nav class="tabs" id="tabs" hidden>
+        <button class="tab is-active" data-page="overview" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="tab" data-page="setup" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="8.5" cy="17" r="2.2"/></svg>
+          <span>Setup</span>
+        </button>
+        <button class="tab" data-page="sync" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.5 9A7 7 0 0 1 17 6l3 6M4 12l3 6a7 7 0 0 0 11.5-3"/></svg>
+          <span>Sync</span>
+        </button>
+        <button class="tab" data-page="console" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
+          <span>Console</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span id="status-pill" class="pill pill--muted">Connecting…</span>
+        <button id="signout" class="ghost" type="button" hidden>Sign out</button>
+      </div>
+    </aside>
+
+    <div class="content">
+      <main>
+    <section id="boot" class="panel panel--center">
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="muted">Talking to the server…</p>
+    </section>
+
+    <section id="fatal" class="panel panel--center" hidden>
+      <h1>Could not reach the server</h1>
+      <p id="fatal-message" class="muted"></p>
+      <button id="fatal-retry" class="primary" type="button">Try again</button>
+    </section>
+
+    <section id="login" class="panel panel--auth" hidden>
+      <h1>Sign in</h1>
+      <p class="muted">Use an administrator account to open the server panel.</p>
+      <form id="login-form" class="stack">
+        <label>Username or email
+          <input name="username" autocomplete="username" required>
+        </label>
+        <label>Password
+          <input name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <p id="login-error" class="error" role="alert" hidden></p>
+        <button class="primary" type="submit">Sign in</button>
+      </form>
+    </section>
+
+    <section id="setup" hidden>
+      <div class="panel">
+        <div class="eyebrow">First run</div>
+        <h1>Set up this server</h1>
+        <p class="muted">
+          Create the administrator account, choose where music is stored, then choose how the
+          server should be reachable. This takes a minute and you can change everything later
+          from the Setup tab.
+        </p>
+      </div>
+
+      <div id="setup-library" class="panel">
+        <h2>Music folder</h2>
+        <p class="muted">
+          Where this server keeps songs and where a sync writes the files it pulls. The folder
+          is created if it does not exist, and existing files are never moved.
+        </p>
+        <form id="setup-library-form" class="stack">
+          <label>Folder path
+            <input id="setup-library-path" spellcheck="false" autocomplete="off"
+              placeholder="/var/lib/jesty/music">
+          </label>
+          <p id="setup-library-hint" class="muted"></p>
+          <div class="actions">
+            <button class="primary" type="submit">Save folder</button>
+            <button id="setup-library-default" class="ghost" type="button">Use default</button>
+          </div>
+          <p id="setup-library-error" class="error" role="alert" hidden></p>
+          <p id="setup-library-notice" class="notice" hidden></p>
+        </form>
+      </div>
+
+      <div id="setup-admin" class="panel">
+        <h2>Administrator account</h2>
+        <p class="muted">The first account owns the server. You will use it to sign in everywhere.</p>
+        <p class="muted">On a headless server, open this page through an SSH tunnel
+          (<code>ssh -L 5080:127.0.0.1:5080 user@server</code>); remote first-run setup is
+          disabled so nobody else can claim the administrator role.</p>
+        <p class="muted" id="setup-library-summary" hidden></p>
+        <form id="setup-admin-form" class="stack">
+          <label>Username
+            <input name="username" autocomplete="username" required minlength="3" maxlength="64">
+          </label>
+          <label>Email
+            <input name="email" type="email" autocomplete="email" required>
+          </label>
+          <label>Password
+            <input name="password" type="password" autocomplete="new-password" required minlength="10">
+          </label>
+          <p id="setup-admin-error" class="error" role="alert" hidden></p>
+          <button class="primary" type="submit">Create administrator</button>
+        </form>
+      </div>
+
+      <div id="setup-network" class="panel" hidden>
+        <h2>Network</h2>
+        <p class="muted">
+          Pick how devices reach this server. A public IPv4 needs port forwarding on your router;
+          without one, a Cloudflare or Tailscale tunnel works from anywhere.
+        </p>
+        <div class="network-form-host"></div>
+      </div>
+
+      <div id="setup-done" class="panel" hidden>
+        <h2>You're all set</h2>
+        <p class="muted">
+          The network settings apply the next time the server starts. Open the dashboard to watch
+          the server, read logs and run maintenance commands.
+        </p>
+        <button id="setup-continue" class="primary" type="button">Open dashboard</button>
+      </div>
+    </section>
+
+    <section id="app" hidden>
+      <div class="page" data-page="overview">
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">Live</div>
+            <h1>Overview</h1>
+          </div>
+          <button id="refresh-stats" class="ghost" type="button">Refresh</button>
+        </div>
+
+        <div class="cards">
+          <div class="card">
+            <span class="card-label">Server</span>
+            <strong data-stat="server">—</strong>
+            <small data-stat="uptime">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">CPU</span>
+            <strong data-stat="cpu">—</strong>
+            <small data-stat="threads">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">Memory</span>
+            <strong data-stat="memory">—</strong>
+            <small data-stat="gc">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">Songs</span>
+            <strong data-stat="songs">—</strong>
+            <small data-stat="playlists">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">Listeners</span>
+            <strong data-stat="online">—</strong>
+            <small data-stat="users">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">Requests</span>
+            <strong data-stat="requests">—</strong>
+            <small data-stat="requests-minute">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">Tunnel</span>
+            <strong data-stat="tunnel">—</strong>
+            <small data-stat="tunnel-host">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">Disk free</span>
+            <strong data-stat="disk">—</strong>
+            <small data-stat="disk-total">—</small>
+          </div>
+        </div>
+
+        <div class="charts">
+          <div class="chart-card">
+            <div class="chart-head"><h3>CPU</h3><span data-legend="cpu">—</span></div>
+            <canvas data-chart="cpu" height="120"></canvas>
+          </div>
+          <div class="chart-card">
+            <div class="chart-head"><h3>Memory</h3><span data-legend="memory">—</span></div>
+            <canvas data-chart="memory" height="120"></canvas>
+          </div>
+          <div class="chart-card chart-card--wide">
+            <div class="chart-head"><h3>Requests per minute</h3><span data-legend="requests">—</span></div>
+            <canvas data-chart="requests" height="120"></canvas>
+          </div>
+        </div>
+
+        <div class="detail-grid">
+          <div class="panel">
+            <h3>Library</h3>
+            <dl id="library-details" class="details"></dl>
+          </div>
+          <div class="panel">
+            <h3>System</h3>
+            <dl id="system-details" class="details"></dl>
+          </div>
+          <div class="panel">
+            <h3>Storage</h3>
+            <dl id="disk-details" class="details"></dl>
+          </div>
+        </div>
+      </div>
+
+      <div class="page" data-page="setup" hidden>
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">Configuration</div>
+            <h1>Network &amp; access</h1>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div id="setup-current" class="current-setup"></div>
+          <div class="network-form-host"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Music folder</h3>
+          <p class="muted">
+            Where this server keeps songs and where a sync writes the files it pulls. The folder
+            is created if it does not exist, and existing files are never moved.
+          </p>
+          <form id="app-library-form" class="stack">
+            <label>Folder path
+              <input id="app-library-path" spellcheck="false" autocomplete="off">
+            </label>
+            <p id="app-library-hint" class="muted"></p>
+            <div class="actions">
+              <button class="primary" type="submit">Save folder</button>
+              <button id="app-library-default" class="ghost" type="button">Use default</button>
+            </div>
+            <p id="app-library-error" class="error" role="alert" hidden></p>
+            <p id="app-library-notice" class="notice" hidden></p>
+          </form>
+        </div>
+
+        <div class="panel">
+          <h3>Detected addresses</h3>
+          <p class="muted">
+            These are the addresses this machine currently has. Public IPv4 on a home connection
+            is rare; most ISPs use NAT or CGNAT, so a tunnel is usually the reliable option.
+          </p>
+          <ul id="address-list" class="address-list"></ul>
+        </div>
+
+        <div class="panel">
+          <h3>Restart</h3>
+          <p class="muted">
+            Port and mode changes are applied at startup. If the server runs under systemd with
+            <code>Restart=always</code>, it comes back on its own.
+          </p>
+          <button id="restart-server" class="danger" type="button">Restart server</button>
+        </div>
+      </div>
+
+      <div class="page" data-page="sync" hidden>
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">Between servers</div>
+            <h1>Server sync</h1>
+          </div>
+          <button id="sync-refresh" class="ghost" type="button">Refresh</button>
+        </div>
+
+        <div class="panel">
+          <h3>Library folder</h3>
+          <p class="muted">
+            A sync writes the files it pulls into this folder and the space check
+            runs on its volume: <code id="sync-library-path">…</code>.
+          </p>
+          <button id="sync-library-edit" class="ghost" type="button">Change folder</button>
+        </div>
+
+        <div class="panel">
+          <h3>Connect another server</h3>
+          <p class="muted">
+            Paste the pairing code from the other server. It carries the address and the
+            key, so there is nothing else to type. Songs already here are matched by
+            title, artist and length and never downloaded twice.
+          </p>
+          <form id="sync-pair-form" class="stack">
+            <label>Pairing code
+              <input id="sync-pair-code" autocomplete="off" spellcheck="false" placeholder="JST1.…">
+            </label>
+            <div class="actions">
+              <button class="primary" type="submit">Connect</button>
+            </div>
+          </form>
+          <p id="sync-pair-notice" class="notice" hidden></p>
+          <p id="sync-pair-error" class="error" hidden></p>
+        </div>
+
+        <div class="panel">
+          <h3>Pair a phone</h3>
+          <p class="muted">
+            Scan the code with the Jesty app on your phone and it fills in the server
+            address and invite code. The code is only created when you ask for it.
+          </p>
+          <div class="actions">
+            <button id="sync-qr-show" class="ghost" type="button">Show pairing QR</button>
+            <button id="sync-qr-hide" class="ghost" type="button" hidden>Hide</button>
+            <button id="sync-pairing-create" class="ghost" type="button">Create pairing code</button>
+          </div>
+          <img id="sync-qr" class="qr" alt="Pairing QR code" hidden>
+          <label id="sync-pairing-wrap" hidden>Pairing code for another server
+            <input id="sync-pairing-code" readonly spellcheck="false">
+          </label>
+          <p id="sync-qr-error" class="error" hidden></p>
+        </div>
+
+        <div class="panel">
+          <h3>Servers</h3>
+          <p class="muted">
+            Each server here stays saved; press Sync now to copy the songs and public
+            playlists this library does not have yet.
+          </p>
+          <ul id="sync-peer-list" class="sync-list"></ul>
+          <p id="sync-empty" class="muted">No server connected yet.</p>
+          <p id="sync-status" class="notice" hidden></p>
+          <p id="sync-error" class="error" hidden></p>
+        </div>
+      </div>
+
+      <div class="page" data-page="console" hidden>
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">Diagnostics</div>
+            <h1>Console</h1>
+          </div>
+          <label class="checkbox"><input id="follow-logs" type="checkbox" checked> Follow logs</label>
+        </div>
+
+        <div class="console-grid">
+          <div class="panel logs-panel">
+            <div class="panel-head">
+              <h3>Live logs</h3>
+              <button id="clear-logs" class="ghost" type="button">Clear view</button>
+            </div>
+            <pre id="log-output" class="terminal" aria-live="polite"></pre>
+          </div>
+
+          <div class="panel command-panel">
+            <h3>Commands</h3>
+            <p class="muted">
+              A small allowlist, not a shell: <code>help</code>, <code>status</code>, <code>scan</code>,
+              <code>tunnel status|start|stop</code>, <code>logs [count]</code>.
+            </p>
+            <pre id="command-output" class="terminal terminal--short"></pre>
+            <form id="command-form" class="command-form">
+              <span class="prompt">$</span>
+              <input id="command-input" autocomplete="off" spellcheck="false" placeholder="help">
+              <button class="primary" type="submit">Run</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
+      </main>
+    </div>
+  </div>
+
+  <template id="network-template">
+    <form class="network-form stack">
+      <div class="mode-grid">
+        <label class="mode-card">
+          <input type="radio" name="mode" value="lan">
+          <strong>Local network</strong>
+          <span>Only devices on your Wi-Fi or LAN can connect. Good for testing and home use.</span>
+        </label>
+        <label class="mode-card">
+          <input type="radio" name="mode" value="public">
+          <strong>Public IPv4</strong>
+          <span>Bind to all interfaces and use a public address or port forwarding on your router.</span>
+        </label>
+        <label class="mode-card">
+          <input type="radio" name="mode" value="tunnel">
+          <strong>Tunnel</strong>
+          <span>No open ports needed. Works behind NAT/CGNAT; Cloudflare or Tailscale connects out.</span>
+        </label>
+      </div>
+
+      <div class="row">
+        <label>Port
+          <input name="port" type="number" min="1" max="65535" inputmode="numeric">
+        </label>
+        <label><span>Public hostname <span class="optional">optional</span></span>
+          <input name="publicHostname" placeholder="music.example.com">
+        </label>
+      </div>
+
+      <div class="tunnel-fields">
+        <label>Tunnel provider
+          <select name="tunnelProvider">
+            <option value="cloudflare">Cloudflare Tunnel</option>
+            <option value="tailscale">Tailscale</option>
+          </select>
+        </label>
+
+        <div class="provider-fields" data-provider="cloudflare">
+          <label>Tunnel token
+            <input name="tunnelToken" type="password" autocomplete="off" placeholder="eyJhIjoi…">
+          </label>
+          <p class="hint">
+            Cloudflare Zero Trust → Networks → Tunnels → create a tunnel → copy the token.
+            Leave blank to keep the saved token.
+          </p>
+          <button class="ghost tunnel-clear" type="button">Remove saved token</button>
+        </div>
+
+        <div class="provider-fields" data-provider="tailscale" hidden>
+          <div class="row row--even">
+            <label>Access
+              <select name="tailscaleMode">
+                <option value="funnel">Funnel — public internet</option>
+                <option value="serve">Serve — tailnet only</option>
+              </select>
+            </label>
+            <label><span>Device name <span class="optional">optional</span></span>
+              <input name="tailscaleHostname" placeholder="jesty-pi">
+            </label>
+          </div>
+          <label><span>Auth key <span class="optional">optional</span></span>
+            <input name="tailscaleAuthKey" type="password" autocomplete="off" placeholder="tskey-auth-…">
+          </label>
+          <p class="hint" data-tailscale-hint>
+            Tailscale must be installed and logged in on this machine. An auth key is only needed
+            when the server is not logged in yet; it is stored owner-only and never returned.
+          </p>
+          <button class="ghost tailscale-clear" type="button" hidden>Remove saved auth key</button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="primary" type="submit">Save network settings</button>
+        <button class="ghost tunnel-start" type="button">Start tunnel</button>
+        <button class="ghost tunnel-stop" type="button">Stop tunnel</button>
+      </div>
+
+      <p class="notice" data-network-notice hidden></p>
+      <p class="error" data-network-error hidden></p>
+
+      <div class="tunnel-status" hidden>
+        <div class="tunnel-head">
+          <span class="pill">Tunnel</span>
+          <strong data-tunnel-state>—</strong>
+          <span class="muted" data-tunnel-error></span>
+        </div>
+        <pre class="terminal terminal--short" data-tunnel-output></pre>
+      </div>
+    </form>
+  </template>
+
+  <script src="/admin/app.js"></script>
+</body>
+</html>

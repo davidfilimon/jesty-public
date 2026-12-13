@@ -1,0 +1,45 @@
+[package]
+name = "jesty-desktop"
+version = "0.1.10"
+description = "Native desktop shell for Jesty"
+authors = ["David Filimon"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+include_dir = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"
+tiny_http = "0.12"
+
+# Only the two media commands the webview cannot expose on macOS. Only built on
+# macOS; other platforms keep the webview Media Session API.
+[target.'cfg(target_os = "macos")'.dependencies]
+block = "0.1"
+objc = "0.2"
+
+# The taskbar thumbnail toolbar (previous + play/pause) is a Win32 shell API.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# logind's PrepareForSleep signal reports the same suspend/wake pair on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

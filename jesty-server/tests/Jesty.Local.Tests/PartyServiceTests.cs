@@ -1,0 +1,292 @@
+using Jesty.Music.Api.Contracts;
+using Jesty.Music.Api.Services;
+
+namespace Jesty.Local.Tests;
+
+public sealed class PartyServiceTests
+{
+    [Fact]
+    public void HostAndGuestShareTheQueueAndRequests()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+        var songId = Guid.NewGuid();
+        var nextSongId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: true, "host-client");
+        Assert.Equal(hostId, created.HostUserId);
+        Assert.Equal("david", created.HostUsername);
+        Assert.Single(created.Members);
+        Assert.True(created.Members[0].IsHost);
+        Assert.Equal(6, created.Code.Length);
+
+        var joined = parties.Join(created.Code.ToLowerInvariant(), guestId, "ana", hasAvatar: false, out var joinError);
+        Assert.NotNull(joined);
+        Assert.Null(joinError);
+        Assert.Equal(2, joined!.Members.Length);
+        Assert.Equal(hostId, joined.Members[0].UserId);
+        Assert.False(joined.Members[1].IsHost);
+
+        var updated = parties.UpdateState(
+            created.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(
+                songId,
+                [songId, nextSongId],
+                0,
+                "Evening mix",
+                12.5,
+                true),
+            out var updateError);
+        Assert.Null(updateError);
+        Assert.NotNull(updated);
+        Assert.Equal(songId, updated!.SongId);
+        Assert.Equal(new[] { songId, nextSongId }, updated.Queue);
+        Assert.Equal("Evening mix", updated.QueueName);
+        Assert.True(updated.IsPlaying);
+
+        var otherTab = parties.UpdateState(
+            created.Id,
+            hostId,
+            "another-tab",
+            new PartyPlaybackUpdate(nextSongId, null, null, null, null, null),
+            out var otherTabError);
+        Assert.Null(otherTab);
+        Assert.Equal("Only the host can control playback.", otherTabError);
+
+        var refused = parties.UpdateState(
+            created.Id,
+            guestId,
+            "guest-client",
+            new PartyPlaybackUpdate(nextSongId, null, null, null, null, null),
+            out var refusedError);
+        Assert.Null(refused);
+        Assert.Equal("Only the host can control playback.", refusedError);
+
+        var requested = parties.RequestSong(
+            created.Id,
+            guestId,
+            nextSongId,
+            PartySongModes.Next,
+            out var requestError);
+        Assert.Null(requestError);
+        Assert.NotNull(requested);
+        Assert.Single(requested!.Requests);
+        Assert.Equal(guestId, requested.Requests[0].RequestedByUserId);
+        Assert.Equal("ana", requested.Requests[0].RequestedByUsername);
+        Assert.Equal(PartySongModes.Next, requested.Requests[0].Mode);
+
+        var acknowledged = parties.Acknowledge(
+            created.Id,
+            hostId,
+            "host-client",
+            requested.Requests[0].Id,
+            out var ackError);
+        Assert.Null(ackError);
+        Assert.Empty(acknowledged!.Requests);
+
+        Assert.True(parties.Leave(created.Id, guestId));
+        var hostOnly = parties.Get(created.Id, hostId);
+        Assert.Single(hostOnly!.Members);
+
+        Assert.True(parties.Leave(created.Id, hostId));
+        Assert.Null(parties.Get(created.Id, hostId));
+        Assert.Null(parties.GetCurrent(hostId));
+        Assert.Null(parties.Join(created.Code, guestId, "ana", false, out var afterEndError));
+        Assert.Equal("That party code is not active.", afterEndError);
+    }
+
+    [Fact]
+    public void AnyMemberCanAskForATransportChangeAndOnlyTheHostAcknowledgesIt()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+        var songId = Guid.NewGuid();
+        var nextSongId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+        parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _);
+        parties.UpdateState(
+            created.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(songId, [songId, nextSongId], 0, "Evening mix", 0, true),
+            out _);
+
+        var requested = parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.Next, null, null, null, null),
+            out var commandError);
+        Assert.Null(commandError);
+        Assert.Single(requested!.Commands);
+        Assert.Equal(guestId, requested.Commands[0].RequestedByUserId);
+        Assert.Equal("ana", requested.Commands[0].RequestedByUsername);
+        Assert.Equal(PartyCommands.Next, requested.Commands[0].Action);
+
+        // A guest cannot acknowledge its own command; only the host applies it.
+        var refused = parties.AcknowledgeCommand(
+            created.Id,
+            guestId,
+            "guest-client",
+            requested.Commands[0].Id,
+            out var refusedError);
+        Assert.Null(refused);
+        Assert.Equal("Only the host can apply playback changes.", refusedError);
+
+        var acknowledged = parties.AcknowledgeCommand(
+            created.Id,
+            hostId,
+            "host-client",
+            requested.Commands[0].Id,
+            out var ackError);
+        Assert.Null(ackError);
+        Assert.Empty(acknowledged!.Commands);
+
+        // A playSong command carries the song and the queue the guest picked from.
+        var play = parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.PlaySong, nextSongId, [nextSongId], 0, 0),
+            out var playError);
+        Assert.Null(playError);
+        Assert.Equal(nextSongId, play!.Commands[0].SongId);
+        Assert.Equal(new[] { nextSongId }, play.Commands[0].Queue);
+
+        // Adding a song to the queue goes through the same path, so the host
+        // applies it automatically instead of the guest waiting for approval.
+        var queueNext = parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.QueueNext, nextSongId, null, null, null),
+            out var queueNextError);
+        Assert.Null(queueNextError);
+        Assert.Equal(PartyCommands.QueueNext, queueNext!.Commands[^1].Action);
+        Assert.Equal(nextSongId, queueNext.Commands[^1].SongId);
+
+        var queueEnd = parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.QueueEnd, nextSongId, null, null, null),
+            out var queueEndError);
+        Assert.Null(queueEndError);
+        Assert.Equal(PartyCommands.QueueEnd, queueEnd!.Commands[^1].Action);
+
+        // A guest can reorder the shared queue; the host applies the new position.
+        var queueMove = parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.QueueMove, nextSongId, null, 3, null),
+            out var queueMoveError);
+        Assert.Null(queueMoveError);
+        Assert.Equal(PartyCommands.QueueMove, queueMove!.Commands[^1].Action);
+        Assert.Equal(nextSongId, queueMove.Commands[^1].SongId);
+        Assert.Equal(3, queueMove.Commands[^1].QueueIndex);
+
+        Assert.Null(parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.QueueMove, nextSongId, null, null, null),
+            out var missingMovePosition));
+        Assert.Equal("Choose a position first.", missingMovePosition);
+
+        Assert.Null(parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput(PartyCommands.QueueNext, null, null, null, null),
+            out var missingSongError));
+        Assert.Equal("Choose a song first.", missingSongError);
+
+        Assert.Null(parties.RequestCommand(
+            created.Id,
+            guestId,
+            new PartyCommandInput("bogus", null, null, null, null),
+            out var invalidError));
+        Assert.Equal("Choose a playback action.", invalidError);
+    }
+
+    [Fact]
+    public void PositionAdvancesWhilePlayingAndStopsWhenPaused()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var songId = Guid.NewGuid();
+        var party = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+
+        parties.UpdateState(
+            party.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(songId, [songId], 0, "Mix", 10, true),
+            out _);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var playing = parties.GetCurrent(hostId);
+        Assert.NotNull(playing);
+        Assert.Equal(15, playing!.PositionSeconds, 3);
+
+        parties.UpdateState(
+            party.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(songId, [songId], 0, "Mix", 15, false),
+            out _);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var paused = parties.GetCurrent(hostId);
+        Assert.NotNull(paused);
+        Assert.Equal(15, paused!.PositionSeconds, 3);
+    }
+
+    [Fact]
+    public void JoiningNeedsAnActiveCodeAndOnePartyAtATime()
+    {
+        var parties = new PartyService(new TestClock(DateTimeOffset.UtcNow));
+        var firstHost = Guid.NewGuid();
+        var secondHost = Guid.NewGuid();
+        var guest = Guid.NewGuid();
+
+        var first = parties.Create(firstHost, "david", hasAvatar: false, "first-client");
+        var second = parties.Create(secondHost, "mara", hasAvatar: false, "second-client");
+
+        Assert.Null(parties.Join("NOPE", guest, "ana", false, out var unknownError));
+        Assert.Equal("That party code is not active.", unknownError);
+
+        Assert.NotNull(parties.Join(first.Code, guest, "ana", false, out _));
+        Assert.NotNull(parties.Join(first.Code, guest, "ana", false, out _));
+        Assert.Null(parties.Join(second.Code, guest, "ana", false, out var busyError));
+        Assert.Equal("Leave your current party before joining another one.", busyError);
+    }
+
+    [Fact]
+    public void ReportsActiveListenersWhileAGuestIsInAParty()
+    {
+        var parties = new PartyService(new TestClock(DateTimeOffset.UtcNow));
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+        Assert.False(parties.HasActiveListeners());
+
+        Assert.NotNull(parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _));
+        Assert.True(parties.HasActiveListeners());
+
+        Assert.True(parties.Leave(created.Id, guestId));
+        Assert.False(parties.HasActiveListeners());
+    }
+
+    private sealed class TestClock(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset now = start;
+
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public void Advance(TimeSpan amount) => now += amount;
+    }
+}

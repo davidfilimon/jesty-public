@@ -1,0 +1,1849 @@
+import AVFoundation
+import MediaPlayer
+import UIKit
+
+struct QueuedSong: Identifiable {
+    let id: UUID
+    let song: Song
+    /// The reason the recommender gave this entry, when it came from a shelf or
+    /// the radio. Nil for a track the listener chose by hand, which the server
+    /// weights more strongly when it learns from the play.
+    var reason: String?
+
+    init(_ song: Song, reason: String? = nil) {
+        self.id = UUID()
+        self.song = song
+        self.reason = reason
+    }
+}
+
+/// The Up Next tuner: one tap reshapes the radio from the track that is playing.
+enum UpNextTuner: String, CaseIterable, Identifiable {
+    case all
+    case similar
+    case familiar
+    case discover
+    case chill
+    case upbeat
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .similar: return "Similar"
+        case .familiar: return "Familiar"
+        case .discover: return "Discover"
+        case .chill: return "Chill"
+        case .upbeat: return "Upbeat"
+        }
+    }
+}
+
+/// The last song that was playing, kept in UserDefaults so the player bar is
+/// still filled in after the app is closed and reopened.
+private struct PersistedPlayerState: Codable {
+    let song: Song
+    let position: Double
+    let duration: Double
+}
+
+@MainActor
+final class PlayerModel: ObservableObject {
+    @Published private(set) var currentSong: Song?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isShuffleEnabled = false
+    @Published private(set) var isRadio = false
+    @Published private(set) var radioStation: RadioStation?
+    @Published private(set) var radioArtwork: UIImage?
+    @Published private(set) var queue: [QueuedSong] = []
+    @Published private(set) var queueIndex = -1
+    @Published private(set) var upNextTuner: UpNextTuner = .all
+    @Published private(set) var errorMessage: String?
+
+    let clock = PlaybackClock()
+
+    private let player = AVPlayer()
+    private var originalQueue: [QueuedSong] = []
+    private weak var session: Session?
+    /// Set by the tab shell so a downloaded track can play without the server.
+    private weak var offline: OfflineStore?
+    /// Set by the tab shell so a play heard offline reaches the log later.
+    private weak var pendingPlays: PendingPlayStore?
+    /// Set by the tab shell: the Home filters follow the listener into the radio.
+    private weak var home: HomeStore?
+    /// Set by the tab shell when a listening party is active.
+    private weak var party: PartyStore?
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
+    private var timeControlObserver: NSKeyValueObservation?
+    private var presenceTask: Task<Void, Never>?
+    private var loadGeneration = 0
+    /// True once the item for the current track has actually produced audio. The
+    /// now-playing clock must not start before this, or the lock screen runs ahead
+    /// of a track that is still being fetched or buffered.
+    private var itemStartedPlaying = false
+    /// Where the host was when the last party snapshot arrived. A guest may take
+    /// a moment to open the stream, so the first tick moves playback onto where
+    /// the host actually is instead of the stale published second.
+    private var partySyncAnchor: (position: Double, receivedAt: Date)?
+
+    /// How many recommendations a queue owned by the radio keeps after the
+    /// track playing. Topping the tail up as tracks advance, instead of waiting
+    /// for the queue to run dry, means the last known song never triggers a big
+    /// recommendation fetch or a burst of fresh audio.
+    private static let radioTailLength = 10
+    /// A queue owned by the radio: a single track was picked, or a playlist ran
+    /// out. Playlists and albums keep their own length until they end.
+    private var radioTailMode = false
+    /// Home recommendations to keep out of a run that started from that shelf.
+    private var radioTailAvoid: [UUID] = []
+    /// The track the queue started from (or the last one a playlist ended on).
+    /// The server leans toward its genre and toward what this listener usually
+    /// plays after it, so a new start changes the recommendations.
+    private var radioTailSeed: UUID?
+    /// When this station started. The first request can reach the server before
+    /// the seed's play row, so the server cannot always tell a new station from
+    /// the previous session using only the database.
+    private var radioTailStartedAt: Date?
+    /// Bumped whenever a new queue replaces the current one, so a recommendation
+    /// answer that arrives later cannot append to the wrong queue.
+    private var radioTailGeneration = 0
+    /// The fill in flight, shared so two callers ask the server only once.
+    private var radioTailTask: Task<Int?, Never>?
+
+    /// The play the server opened for the current track, and how much of it was
+    /// actually heard. Sent back as `listened` when the track ends or is skipped.
+    private struct ActivePlay {
+        let songId: UUID
+        let sessionId: UUID
+        var listenedSeconds: Double
+        var lastPosition: Double
+    }
+
+    private var activePlay: ActivePlay?
+    private var playSessionId = UUID()
+    private var lastPlayStartedAt: Date?
+    /// Set when a play was closed while the app was paused in the background; the
+    /// next play press opens a fresh row for the resumed segment.
+    private var needsNewPlayOnResume = false
+    private var terminateObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    /// True when a call or another app paused playback and it should come back
+    /// by itself when the interruption ends.
+    private var resumesAfterInterruption = false
+    /// When the interruption paused playback. A long interruption is the listener
+    /// moving on, so resuming after it would be more surprising than helpful.
+    private var interruptionPausedAt: Date?
+    private static let interruptionResumeLimit: TimeInterval = 5 * 60
+
+    private static let stateKey = "jesty.player.last-song"
+    // The API uses fractional ISO dates; the cache uses the same strategy on both
+    // sides so a Song round-trips through UserDefaults cleanly.
+    private static let stateEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+    private static let stateDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+    private var lastPersistAt = Date.distantPast
+    /// True when the player bar was filled from the cache but the stream has not
+    /// been opened yet; the first play fetches a fresh ticket and seeks back.
+    private var needsRestorePlayback = false
+
+    /// Stable per-install id so the server can track this device separately from
+    /// other clients signed in to the same account.
+    private let clientId: String = {
+        let key = "jesty-client-id"
+        if let existing = UserDefaults.standard.string(forKey: key) {
+            return existing
+        }
+        let generated = UUID().uuidString
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }()
+
+    init() {
+        // Configure the session up front (so iOS picks the stereo music route),
+        // but only activate it when playback actually starts.
+        let audioSession = AVAudioSession.sharedInstance()
+        try? audioSession.setCategory(.playback, mode: .default, options: [])
+        try? audioSession.setPreferredSampleRate(48_000)
+
+        configureRemoteCommands()
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.actionAtItemEnd = .pause
+
+        // The lock screen extrapolates the elapsed time from the rate we publish.
+        // While a track is still buffering the player is not actually playing, so
+        // re-publish when it starts (or stalls) instead of letting the clock run
+        // ahead of the audio.
+        timeControlObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.updateNowPlayingInfo()
+            }
+        }
+
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.4, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor [weak self] in
+                self?.handleTick(time)
+            }
+        }
+
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateNowPlayingInfo()
+                self?.sendPresence()
+                // Back in the app: send the plays that were heard offline.
+                if let self, let session = self.session {
+                    await self.pendingPlays?.flush(session: session)
+                }
+            }
+        }
+
+        // Save the last track while it is still current; iOS may suspend the app
+        // right after this notification.
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.persistState()
+                // Leaving the app while paused is the listener walking away, so
+                // close the row now; a later suspension cannot leave it open forever.
+                if !self.isPlaying, self.activePlay != nil {
+                    self.needsNewPlayOnResume = true
+                    await self.flushActivePlay()
+                }
+            }
+        }
+
+        // Best effort when iOS terminates the process: give the result request a
+        // little background time so the last track is not left open.
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.flushActivePlay()
+            }
+        }
+
+        // A phone call pauses the audio; without this the stream kept going in the
+        // background and the listener came back to a track they never heard.
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                self?.handleAudioInterruption(notification)
+            }
+        }
+
+        // Pulling out headphones or losing a Bluetooth device pauses instead of
+        // blasting the track out of the phone speaker.
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            Task { @MainActor [weak self] in
+                self?.handleRouteChange(notification)
+            }
+        }
+
+        startPresenceHeartbeat()
+    }
+
+    deinit {
+        presenceTask?.cancel()
+        if let terminateObserver {
+            NotificationCenter.default.removeObserver(terminateObserver)
+        }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+        }
+        if let routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+        }
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeControlObserver?.invalidate()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+    }
+
+    /// Lets the player report presence (and the current song) for the friends
+    /// panel even before anything is playing.
+    func attach(_ session: Session) {
+        self.session = session
+        restorePersistedStateIfNeeded()
+        sendPresence()
+    }
+
+    func attachOffline(_ store: OfflineStore) {
+        offline = store
+    }
+
+    func attachPendingPlays(_ store: PendingPlayStore) {
+        pendingPlays = store
+    }
+
+    func attachHome(_ store: HomeStore) {
+        home = store
+    }
+
+    func attachParty(_ store: PartyStore) {
+        party = store
+    }
+
+    /// Entry point for a listening-party guest. The host owns the queue, so this
+    /// bypasses the "host controls the party" guards on the public player API.
+    func followParty(
+        _ song: Song,
+        queue songs: [Song],
+        index: Int,
+        position: Double,
+        isPlaying playing: Bool,
+        receivedAt: Date = Date()
+    ) async {
+        // A follow task that was queued just before the listener left the party
+        // must not hijack playback afterwards.
+        guard party?.isFollowing == true, let session else { return }
+        // The host owns the party queue, so a guest never grows it with radio.
+        abandonRadioTail()
+        radioTailMode = false
+        radioTailAvoid = []
+        let entries = songs.map { QueuedSong($0) }
+        let clamped = max(0, min(index, max(entries.count - 1, 0)))
+        let songChanged = currentSong?.id != song.id || needsRestorePlayback
+        let queueChanged = songs.map(\.id) != queue.map(\.song.id)
+
+        if songChanged || queueChanged {
+            isShuffleEnabled = false
+            originalQueue = entries
+            queue = entries
+            queueIndex = clamped
+        } else if queueIndex != clamped {
+            queueIndex = clamped
+        }
+
+        if songChanged {
+            await start(
+                song,
+                session: session,
+                resumeAt: position,
+                autoplay: playing,
+                partyAnchor: playing && position.isFinite ? (position, receivedAt) : nil
+            )
+            return
+        }
+
+        // The host's queue can change without a track change (a skip the guest
+        // follows into the same song); keep the prefetched window in step.
+        schedulePrefetch()
+
+        // Same track: compare against where the host is *now*, not the second it
+        // published, or a slow poll leaves the two streams drifting apart.
+        let elapsed = playing ? max(0, Date().timeIntervalSince(receivedAt)) : 0
+        let expected = position.isFinite ? position + elapsed : clock.position
+        if abs(clock.position - expected) > 0.75 {
+            seekLocally(to: expected)
+        }
+        applyFollowPlayState(playing)
+    }
+
+    /// Mirrors the host's play/pause without running the presence "another
+    /// device started playing" rule, which must not fight a party guest.
+    private func applyFollowPlayState(_ playing: Bool) {
+        guard !isRadio, currentSong != nil, playing != isPlaying else { return }
+        if playing {
+            activateAudioSession()
+            player.play()
+            isPlaying = true
+        } else {
+            player.pause()
+            isPlaying = false
+            partySyncAnchor = nil
+        }
+        updateNowPlayingInfo()
+        sendPresence()
+    }
+
+    func play(
+        _ song: Song,
+        in songs: [Song],
+        session: Session,
+        avoiding avoidIds: [UUID] = [],
+        reason: String? = nil
+    ) async {
+        if let party, party.isFollowing {
+            let index = songs.firstIndex { $0.id == song.id } ?? 0
+            await party.play(song: song, queue: songs, index: index)
+            return
+        }
+        self.session = session
+        // Starting music by hand supersedes any pending automatic resume.
+        clearInterruptionResume()
+        // Only a single-track start hands the queue to the radio. A playlist or
+        // an album keeps the tracks the listener chose; the radio takes over at
+        // its end. `avoidIds` keeps the Home shelf a pick came from out of the run.
+        abandonRadioTail()
+        radioTailMode = songs.count <= 1
+        // A queue the radio owns has no order for the listener to shuffle.
+        if radioTailMode {
+            isShuffleEnabled = false
+        }
+        radioTailSeed = radioTailMode ? song.id : nil
+        radioTailStartedAt = radioTailMode ? Date() : nil
+        radioTailAvoid = radioTailMode ? avoidIds : []
+        upNextTuner = .all
+        var entries = songs.map { QueuedSong($0) }
+        if let reason, let index = entries.firstIndex(where: { $0.song.id == song.id }) {
+            entries[index].reason = reason
+        }
+        originalQueue = entries
+        if isShuffleEnabled {
+            let chosen = entries.first { $0.song.id == song.id } ?? QueuedSong(song)
+            queue = [chosen] + entries.filter { $0.id != chosen.id }.shuffled()
+            queueIndex = 0
+        } else {
+            queue = entries
+            queueIndex = entries.firstIndex { $0.song.id == song.id } ?? 0
+        }
+        await start(song, session: session)
+        await topUpRadioTail()
+    }
+
+    /// Starts a queue in a random order (the shuffle button on library/playlist).
+    func shufflePlay(_ songs: [Song], session: Session) async {
+        guard party?.isFollowing != true, !songs.isEmpty else {
+            return
+        }
+        self.session = session
+        clearInterruptionResume()
+        isShuffleEnabled = true
+        abandonRadioTail()
+        radioTailMode = false
+        radioTailAvoid = []
+        upNextTuner = .all
+        originalQueue = songs.map { QueuedSong($0) }
+        queue = originalQueue.shuffled()
+        queueIndex = 0
+        await start(queue[0].song, session: session)
+    }
+
+    /// Shuffle only makes sense for a queue the listener chose (a playlist or an
+    /// album). A single song and a Home recommendation hand the queue to the
+    /// radio, whose picks already have their own order.
+    var canShuffle: Bool {
+        currentSong != nil
+            && !isRadio
+            && !radioTailMode
+            && queue.count > 1
+            && party?.isFollowing != true
+    }
+
+    func toggleShuffle() {
+        guard canShuffle else {
+            return
+        }
+        isShuffleEnabled.toggle()
+        guard let current = currentSong else {
+            return
+        }
+        if isShuffleEnabled {
+            if originalQueue.isEmpty {
+                originalQueue = queue
+            }
+            let currentEntry = queue.indices.contains(queueIndex) ? queue[queueIndex] : nil
+            let rest = queue.filter { $0.id != currentEntry?.id }
+            queue = (currentEntry.map { [$0] } ?? []) + rest.shuffled()
+            queueIndex = 0
+        } else {
+            let restored = originalQueue.isEmpty ? queue : originalQueue
+            let currentEntry = queue.indices.contains(queueIndex) ? queue[queueIndex] : nil
+            queue = restored
+            if let currentEntry, let index = restored.firstIndex(where: { $0.id == currentEntry.id }) {
+                queueIndex = index
+            } else if let index = restored.firstIndex(where: { $0.song.id == current.id }) {
+                queueIndex = index
+            } else {
+                queueIndex = 0
+            }
+        }
+        // Unshuffling can drop the recommendations the radio had appended.
+        if radioTailMode {
+            Task { await topUpRadioTail() }
+        }
+    }
+
+    func playQueueIndex(_ index: Int) async {
+        guard queue.indices.contains(index), let session else {
+            return
+        }
+        if let party, party.isFollowing {
+            await party.play(song: queue[index].song, queue: queue.map(\.song), index: index)
+            return
+        }
+        queueIndex = index
+        await start(queue[index].song, session: session)
+        await topUpRadioTail()
+    }
+
+    /// Up Next tuner: keeps everything up to the playing track and replaces only
+    /// the radio tail, so one tap reshapes what follows without restarting the
+    /// song. Tuning a playlist or an album hands its tail to the radio.
+    func tuneUpNext(_ tuner: UpNextTuner) async {
+        guard !isRadio, party?.isFollowing != true else {
+            return
+        }
+        upNextTuner = tuner
+        guard currentSong != nil, queue.indices.contains(queueIndex) else {
+            return
+        }
+
+        abandonRadioTail()
+        let stationStartedAt = radioTailMode ? radioTailStartedAt : nil
+        radioTailMode = true
+        isShuffleEnabled = false
+        radioTailSeed = currentSong?.id
+        radioTailStartedAt = stationStartedAt ?? Date()
+        queue = Array(queue.prefix(queueIndex + 1))
+        queueIndex = queue.count - 1
+        if !isShuffleEnabled {
+            originalQueue = queue
+        }
+        await topUpRadioTail()
+        schedulePrefetch()
+    }
+
+    func moveQueueItem(from source: Int, to destination: Int) {
+        guard queue.indices.contains(source) else {
+            return
+        }
+        // A guest moves the shared queue through the host, which then publishes
+        // the new order back to everyone.
+        if party?.isFollowing == true {
+            let song = queue[source].song
+            let target = destination > source ? destination - 1 : destination
+            let clamped = max(0, min(target, queue.count - 1))
+            Task { await party?.moveQueueItem(songId: song.id, to: clamped) }
+            return
+        }
+        let currentEntryId = queue.indices.contains(queueIndex) ? queue[queueIndex].id : nil
+        var reordered = queue
+        let item = reordered.remove(at: source)
+        let target = destination > source ? destination - 1 : destination
+        let insertAt = max(0, min(target, reordered.count))
+        reordered.insert(item, at: insertAt)
+        queue = reordered
+        if let currentEntryId, let newIndex = reordered.firstIndex(where: { $0.id == currentEntryId }) {
+            queueIndex = newIndex
+        }
+        schedulePrefetch()
+    }
+
+    /// Moves a queued song to a final index. The host uses this when it applies a
+    /// guest's move, and the entry playing stays selected.
+    func moveQueueItem(songId: UUID, to targetIndex: Int) {
+        guard
+            party?.isFollowing != true,
+            !queue.isEmpty,
+            let source = queue.firstIndex(where: { $0.song.id == songId })
+        else {
+            return
+        }
+        let target = max(0, min(targetIndex, queue.count - 1))
+        guard source != target else {
+            return
+        }
+        let currentEntryId = queue.indices.contains(queueIndex) ? queue[queueIndex].id : nil
+        var reordered = queue
+        let item = reordered.remove(at: source)
+        reordered.insert(item, at: target)
+        queue = reordered
+        if let currentEntryId, let newIndex = reordered.firstIndex(where: { $0.id == currentEntryId }) {
+            queueIndex = newIndex
+        }
+        schedulePrefetch()
+    }
+
+    /// Drops one queued track; the radio tops its tail back up by itself.
+    func removeFromQueue(_ index: Int) {
+        guard
+            party?.isFollowing != true,
+            queue.indices.contains(index),
+            index != queueIndex
+        else {
+            return
+        }
+        queue.remove(at: index)
+        if index < queueIndex {
+            queueIndex -= 1
+        }
+        if !isShuffleEnabled {
+            originalQueue = queue
+        }
+        schedulePrefetch()
+    }
+
+    /// Swaps one queued track for a fresh recommendation at the same position.
+    func replaceInQueue(_ index: Int) async {
+        guard
+            party?.isFollowing != true,
+            !isRadio,
+            queue.indices.contains(index),
+            index != queueIndex,
+            let session
+        else {
+            return
+        }
+        let target = queue[index]
+        let known = queue.map(\.song.id)
+        let seed = radioTailSeed ?? currentSong?.id
+        let items: [Recommendation]
+        do {
+            items = try await session.authorized { api, token in
+                try await api.recommendations(
+                    exclude: Array(known.suffix(200)) + radioTailAvoid,
+                    count: 5,
+                    seedSongId: seed,
+                    filters: radioRecommendationFilters(),
+                    stationStartedAt: radioTailStartedAt,
+                    token: token
+                )
+            }
+        } catch {
+            // Keep the queue as it is when the radio cannot answer.
+            return
+        }
+        guard let replacement = items.first(where: { !known.contains($0.song.id) }) else {
+            return
+        }
+        // The queue may have advanced while the request was in flight; only the
+        // same entry, still at the same position, is replaced.
+        guard queue.indices.contains(index), queue[index].id == target.id else {
+            return
+        }
+        // Avoid both sides of the swap: the old entry leaves the queue, so without
+        // this, replacing the same slot again would bounce between the same two
+        // songs. The list is capped like the request's exclusion list.
+        for id in [target.id, replacement.song.id] where !radioTailAvoid.contains(id) {
+            radioTailAvoid.append(id)
+        }
+        if radioTailAvoid.count > 200 {
+            radioTailAvoid.removeFirst(radioTailAvoid.count - 200)
+        }
+        queue[index] = QueuedSong(replacement.song, reason: replacement.reason)
+        if !isShuffleEnabled {
+            originalQueue = queue
+        }
+        schedulePrefetch()
+    }
+
+    /// Starts a live internet radio station. Nothing is persisted and there is no
+    /// queue: the stream plays directly in the shared player bar.
+    func playRadio(_ station: RadioStation, session: Session) {
+        guard party?.isFollowing != true else {
+            return
+        }
+        // Starting radio ends whatever song was playing in the listening log.
+        finishActivePlay()
+        self.session = session
+        loadGeneration += 1
+        PlaybackCache.shared.cancel()
+        abandonRadioTail()
+        radioTailMode = false
+        radioTailAvoid = []
+        upNextTuner = .all
+        isShuffleEnabled = false
+        queue = []
+        queueIndex = -1
+        originalQueue = []
+        isRadio = true
+        radioStation = station
+        radioArtwork = nil
+        currentSong = station.playerSong
+        itemStartedPlaying = false
+        clearPersistedState()
+        clock.position = 0
+        clock.duration = 0
+        errorMessage = nil
+        isPlaying = true
+        activateAudioSession()
+        updateNowPlayingInfo()
+        sendPresence()
+
+        guard let url = URL(string: station.streamUrl) else {
+            isPlaying = false
+            errorMessage = "This station has an invalid stream address."
+            return
+        }
+
+        let item = AVPlayerItem(url: url)
+        player.replaceCurrentItem(with: item)
+        player.play()
+        observeStatus(of: item)
+        loadRadioArtwork(station)
+    }
+
+    func togglePlayPause() {
+        // A manual transport action overrides the automatic resume after a call.
+        clearInterruptionResume()
+
+        // A guest's play/pause is a command the host applies, so everyone stays
+        // on the same transport.
+        if let party, party.isFollowing {
+            Task { await party.setPlaying(!isPlaying) }
+            return
+        }
+
+        // The player bar was restored from the cache, but no stream is open yet:
+        // the first play fetches a ticket and seeks back to the saved position.
+        if needsRestorePlayback, let song = currentSong, let session {
+            needsRestorePlayback = false
+            errorMessage = nil
+            let resume = clock.position
+            // The listener pressed play, so the resumed segment is a real play.
+            Task { await start(song, session: session, resumeAt: resume, recordPlay: true) }
+            return
+        }
+
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+            // Pausing from the lock screen or another app means the listener left,
+            // so close the play now and open a fresh one when they come back.
+            if UIApplication.shared.applicationState != .active, activePlay != nil {
+                needsNewPlayOnResume = true
+                Task { await flushActivePlay() }
+            }
+        } else {
+            errorMessage = nil
+            activateAudioSession()
+            player.play()
+            isPlaying = true
+            if needsNewPlayOnResume, let song = currentSong {
+                needsNewPlayOnResume = false
+                beginActivePlay(for: song, at: clock.position)
+            }
+        }
+        updateNowPlayingInfo()
+        sendPresence()
+        persistState()
+        party?.playbackChanged()
+    }
+
+    /// A call or another app took the audio. Music pauses at once and, when the
+    /// system says the interruption is over, the same track resumes where it was —
+    /// unless the pause lasted longer than five minutes, in which case it stays
+    /// paused so the listener does not get music out of nowhere.
+    private func handleAudioInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo else { return }
+        let rawType = (info[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue ?? 0
+        guard let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+
+        switch type {
+        case .began:
+            // A call while paused must not start playback when it ends.
+            guard isPlaying else {
+                clearInterruptionResume()
+                return
+            }
+            resumesAfterInterruption = true
+            interruptionPausedAt = Date()
+            player.pause()
+            isPlaying = false
+            updateNowPlayingInfo()
+            sendPresence()
+            persistState()
+            party?.playbackChanged()
+        case .ended:
+            guard resumesAfterInterruption else { return }
+            resumesAfterInterruption = false
+            let pausedAt = interruptionPausedAt
+            interruptionPausedAt = nil
+            // Past the limit, leave it paused: the listener has moved on.
+            guard
+                let pausedAt,
+                Date().timeIntervalSince(pausedAt) < Self.interruptionResumeLimit
+            else {
+                return
+            }
+            let rawOptions = (info[AVAudioSessionInterruptionOptionKey] as? NSNumber)?.uintValue ?? 0
+            let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+            guard options.contains(.shouldResume) else { return }
+            resumeAfterInterruption()
+        @unknown default:
+            break
+        }
+    }
+
+    /// A fresh playback decision supersedes the pending automatic resume.
+    private func clearInterruptionResume() {
+        resumesAfterInterruption = false
+        interruptionPausedAt = nil
+    }
+
+    /// Pauses when the route that was playing disappears (headphones unplugged,
+    /// Bluetooth disconnected) so the audio does not jump to the speaker.
+    private func handleRouteChange(_ notification: Notification) {
+        guard
+            let info = notification.userInfo,
+            let rawReason = (info[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue,
+            let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason),
+            reason == .oldDeviceUnavailable,
+            isPlaying
+        else {
+            return
+        }
+
+        resumesAfterInterruption = false
+        interruptionPausedAt = nil
+        player.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
+        sendPresence()
+        persistState()
+        party?.playbackChanged()
+    }
+
+    private func resumeAfterInterruption() {
+        guard currentSong != nil else { return }
+        // A party guest follows the host. If the host paused during the call, a
+        // local play here would fight the next poll, so let the shared state win.
+        guard party?.isFollowing != true else { return }
+
+        if needsRestorePlayback, let song = currentSong, let session {
+            needsRestorePlayback = false
+            errorMessage = nil
+            let resume = clock.position
+            Task { await start(song, session: session, resumeAt: resume, recordPlay: true) }
+            return
+        }
+
+        errorMessage = nil
+        activateAudioSession()
+        player.play()
+        isPlaying = true
+        if needsNewPlayOnResume, let song = currentSong {
+            needsNewPlayOnResume = false
+            beginActivePlay(for: song, at: clock.position)
+        }
+        updateNowPlayingInfo()
+        sendPresence()
+        persistState()
+        party?.playbackChanged()
+    }
+
+    func next() {
+        guard !isRadio else {
+            return
+        }
+        if let party, party.isFollowing {
+            Task { await party.skipNext() }
+            return
+        }
+        Task { await advance(by: 1) }
+    }
+
+    /// Puts the song right after the one playing. If it is already in the queue
+    /// it is moved instead of added again.
+    func playNext(_ song: Song) {
+        if let party, party.isFollowing {
+            Task { await party.queueSong(song, mode: .next) }
+            return
+        }
+        enqueue(song, atEnd: false)
+    }
+
+    /// Appends the song to the queue. An existing entry is moved to the end.
+    func addToQueue(_ song: Song) {
+        if let party, party.isFollowing {
+            Task { await party.queueSong(song, mode: .end) }
+            return
+        }
+        enqueue(song, atEnd: true)
+    }
+
+    private func enqueue(_ song: Song, atEnd: Bool) {
+        guard let session else {
+            return
+        }
+
+        guard !queue.isEmpty, queue.indices.contains(queueIndex) else {
+            Task { await play(song, in: [song], session: session) }
+            return
+        }
+
+        if queue[queueIndex].song.id == song.id {
+            return
+        }
+
+        var updated = queue
+        let removedBefore = updated[..<queueIndex].filter { $0.song.id == song.id }.count
+        updated.removeAll { $0.song.id == song.id }
+        let currentIndex = queueIndex - removedBefore
+        let entry = QueuedSong(song)
+        if atEnd {
+            updated.append(entry)
+        } else {
+            updated.insert(entry, at: min(updated.count, currentIndex + 1))
+        }
+
+        queue = updated
+        queueIndex = currentIndex
+        if !isShuffleEnabled {
+            originalQueue = updated
+        }
+        schedulePrefetch()
+        party?.playbackChanged()
+    }
+
+    func previous() {
+        guard !isRadio else {
+            return
+        }
+        if let party, party.isFollowing {
+            Task { await party.skipPrevious() }
+            return
+        }
+        // Past five seconds Previous restarts the track; a press in its first
+        // five seconds steps to the previous one.
+        if clock.position > 5 {
+            seek(to: 0)
+        } else {
+            Task { await advance(by: -1) }
+        }
+    }
+
+    func seek(to seconds: Double) {
+        guard !isRadio else {
+            return
+        }
+        if let party, party.isFollowing {
+            Task { await party.seek(to: seconds) }
+            return
+        }
+        seekLocally(to: seconds)
+    }
+
+    private func seekLocally(to seconds: Double) {
+        let limit = clock.duration > 0 ? clock.duration : seconds
+        let clamped = max(0, min(seconds, limit))
+        if needsRestorePlayback {
+            // The restored track has no player item yet; remember the position so
+            // the first play starts there.
+            clock.position = clamped
+            updateNowPlayingInfo()
+            persistState()
+            return
+        }
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+        clock.position = clamped
+        updateNowPlayingInfo()
+        party?.playbackChanged()
+    }
+
+    func stop() {
+        clearInterruptionResume()
+        partySyncAnchor = nil
+        finishActivePlay()
+        PlaybackCache.shared.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        currentSong = nil
+        isPlaying = false
+        isRadio = false
+        radioStation = nil
+        radioArtwork = nil
+        clock.position = 0
+        clock.duration = 0
+        queue = []
+        queueIndex = -1
+        originalQueue = []
+        isShuffleEnabled = false
+        errorMessage = nil
+        needsRestorePlayback = false
+        abandonRadioTail()
+        radioTailMode = false
+        radioTailAvoid = []
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        deactivateAudioSession()
+        clearPersistedState()
+        sendPresence()
+    }
+
+    private func advance(by offset: Int) async {
+        // The outgoing track is over, whether it ended or the listener skipped it.
+        finishActivePlay()
+        guard let session, !queue.isEmpty else {
+            return
+        }
+        let nextIndex = queueIndex + offset
+        guard queue.indices.contains(nextIndex) else {
+            if offset > 0 {
+                // The end of the queue is where the radio takes over. The tail
+                // normally keeps this from happening; a playlist still needs the
+                // first recommendation played here.
+                let generation = radioTailGeneration
+                radioTailMode = true
+                isShuffleEnabled = false
+                // The playlist ended: the radio continues from the last track heard.
+                radioTailSeed = currentSong?.id
+                radioTailStartedAt = Date()
+                radioTailAvoid = []
+                let firstRadioIndex = await topUpRadioTail()
+                // A new play replaced this queue while the radio was answering;
+                // that play owns playback now, so it must not be paused here.
+                guard generation == radioTailGeneration else {
+                    return
+                }
+                guard let firstRadioIndex, queue.indices.contains(firstRadioIndex) else {
+                    player.pause()
+                    isPlaying = false
+                    sendPresence()
+                    return
+                }
+                queueIndex = firstRadioIndex
+                await start(queue[firstRadioIndex].song, session: session)
+                // The first recommended track is now the current one, which leaves
+                // nine ahead; asking again tops the tail back up to ten.
+                await topUpRadioTail()
+            }
+            return
+        }
+        queueIndex = nextIndex
+        await start(queue[nextIndex].song, session: session)
+        await topUpRadioTail()
+    }
+
+    /// Cancels whatever fill the old queue had in flight and frees the slot for
+    /// the new one. Without this the next top-up would wait on an answer that
+    /// belongs to the queue the listener just left and come back empty.
+    private func abandonRadioTail() {
+        radioTailGeneration += 1
+        radioTailTask?.cancel()
+        radioTailTask = nil
+        radioTailSeed = nil
+        radioTailStartedAt = nil
+    }
+
+    /// Keeps `radioTailLength` recommendations queued after the song playing.
+    /// The count asked for is exactly the number missing, so the queue grows a
+    /// step at a time. Returns the index of the first appended track, or nil
+    /// when nothing was added.
+    @discardableResult
+    private func topUpRadioTail() async -> Int? {
+        // A fill may still be running from this queue or one that was just
+        // replaced. Wait it out, then look again: its answer can have been
+        // dropped, and a second skip during the request leaves the tail short.
+        while let inFlight = radioTailTask {
+            _ = await inFlight.value
+        }
+
+        guard
+            radioTailMode,
+            !isRadio,
+            party?.isFollowing != true,
+            let session,
+            queue.indices.contains(queueIndex)
+        else {
+            return nil
+        }
+        let remaining = queue.count - 1 - queueIndex
+        guard remaining < Self.radioTailLength else {
+            return nil
+        }
+
+        let generation = radioTailGeneration
+        let task = Task { [weak self] () -> Int? in
+            guard let self else { return nil }
+            let startIndex = await self.fetchRadioTail(
+                session: session,
+                count: Self.radioTailLength - remaining,
+                avoid: self.radioTailAvoid,
+                generation: generation
+            )
+            // Free the slot before the value is handed back, so the next caller
+            // can start a fresh fill. A newer queue already replaced this task,
+            // so it must not clear the slot in that case.
+            if generation == self.radioTailGeneration {
+                self.radioTailTask = nil
+            }
+            return startIndex
+        }
+        radioTailTask = task
+        let startIndex = await task.value
+        schedulePrefetch()
+        return startIndex
+    }
+
+    /// Asks the server for tracks that are not queued yet and appends them.
+    /// The answer is dropped when a new queue started while it was in flight.
+    private func fetchRadioTail(
+        session: Session,
+        count: Int,
+        avoid: [UUID],
+        generation: Int
+    ) async -> Int? {
+        let queued = queue.map(\.song.id)
+        let seedSongId = radioTailSeed
+        let filters = radioRecommendationFilters()
+        let items: [Recommendation]
+        do {
+            if upNextTuner == .similar, let seedSongId {
+                // The Similar tuner orders the tail by how close each track's
+                // measured sound is to the seed. The endpoint has no exclusion
+                // list, so ask for the top of the ranking and drop what is
+                // already queued below.
+                items = try await session.authorized { api, token in
+                    try await api.similarSongs(
+                        songId: seedSongId,
+                        count: max(1, min(50, count + queued.count)),
+                        token: token
+                    )
+                }
+            } else {
+                items = try await session.authorized { api, token in
+                    try await api.recommendations(
+                        exclude: Array(queued.suffix(200)) + avoid,
+                        count: max(1, min(50, count)),
+                        seedSongId: seedSongId,
+                        filters: filters,
+                        stationStartedAt: radioTailStartedAt,
+                        token: token
+                    )
+                }
+            }
+        } catch {
+            // The radio is unreachable: keep playing what is already queued.
+            return nil
+        }
+
+        guard
+            generation == radioTailGeneration,
+            !isRadio,
+            party?.isFollowing != true
+        else {
+            return nil
+        }
+        // The queue may have changed while the request was in flight.
+        let known = Set(queue.map(\.song.id) + avoid)
+        let fresh = items
+            .filter { !known.contains($0.song.id) }
+            .map { QueuedSong($0.song, reason: $0.reason) }
+        guard !fresh.isEmpty else {
+            return nil
+        }
+        let startIndex = queue.count
+        queue.append(contentsOf: fresh)
+        return startIndex
+    }
+
+    /// The Home filters with the tuner's knobs applied. A play or shuffle resets
+    /// the tuner, so only a queue the listener tuned carries these overrides.
+    private func radioRecommendationFilters() -> RadioRecommendationFilters? {
+        // A tuner tap must still send its knobs before HomeStore has been attached
+        // or loaded, so a missing store falls back to the defaults instead of nil.
+        var filters = home?.filters ?? HomeFilters()
+        switch upNextTuner {
+        case .all, .similar:
+            break
+        case .familiar:
+            filters.familiarity = 1
+        case .discover:
+            filters.familiarity = 0
+        case .chill:
+            filters.energy = 0.3
+            filters.valence = 0.4
+        case .upbeat:
+            filters.energy = 0.85
+            filters.valence = 0.7
+        }
+        return RadioRecommendationFilters(home: filters)
+    }
+
+    private func loadRadioArtwork(_ station: RadioStation) {
+        guard let raw = station.favicon, let url = URL(string: raw) else {
+            return
+        }
+        let stationId = station.id
+        Task { [weak self] in
+            guard
+                let (data, _) = try? await URLSession.shared.data(from: url),
+                let image = UIImage(data: data)
+            else {
+                return
+            }
+            guard let self, self.radioStation?.id == stationId else {
+                return
+            }
+            self.radioArtwork = image
+            self.updateNowPlayingInfo(artwork: image)
+        }
+    }
+
+    private let audioSessionQueue = DispatchQueue(
+        label: "com.jesty.ios.audio-session",
+        qos: .userInitiated
+    )
+
+    private func activateAudioSession() {
+        // AVAudioSession.setActive talks to mediaserverd synchronously and can
+        // stall the main thread; a dedicated serial queue preserves ordering.
+        audioSessionQueue.async {
+            let audioSession = AVAudioSession.sharedInstance()
+            // The library is 48 kHz MP3; asking for the same rate avoids an extra
+            // resampling step, which is what made playback sound noisy.
+            try? audioSession.setCategory(.playback, mode: .default, options: [])
+            try? audioSession.setPreferredSampleRate(48_000)
+            try? audioSession.setActive(true)
+        }
+    }
+
+    private func deactivateAudioSession() {
+        audioSessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(
+                false,
+                options: .notifyOthersOnDeactivation
+            )
+        }
+    }
+
+    private func start(
+        _ song: Song,
+        session: Session,
+        resumeAt: Double = 0,
+        recordPlay: Bool = true,
+        autoplay: Bool = true,
+        partyAnchor: (position: Double, receivedAt: Date)? = nil
+    ) async {
+        // A new track ends the previous play in the listening log first.
+        finishActivePlay()
+        // Tapping a track should feel instant: switch the UI first and only then
+        // fetch the playback ticket. A generation counter makes sure a slower
+        // response for an older track can't override the newer one.
+        loadGeneration += 1
+        let generation = loadGeneration
+
+        self.session = session
+        activateAudioSession()
+        isRadio = false
+        schedulePrefetch()
+        radioStation = nil
+        radioArtwork = nil
+        needsRestorePlayback = false
+        currentSong = song
+        itemStartedPlaying = false
+        partySyncAnchor = partyAnchor
+        clock.position = max(0, resumeAt)
+        clock.duration = Double(song.durationSeconds ?? 0)
+        errorMessage = nil
+        isPlaying = autoplay
+        persistState()
+        updateNowPlayingInfo()
+        sendPresence()
+        party?.playbackChanged()
+
+        // A downloaded track never needs the server, so it also starts when the
+        // phone has no connection at all.
+        if let localURL = offline?.localURL(for: song.id)
+            ?? PlaybackCache.shared.localURL(for: song) {
+            let item = AVPlayerItem(url: localURL)
+            player.replaceCurrentItem(with: item)
+            activateAudioSession()
+            isPlaying = autoplay
+            if autoplay {
+                player.play()
+            }
+            if resumeAt > 0.5 {
+                await player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
+                guard generation == loadGeneration else {
+                    return
+                }
+                clock.position = resumeAt
+            }
+            observeEnd(of: item)
+            observeStatus(of: item)
+            updateNowPlayingInfo()
+            if recordPlay {
+                beginActivePlay(for: song, at: resumeAt)
+            }
+            return
+        }
+
+        do {
+            let ticket = try await session.authorized { api, token in
+                try await api.playbackTicket(songId: song.id, token: token)
+            }
+            guard generation == loadGeneration else {
+                return
+            }
+
+            // `streamUrl` comes back as a server-relative path. Resolve it against
+            // the API base URL and keep the absolute form, otherwise AVPlayer gets
+            // a host-less URL when the components are rebuilt.
+            guard
+                let baseURL = session.api?.baseURL,
+                let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+                var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
+                components.host != nil
+            else {
+                errorMessage = "The server returned an invalid stream address."
+                isPlaying = false
+                return
+            }
+
+            if let token = ticket.ticket, !token.isEmpty {
+                var items = components.queryItems ?? []
+                items.removeAll { $0.name == "ticket" }
+                items.append(URLQueryItem(name: "ticket", value: token))
+                components.queryItems = items
+            }
+            guard let url = components.url else {
+                errorMessage = "The server returned an invalid stream address."
+                isPlaying = false
+                return
+            }
+
+            guard generation == loadGeneration else {
+                return
+            }
+
+            let item = AVPlayerItem(url: url)
+            player.replaceCurrentItem(with: item)
+            activateAudioSession()
+            // A pause pressed while the ticket was loading must win over autoplay.
+            let shouldPlay = autoplay && isPlaying
+            isPlaying = shouldPlay
+            if shouldPlay {
+                player.play()
+            }
+            if resumeAt > 0.5 {
+                await player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
+                guard generation == loadGeneration else {
+                    return
+                }
+                clock.position = resumeAt
+            }
+            observeEnd(of: item)
+            observeStatus(of: item)
+            updateNowPlayingInfo()
+
+            if recordPlay {
+                beginActivePlay(for: song, at: resumeAt)
+            }
+        } catch {
+            guard generation == loadGeneration else {
+                return
+            }
+            isPlaying = false
+            errorMessage = error.localizedDescription
+            updateNowPlayingInfo()
+        }
+    }
+
+    /// Opens a new listening-log row for a track that is starting (or resuming).
+    private func beginActivePlay(for song: Song, at position: Double) {
+        // A play feeds the recommender, so Home must rebuild its shelves next time
+        // it appears instead of showing the set from before this listen.
+        home?.markStale()
+        // Carries the recommender's reason when this entry came from a shelf or
+        // the radio, so the server can weigh a hand-picked play more strongly.
+        let entry = queue.indices.contains(queueIndex) ? queue[queueIndex] : nil
+        let recommendationReason = entry?.song.id == song.id ? entry?.reason : nil
+        let playSession = currentPlaySession()
+        activePlay = ActivePlay(
+            songId: song.id,
+            sessionId: playSession,
+            listenedSeconds: 0,
+            lastPosition: position
+        )
+        Task { [weak self, weak session] in
+            guard let self, let session else { return }
+            do {
+                try await session.authorized { api, token in
+                    try await api.recordPlay(
+                        songId: song.id,
+                        sessionId: playSession,
+                        recommendationReason: recommendationReason,
+                        token: token
+                    )
+                }
+                // The server is answering again: drain anything kept from an
+                // offline stretch, oldest first.
+                await self.pendingPlays?.flush(session: session)
+            } catch {
+                // A downloaded track plays without the server, so a play heard
+                // offline is kept on the phone instead of being dropped.
+                if PendingPlayStore.isConnectionFailure(error) {
+                    self.pendingPlays?.queuePlay(songId: song.id, sessionId: playSession)
+                }
+            }
+        }
+    }
+
+    /// Closes the open listening-log row in the background (track change, skip).
+    private func finishActivePlay() {
+        guard let play = takeActivePlay() else {
+            return
+        }
+        let listened = listenedSeconds(for: play)
+        Task { [weak self] in
+            await self?.sendResult(play, listened: listened)
+        }
+    }
+
+    /// Awaits the request, so sign-out and termination can close the row first.
+    func flushActivePlay() async {
+        guard let play = takeActivePlay() else {
+            return
+        }
+        let listened = listenedSeconds(for: play)
+        let app = UIApplication.shared
+        var backgroundTask = UIBackgroundTaskIdentifier.invalid
+        if app.applicationState != .active {
+            // Give iOS a chance to finish the request before it suspends us, and
+            // end the task ourselves if the system deadline fires.
+            backgroundTask = app.beginBackgroundTask(withName: "jesty-play-result") {
+                if backgroundTask != .invalid {
+                    app.endBackgroundTask(backgroundTask)
+                    backgroundTask = .invalid
+                }
+            }
+        }
+        await sendResult(play, listened: listened)
+        if backgroundTask != .invalid {
+            app.endBackgroundTask(backgroundTask)
+        }
+    }
+
+    /// The server recomputes completed/skipped from the duration when it knows it;
+    /// these flags are the fallback for tracks without a duration.
+    private func sendResult(_ play: ActivePlay, listened: Int) async {
+        guard let session else {
+            return
+        }
+        let completed = listened >= 30
+        do {
+            try await session.authorized { api, token in
+                try await api.recordListened(
+                    songId: play.songId,
+                    sessionId: play.sessionId,
+                    listenedSeconds: listened,
+                    completed: completed,
+                    skipped: !completed,
+                    token: token
+                )
+            }
+            // The server is answering again: drain anything kept from an
+            // offline stretch, oldest first.
+            await pendingPlays?.flush(session: session)
+        } catch {
+            // Keep the result so the listen still counts once the server answers.
+            if PendingPlayStore.isConnectionFailure(error) {
+                pendingPlays?.queueResult(
+                    songId: play.songId,
+                    sessionId: play.sessionId,
+                    listenedSeconds: listened,
+                    completed: completed
+                )
+            }
+        }
+    }
+
+    private func takeActivePlay() -> ActivePlay? {
+        let play = activePlay
+        activePlay = nil
+        return play
+    }
+
+    private func listenedSeconds(for play: ActivePlay) -> Int {
+        max(0, Int(play.listenedSeconds.rounded()))
+    }
+
+    /// Rotates the session after a 30-minute gap, matching the web and the
+    /// server's session definition, so one sitting groups its plays.
+    private func currentPlaySession() -> UUID {
+        let now = Date()
+        if let last = lastPlayStartedAt, now.timeIntervalSince(last) > 30 * 60 {
+            playSessionId = UUID()
+        }
+        lastPlayStartedAt = now
+        return playSessionId
+    }
+
+    private func handleTick(_ time: CMTime) {
+        let seconds = time.seconds
+        if seconds.isFinite {
+            clock.position = seconds
+        }
+        // The first tick after the audio really starts is when the lock screen may
+        // begin counting. Publishing it later than this would leave the OS clock
+        // frozen for a whole second on a short buffer.
+        if isPlaying, !itemStartedPlaying, player.timeControlStatus == .playing {
+            itemStartedPlaying = true
+            applyPartySyncAnchor()
+            updateNowPlayingInfo()
+        }
+        // Track the seconds actually heard; a seek makes a large jump, which is
+        // deliberately not counted.
+        if isPlaying, !isRadio, seconds.isFinite, var play = activePlay {
+            let delta = seconds - play.lastPosition
+            if delta > 0, delta <= 2 {
+                play.listenedSeconds += delta
+            }
+            play.lastPosition = seconds
+            activePlay = play
+        }
+        if let itemDuration = player.currentItem?.duration.seconds,
+           itemDuration.isFinite,
+           itemDuration > 0 {
+            clock.duration = itemDuration
+        }
+        // Keep the cache fresh without writing to UserDefaults every tick.
+        if isPlaying, !isRadio, Date().timeIntervalSince(lastPersistAt) > 5 {
+            persistState()
+        }
+    }
+
+    /// The first tick after a followed track really starts is the right moment
+    /// to align with the host: the stream is open, so the elapsed load time can
+    /// be added to the snapshot position instead of starting behind the party.
+    private func applyPartySyncAnchor() {
+        guard let anchor = partySyncAnchor else { return }
+        partySyncAnchor = nil
+        guard isPlaying, anchor.position.isFinite else { return }
+        let expected = anchor.position + max(0, Date().timeIntervalSince(anchor.receivedAt))
+        if abs(clock.position - expected) > 0.6 {
+            seekLocally(to: expected)
+        }
+    }
+
+    // MARK: - Last-song cache
+
+    /// Warms the rolling cache around the queue the selected tuner produced.
+    private func schedulePrefetch() {
+        guard let session else { return }
+        PlaybackCache.shared.prefetch(
+            queue: queue,
+            index: queueIndex,
+            session: session,
+            isRadio: isRadio,
+            offline: offline
+        )
+        guard !isRadio else { return }
+        // Covers are part of the track too: warming them with the audio means the
+        // player bar, the queue and the lock screen paint the artwork the moment a
+        // track starts instead of waiting for a request.
+        ArtworkStore.shared.prefetch(
+            songs: PlaybackCache.window(queue: queue, index: queueIndex),
+            session: session
+        )
+    }
+
+    private func persistState() {
+        guard !isRadio, let song = currentSong else {
+            return
+        }
+        let state = PersistedPlayerState(
+            song: song,
+            position: clock.position,
+            duration: clock.duration
+        )
+        guard let data = try? Self.stateEncoder.encode(state) else {
+            return
+        }
+        UserDefaults.standard.set(data, forKey: Self.stateKey)
+        lastPersistAt = Date()
+    }
+
+    private func clearPersistedState() {
+        UserDefaults.standard.removeObject(forKey: Self.stateKey)
+    }
+
+    /// Fills the player bar with the last track from the previous run. The stream
+    /// itself is not opened until the user presses play, so launching does not
+    /// need a network call.
+    private func restorePersistedStateIfNeeded() {
+        guard currentSong == nil else {
+            return
+        }
+        guard
+            let data = UserDefaults.standard.data(forKey: Self.stateKey),
+            let state = try? Self.stateDecoder.decode(PersistedPlayerState.self, from: data)
+        else {
+            return
+        }
+
+        currentSong = state.song
+        let entry = QueuedSong(state.song)
+        queue = [entry]
+        originalQueue = [entry]
+        queueIndex = 0
+        isRadio = false
+        radioStation = nil
+        radioArtwork = nil
+        isShuffleEnabled = false
+        isPlaying = false
+        needsRestorePlayback = true
+        errorMessage = nil
+        clock.position = max(0, state.position)
+        clock.duration = state.duration > 0
+            ? state.duration
+            : Double(state.song.durationSeconds ?? 0)
+        updateNowPlayingInfo()
+    }
+
+    private func observeStatus(of item: AVPlayerItem) {
+        statusObservation?.invalidate()
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    return
+                }
+                self.isPlaying = false
+                self.errorMessage = item.error?.localizedDescription
+                    ?? "This song could not be played."
+                self.updateNowPlayingInfo()
+                self.sendPresence()
+            }
+        }
+    }
+
+    private func observeEnd(of item: AVPlayerItem) {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // A guest waits for the host to move the party; sending a skip
+                // here would double-advance when everyone's track ends together.
+                if self.party?.isFollowing == true { return }
+                self.next()
+            }
+        }
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if let self, !self.isPlaying {
+                    self.togglePlayPause()
+                }
+            }
+            return .success
+        }
+
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                if let self, self.isPlaying {
+                    self.togglePlayPause()
+                }
+            }
+            return .success
+        }
+
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.togglePlayPause()
+            }
+            return .success
+        }
+
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.next()
+            }
+            return .success
+        }
+
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.previous()
+            }
+            return .success
+        }
+
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let positionEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor [weak self] in
+                self?.seek(to: positionEvent.positionTime)
+            }
+            return .success
+        }
+    }
+
+    private func sendPresence() {
+        guard let session, session.tokens != nil else {
+            return
+        }
+        let songId = isRadio ? nil : currentSong?.id
+        let playing = isPlaying
+        let device = clientId
+        var radioName: String? = nil
+        var radioDetail: String? = nil
+        if isRadio, let station = radioStation {
+            radioName = station.name
+            radioDetail = station.meta.isEmpty ? nil : station.meta
+        }
+        Task {
+            let shouldPause = (try? await session.authorized { api, token in
+                try await api.sendPresence(
+                    songId: songId,
+                    isPlaying: playing,
+                    clientId: device,
+                    radioName: radioName,
+                    radioDetail: radioDetail,
+                    deviceName: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone",
+                    token: token
+                )
+            }) ?? false
+            if shouldPause {
+                self.pauseForAnotherDevice()
+            }
+        }
+    }
+
+    /// Another device of the same account started playing, so this one stops.
+    private func pauseForAnotherDevice() {
+        // While a party is active the shared queue is what keeps devices in sync,
+        // so the presence "playback moved" rule must not stop either side.
+        guard isPlaying, party?.isActive != true else {
+            return
+        }
+        resumesAfterInterruption = false
+        interruptionPausedAt = nil
+        player.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
+        persistState()
+        // Report the pause right away, so starting again on this device counts as
+        // a fresh playback instead of looking like the old one.
+        sendPresence()
+    }
+
+    private func startPresenceHeartbeat() {
+        presenceTask = Task { [weak self] in
+            while !Task.isCancelled {
+                // No point talking to the server while iOS has the app suspended.
+                if UIApplication.shared.applicationState != .background {
+                    self?.sendPresence()
+                }
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    private func updateNowPlayingInfo(artwork: UIImage? = nil) {
+        // The OS keeps ticking the elapsed time by itself at the rate we publish.
+        // Advertising the intent to play while the track is still buffering makes
+        // the lock screen run ahead of the app, so follow the player itself.
+        let playing = isPlaying && itemStartedPlaying && player.timeControlStatus == .playing
+        if isRadio, let station = radioStation {
+            var info: [String: Any] = [
+                MPMediaItemPropertyTitle: station.name,
+                MPMediaItemPropertyArtist: station.meta.isEmpty ? "Internet radio" : station.meta,
+                MPMediaItemPropertyAlbumTitle: "Internet radio",
+                MPNowPlayingInfoPropertyIsLiveStream: true,
+                MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+                MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+                MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+            ]
+            if let image = artwork ?? radioArtwork {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
+                    image
+                }
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            return
+        }
+
+        guard let song = currentSong else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: song.title,
+            MPMediaItemPropertyArtist: song.artist ?? "",
+            MPMediaItemPropertyAlbumTitle: song.album ?? "",
+            MPMediaItemPropertyPlaybackDuration: clock.duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: clock.position,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+        ]
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in
+                artwork
+            }
+        } else if let cached = ArtworkStore.shared.cachedSong(song.id) {
+            // Show something immediately, then replace it with the sharp 1000×1000
+            // crop as soon as the full cover arrives.
+            let quick = cached.preparedForLockScreen()
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: quick.size) { _ in
+                quick
+            }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        // When the artwork wasn't ready yet, fill it in as soon as it arrives.
+        guard artwork == nil, let session else {
+            return
+        }
+        Task { [weak self] in
+            guard let image = await ArtworkStore.shared.nowPlayingImage(for: song.id, session: session) else {
+                return
+            }
+            guard let self, self.currentSong?.id == song.id else {
+                return
+            }
+            var current = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
+            current[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in
+                image
+            }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = current
+        }
+    }
+}

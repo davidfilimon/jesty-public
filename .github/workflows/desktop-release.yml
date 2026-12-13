@@ -1,0 +1,357 @@
+name: Release desktop app
+
+# Builds the desktop client for macOS (Apple Silicon + Intel), Windows and Linux
+# and publishes the installers plus the updater manifest to a public releases
+# repository, so the app can update itself without exposing the source.
+#
+# One-time setup:
+#   1. Create a public repository with a `main` branch, for example
+#      davidfilimon/jesty-releases. Only binaries and latest.json live there.
+#   2. Create a fine-grained personal access token with Contents: Read and write
+#      on that repository and save it as the secret RELEASES_TOKEN.
+#   3. Optional repository variables: RELEASES_OWNER / RELEASES_REPO if the
+#      releases repository is not `davidfilimon/jesty-releases`.
+#      Keep RELEASES_REPO in sync with the updater endpoint in
+#      jesty-desktop/src-tauri/tauri.conf.json.
+#      Set ENABLE_WINDOWS_SIGNING=true once the Windows certificate secrets exist;
+#      until then Windows builds are unsigned and skip the signing tool.
+#   4. Optional signing secrets:
+#      - macOS: APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
+#        APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+#      - Windows: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET,
+#        AZURE_CODE_SIGNING_ENDPOINT, AZURE_CODE_SIGNING_ACCOUNT,
+#        AZURE_CERTIFICATE_PROFILE (Azure Trusted Signing), or
+#        WINDOWS_CERT_PFX_BASE64 + WINDOWS_CERT_PASSWORD for a PFX file.
+#   5. Push a tag: git tag desktop-v0.1.2 && git push origin desktop-v0.1.2
+
+on:
+  push:
+    tags:
+      - 'desktop-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  # Creating the release before the build turns a token that cannot publish into
+  # a few seconds of work instead of a full rebuild that fails only when the
+  # bundles are already built. It also stops the matrix jobs from racing to
+  # create the same release.
+  create-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check release secrets
+        shell: bash
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "::error::RELEASES_TOKEN is missing in this repository. Add the fine-grained token with Contents: Read and write on the releases repository."
+            exit 1
+          fi
+
+      - name: Create the release
+        shell: bash
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TOKEN_OWNER: ${{ vars.RELEASES_OWNER || github.repository_owner }}
+          TOKEN_REPO: ${{ vars.RELEASES_REPO || 'jesty-releases' }}
+        run: |
+          set -euo pipefail
+          payload=$(printf '{"tag_name":"%s","target_commitish":"main","name":"Jesty %s","body":"Desktop build for macOS (Apple Silicon + Intel), Windows and Linux.\\nDownload the installer for your platform. Existing installs can update\\nfrom the app (top bar on desktop).","draft":false,"prerelease":false}' "$GITHUB_REF_NAME" "$GITHUB_REF_NAME")
+          status=$(curl -s -o release.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $RELEASES_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            "https://api.github.com/repos/$TOKEN_OWNER/$TOKEN_REPO/releases")
+          if [ "$status" = "201" ]; then
+            echo "Created release $GITHUB_REF_NAME in $TOKEN_OWNER/$TOKEN_REPO."
+            exit 0
+          fi
+          if [ "$status" = "422" ] && grep -q 'already_exists' release.json; then
+            echo "Release $GITHUB_REF_NAME already exists; uploading the new assets into it."
+            exit 0
+          fi
+          echo "::error::RELEASES_TOKEN cannot create a release in $TOKEN_OWNER/$TOKEN_REPO (HTTP $status). Give the token Contents: Read and write on that repository (Repository access must list it), or use a classic token with the repo scope."
+          cat release.json
+          exit 1
+
+  release:
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: --target aarch64-apple-darwin
+          - platform: macos-latest
+            args: --target x86_64-apple-darwin
+          - platform: windows-latest
+            args: --bundles nsis,msi
+          - platform: ubuntu-22.04
+            args: --bundles deb,appimage
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # Fails in seconds instead of after a full build when the repository secrets
+      # are missing. Both are required: the updater key signs the bundles and the
+      # token lets the workflow publish into the public releases repository.
+      - name: Check release secrets
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is missing in this repository. Add the whole contents of ~/.tauri/jesty.key as a secret."
+            missing=1
+          fi
+          if [ -z "$RELEASES_TOKEN" ]; then
+            echo "::error::RELEASES_TOKEN is missing in this repository. Add the fine-grained token with Contents: Read and write on the releases repository."
+            missing=1
+          fi
+          exit $missing
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            jesty-ui/package-lock.json
+            jesty-desktop/package-lock.json
+
+      # Runs before `npm ci`: `npm ci` refuses to install when package.json and
+      # package-lock.json disagree on the version.
+      - name: Set desktop version from tag
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#desktop-v}"
+          echo "Building Jesty desktop $version"
+          node -e 'const fs = require("fs"); const p = "jesty-desktop/src-tauri/tauri.conf.json"; const c = JSON.parse(fs.readFileSync(p, "utf8")); c.version = process.argv[1]; fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");' "$version"
+          node -e 'const fs = require("fs"); const p = "jesty-desktop/src-tauri/Cargo.toml"; const c = fs.readFileSync(p, "utf8").replace(/^version = "[^"]+"/m, `version = "${process.argv[1]}"`); fs.writeFileSync(p, c);' "$version"
+          node -e 'const fs = require("fs"); const p = "jesty-desktop/package.json"; const c = JSON.parse(fs.readFileSync(p, "utf8")); c.version = process.argv[1]; fs.writeFileSync(p, JSON.stringify(c, null, 2) + "\n");' "$version"
+          (cd jesty-desktop && npm install --package-lock-only --ignore-scripts)
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: jesty-desktop/src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Export code signing secrets
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Empty secrets arrive as empty strings, and Tauri treats a defined but
+          # empty APPLE_CERTIFICATE as "import this p12" and fails. Only export the
+          # variables that actually have a value.
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value="${!name:-}"
+            if [ -n "$value" ]; then
+              printf '%s=%s\n' "$name" "$value" >>"$GITHUB_ENV"
+            fi
+          done
+
+      - name: Install JavaScript dependencies
+        shell: bash
+        run: |
+          (cd jesty-ui && npm ci)
+          (cd jesty-desktop && npm ci)
+
+      - name: Configure Windows signing
+        if: matrix.platform == 'windows-latest' && vars.ENABLE_WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          $script = Join-Path $env:GITHUB_WORKSPACE 'jesty-desktop/scripts/sign-windows.ps1'
+          $config = @{
+            bundle = @{
+              windows = @{
+                signCommand = @{
+                  cmd = 'pwsh'
+                  args = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '%1')
+                }
+              }
+            }
+          } | ConvertTo-Json -Compress -Depth 8
+          "TAURI_CONFIG=$config" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Azure Trusted Signing client
+        if: matrix.platform == 'windows-latest' && vars.ENABLE_WINDOWS_SIGNING == 'true'
+        run: cargo install trusted-signing-cli --locked
+
+      - name: Build and publish
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN || secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          # macOS signing comes from the "Export code signing secrets" step above.
+          # Windows signing (optional; see jesty-desktop/scripts/sign-windows.ps1).
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_CODE_SIGNING_ENDPOINT: ${{ secrets.AZURE_CODE_SIGNING_ENDPOINT }}
+          AZURE_CODE_SIGNING_ACCOUNT: ${{ secrets.AZURE_CODE_SIGNING_ACCOUNT }}
+          AZURE_CERTIFICATE_PROFILE: ${{ secrets.AZURE_CERTIFICATE_PROFILE }}
+        with:
+          projectPath: jesty-desktop
+          owner: ${{ vars.RELEASES_OWNER || github.repository_owner }}
+          repo: ${{ vars.RELEASES_REPO || 'jesty-releases' }}
+          releaseCommitish: ${{ (vars.RELEASES_REPO || 'jesty-releases') != github.event.repository.name && 'main' || github.sha }}
+          tagName: ${{ github.ref_name }}
+          releaseName: Jesty ${{ github.ref_name }}
+          releaseBody: |
+            Desktop build for macOS (Apple Silicon + Intel), Windows and Linux.
+            Download the installer for your platform. Existing installs can update
+            from the app (top bar on desktop).
+          releaseDraft: false
+          prerelease: false
+          # latest.json is written once by the updater-manifest job below: every
+          # matrix job would rewrite it here and lose the other platforms.
+          uploadUpdaterJson: false
+          args: ${{ matrix.args }}
+
+  # tauri-action regenerates latest.json inside every matrix job, merging it with
+  # whatever copy exists at that moment, so the last job to finish wins and drops
+  # the platform entries the others just added. Building the manifest once, after
+  # all the bundles are uploaded, keeps every platform in it.
+  updater-manifest:
+    needs: release
+    # Runs even when a platform fails, so a partial release stays installable.
+    if: always() && !cancelled() && needs.release.result != 'skipped'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Build latest.json from the published assets
+        shell: bash
+        env:
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TOKEN_OWNER: ${{ vars.RELEASES_OWNER || github.repository_owner }}
+          TOKEN_REPO: ${{ vars.RELEASES_REPO || 'jesty-releases' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from datetime import datetime, timezone
+
+          token = os.environ["RELEASES_TOKEN"]
+          owner = os.environ["TOKEN_OWNER"]
+          repo = os.environ["TOKEN_REPO"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          version = tag[len("desktop-v"):] if tag.startswith("desktop-v") else tag
+          api = "https://api.github.com/repos/" + owner + "/" + repo
+
+          def call(url, method="GET", data=None, accept="application/vnd.github+json"):
+              request = urllib.request.Request(url, data=data, method=method)
+              request.add_header("Authorization", "Bearer " + token)
+              request.add_header("Accept", accept)
+              request.add_header("User-Agent", "jesty-release")
+              if data is not None:
+                  request.add_header("Content-Type", "application/octet-stream")
+              return urllib.request.urlopen(request)
+
+          class _NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  # The API answers an asset request with a 302 to a pre-signed CDN
+                  # URL. Following it automatically would forward the GitHub token
+                  # to that third-party host, so stop and read the Location instead.
+                  return None
+
+          def read_asset(url):
+              request = urllib.request.Request(url)
+              request.add_header("Authorization", "Bearer " + token)
+              request.add_header("Accept", "application/octet-stream")
+              request.add_header("User-Agent", "jesty-release")
+              opener = urllib.request.build_opener(_NoRedirect)
+              try:
+                  return opener.open(request).read()
+              except urllib.error.HTTPError as error:
+                  if error.code not in (301, 302, 303, 307, 308):
+                      raise
+                  location = error.headers["Location"]
+              # The CDN URL is already signed; fetch it without the token.
+              with urllib.request.urlopen(location) as response:
+                  return response.read()
+
+          release = json.load(call(api + "/releases/tags/" + tag))
+          assets = {asset["name"]: asset for asset in release["assets"]}
+
+          # The plain {os}-{arch} key is what installs look up first; the suffixed
+          # keys let Tauri pick the bundle format the app was installed with.
+          wanted = [
+              ("darwin-aarch64", "Jesty_{v}_aarch64.app.tar.gz"),
+              ("darwin-aarch64-app", "Jesty_{v}_aarch64.app.tar.gz"),
+              ("darwin-x86_64", "Jesty_{v}_x64.app.tar.gz"),
+              ("darwin-x86_64-app", "Jesty_{v}_x64.app.tar.gz"),
+              ("windows-x86_64", "Jesty_{v}_x64-setup.exe"),
+              ("windows-x86_64-nsis", "Jesty_{v}_x64-setup.exe"),
+              ("windows-x86_64-msi", "Jesty_{v}_x64_en-US.msi"),
+              ("linux-x86_64", "Jesty_{v}_amd64.AppImage"),
+              ("linux-x86_64-appimage", "Jesty_{v}_amd64.AppImage"),
+              ("linux-x86_64-deb", "Jesty_{v}_amd64.deb"),
+          ]
+
+          platforms = {}
+          for platform, pattern in wanted:
+              name = pattern.format(v=version)
+              asset = assets.get(name)
+              signature = assets.get(name + ".sig")
+              if asset is None or signature is None:
+                  print("Skipping " + platform + ": " + name + " is not in the release.")
+                  continue
+              signature_text = read_asset(signature["url"]).decode().strip()
+              platforms[platform] = {
+                  "signature": signature_text,
+                  "url": asset["browser_download_url"],
+              }
+
+          if not platforms:
+              raise SystemExit("No updater bundles found in the release; not writing latest.json.")
+
+          manifest = {
+              "version": version,
+              "notes": release.get("body") or "",
+              "pub_date": datetime.now(timezone.utc)
+                  .isoformat(timespec="milliseconds")
+                  .replace("+00:00", "Z"),
+              "platforms": platforms,
+          }
+
+          existing = assets.get("latest.json")
+          if existing is not None:
+              call(api + "/releases/assets/" + str(existing["id"]), method="DELETE")
+
+          call(
+              release["upload_url"].split("{")[0] + "?name=latest.json",
+              method="POST",
+              data=json.dumps(manifest, indent=2).encode(),
+          )
+          print("latest.json written for: " + ", ".join(sorted(platforms)))
+          PY

@@ -1,0 +1,1423 @@
+import PhotosUI
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+struct ProfileView: View {
+    var onAvatarChanged: (() -> Void)? = nil
+
+    @EnvironmentObject private var session: Session
+    @EnvironmentObject private var metadata: MetadataStore
+    @EnvironmentObject private var offline: OfflineStore
+    @EnvironmentObject private var home: HomeStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var profile: AccountProfile?
+    @State private var invites: [Invite] = []
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+    @State private var notice: String?
+
+    @State private var avatarItem: PhotosPickerItem?
+    @State private var showAvatarPicker = false
+    @State private var isUploadingAvatar = false
+    @State private var avatarVersion = 0
+    @State private var confirmRemoveAvatar = false
+    @State private var confirmRemoveDownloads = false
+
+    @State private var showCreateInvite = false
+    @State private var newCode: String?
+
+    @State private var requireInvite = false
+    @State private var settingsLoaded = false
+    @State private var settingsBusy = false
+    @State private var settingsError: String?
+
+    @State private var connectInfo: ServerConnectInfo?
+    @State private var connectQr: UIImage?
+    @State private var connectBusy = false
+    @State private var connectError: String?
+    @State private var showConnect = false
+
+    @State private var libraryLocation: LibraryLocation?
+    @State private var libraryPath = ""
+    @State private var libraryLocationBusy = false
+    @State private var libraryLocationError: String?
+    @State private var libraryLocationNotice: String?
+
+    @State private var serverUpdate: ServerUpdateStatus?
+    @State private var updateBusy = false
+    @State private var updateError: String?
+    @State private var updateMessage: String?
+    @State private var analysis: AudioAnalysisStatus?
+    @State private var analysisBusy = false
+    @State private var analysisError: String?
+    @State private var scanBusy = false
+    @State private var scanMessage: String?
+    @State private var showFileImporter = false
+    @State private var importNotice: String?
+    @State private var importError: String?
+
+    private var isAdmin: Bool {
+        profile?.role == "admin"
+    }
+
+    /// The profile is split into pills instead of one long scroll: the account
+    /// details first, downloads, then the admin tools grouped by what they touch.
+    private enum ProfileTab: String, CaseIterable, Identifiable {
+        case account
+        case downloads
+        case library
+        case server
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .account: return "Account"
+            case .downloads: return "Downloads"
+            case .library: return "Library"
+            case .server: return "Server"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .account: return "person.crop.circle"
+            case .downloads: return "arrow.down.circle"
+            case .library: return "music.note.list"
+            case .server: return "server.rack"
+            }
+        }
+    }
+
+    @State private var tab: ProfileTab = .account
+
+    private var tabs: [ProfileTab] {
+        isAdmin ? ProfileTab.allCases : [.account, .downloads]
+    }
+
+    /// The profile can arrive after the screen rendered; never leave the panel on
+    /// a tab that is not available.
+    private var activeTab: ProfileTab {
+        tabs.contains(tab) ? tab : .account
+    }
+
+    private var tabBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(tabs) { item in
+                    Button {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            tab = item
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(item.label)
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(activeTab == item ? Theme.accent : Theme.secondary)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule().fill(
+                                activeTab == item ? Theme.accent.opacity(0.14) : Theme.surface
+                            )
+                        )
+                        .overlay(
+                            Capsule().stroke(
+                                activeTab == item ? Theme.accent.opacity(0.6) : Theme.line,
+                                lineWidth: 0.8
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(activeTab == item ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent(_ tab: ProfileTab) -> some View {
+        switch tab {
+        case .account:
+            avatarSection
+            accountSection
+        case .downloads:
+            offlineSection
+        case .library:
+            if isAdmin {
+                importSection
+                librarySection
+                genreSection
+                analysisSection
+            }
+        case .server:
+            if isAdmin {
+                connectSection
+                updateSection
+                serverSection
+                invitesSection
+            }
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                JestySheetHeader(title: "Profile", subtitle: profile?.username) {
+                    dismiss()
+                }
+
+                tabBar
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if let notice {
+                            Text(notice)
+                                .font(.caption)
+                                .foregroundStyle(Theme.accent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if isLoading && profile == nil {
+                            ProgressView()
+                                .tint(Theme.accent)
+                                .frame(maxWidth: .infinity)
+                        }
+
+                        tabContent(activeTab)
+
+                        JestyPillButton(
+                            title: "Sign out",
+                            systemImage: "rectangle.portrait.and.arrow.right",
+                            kind: .danger
+                        ) {
+                            Task {
+                                await session.signOut()
+                                dismiss()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 32)
+                }
+            }
+        }
+        .presentationDragIndicator(.hidden)
+        .photosPicker(
+            isPresented: $showAvatarPicker,
+            selection: $avatarItem,
+            matching: .images
+        )
+        .onChange(of: avatarItem) { _, item in
+            guard let item else {
+                return
+            }
+            Task { await uploadAvatar(item) }
+        }
+        .sheet(isPresented: $showCreateInvite) {
+            CreateInviteSheet { invite in
+                invites.insert(invite, at: 0)
+                newCode = invite.code
+                UIPasteboard.general.string = invite.code
+                notice = "New code \(invite.code) copied to the clipboard."
+            }
+            .environmentObject(session)
+        }
+        .alert(
+            "Remove your profile photo?",
+            isPresented: $confirmRemoveAvatar
+        ) {
+            Button("Remove photo", role: .destructive) {
+                Task { await removeAvatar() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your initials will be shown instead.")
+        }
+        .alert(
+            "Remove all downloaded playlists?",
+            isPresented: $confirmRemoveDownloads
+        ) {
+            Button("Remove downloads", role: .destructive) {
+                offline.removeAll()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The playlists stay in your library; only the copies on this phone are deleted.")
+        }
+        .task {
+            await load()
+            if isAdmin {
+                await checkServerUpdate()
+                await refreshAnalysis()
+                await loadLibraryLocation()
+            }
+        }
+    }
+
+    private var avatarSection: some View {
+        VStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                AvatarView(
+                    userId: profile?.userId ?? session.tokens?.userId ?? UUID(),
+                    hasAvatar: profile?.hasAvatar ?? true,
+                    size: 100
+                )
+                .id(avatarVersion)
+
+                Button {
+                    showAvatarPicker = true
+                } label: {
+                    Image(systemName: "camera.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(Theme.accent))
+                        .overlay(Circle().stroke(Theme.background, lineWidth: 2))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Change profile photo")
+            }
+
+            if let profile {
+                Text(profile.role == "admin" ? "Administrator" : "User")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(Theme.secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.surfaceElevated))
+            }
+
+            HStack(spacing: 10) {
+                JestyPillButton(
+                    title: isUploadingAvatar ? "Uploading…" : "Change photo",
+                    systemImage: "photo",
+                    kind: .secondary,
+                    busy: isUploadingAvatar
+                ) {
+                    showAvatarPicker = true
+                }
+
+                if profile?.hasAvatar == true {
+                    JestyPillButton(title: "Remove", systemImage: "trash", kind: .secondary) {
+                        confirmRemoveAvatar = true
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Theme.accent.opacity(0.16), Theme.surface, Theme.surface],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Theme.line, lineWidth: 0.5)
+                )
+        )
+    }
+
+    private var genreSection: some View {
+        JestySection("Genres & albums") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Looks up missing genres, fixes album names, covers and folders, and tidies song titles, using Deezer's public catalogue.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+
+                if let genreLookup = metadata.status {
+                    Text(
+                        genreLookup.running
+                            ? "Looking up genres \(genreLookup.processed)\(genreLookup.total > 0 ? " / \(genreLookup.total)" : "")…"
+                            : genreLookup.message ?? "\(genreLookup.tagged) songs have a genre."
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+
+                    if genreLookup.running, genreLookup.total > 0 {
+                        ProgressView(
+                            value: Double(genreLookup.processed),
+                            total: Double(genreLookup.total)
+                        )
+                        .tint(Theme.accent)
+                    }
+                }
+
+                if let genreError = metadata.errorMessage {
+                    Text(genreError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                JestyPillButton(
+                    title: metadata.isRunning ? "Fetching…" : "Fetch metadata",
+                    systemImage: "tag",
+                    kind: .secondary,
+                    busy: metadata.starting || metadata.isRunning,
+                    disabled: metadata.starting || metadata.isRunning
+                ) {
+                    Task { await metadata.startLookup() }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    private var analysisSection: some View {
+        JestySection("Audio analysis") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Reads tempo, energy and mood from the audio files, so the Home mood controls work even for tracks without genre or year tags.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+
+                if let analysis {
+                    Text(
+                        analysis.running
+                            ? "Analyzing \(analysis.processed)\(analysis.total > 0 ? " / \(analysis.total)" : "")…"
+                            : analysis.message ?? "\(analysis.analyzed) songs analyzed."
+                    )
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+
+                    if analysis.running, analysis.total > 0 {
+                        ProgressView(
+                            value: Double(analysis.processed),
+                            total: Double(analysis.total)
+                        )
+                        .tint(Theme.accent)
+                    }
+                }
+
+                if let analysisError {
+                    Text(analysisError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                if let scanMessage {
+                    Text(scanMessage)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                }
+
+                HStack(spacing: 10) {
+                    JestyPillButton(
+                        title: scanBusy ? "Scanning…" : "Rescan metadata",
+                        systemImage: "arrow.clockwise",
+                        kind: .secondary,
+                        busy: scanBusy,
+                        disabled: scanBusy
+                    ) {
+                        Task { await rescanLibrary() }
+                    }
+
+                    JestyPillButton(
+                        title: analysis?.running == true ? "Analyzing…" : "Analyze audio",
+                        systemImage: "waveform",
+                        kind: .secondary,
+                        busy: analysisBusy || analysis?.running == true,
+                        disabled: analysisBusy || analysis?.running == true
+                    ) {
+                        Task { await startAnalysis() }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+        .task(id: analysis?.running) {
+            guard analysis?.running == true else {
+                return
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                if UIApplication.shared.applicationState != .background {
+                    await refreshAnalysis()
+                }
+                if analysis?.running != true {
+                    break
+                }
+            }
+        }
+    }
+
+    private func refreshAnalysis() async {
+        do {
+            analysis = try await session.authorized { api, token in
+                try await api.audioAnalysis(token: token)
+            }
+            metadata.adoptAnalysis(analysis)
+            analysisError = nil
+        } catch {
+            analysisError = error.localizedDescription
+        }
+    }
+
+    private func startAnalysis() async {
+        analysisBusy = true
+        analysisError = nil
+        do {
+            analysis = try await session.authorized { api, token in
+                try await api.startAudioAnalysis(token: token)
+            }
+            metadata.adoptAnalysis(analysis)
+        } catch {
+            analysisError = error.localizedDescription
+        }
+        analysisBusy = false
+    }
+
+    private func rescanLibrary() async {
+        scanBusy = true
+        scanMessage = nil
+        analysisError = nil
+        // The store scans, reloads the Home shelf and bumps libraryVersion so the
+        // library list refreshes too, instead of leaving stale recommendations.
+        if await home.scan(session: session) {
+            scanMessage = home.notice
+        } else {
+            analysisError = home.errorMessage
+        }
+        scanBusy = false
+    }
+
+    private var offlineSection: some View {
+        JestySection("Offline downloads") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(offline.playlists.isEmpty
+                            ? "No downloaded playlists"
+                            : "\(offline.playlists.count) \(offline.playlists.count == 1 ? "playlist" : "playlists")")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                        Text("\(formattedOfflineSize) stored on this phone")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if !offline.playlists.isEmpty {
+                        Button("Remove all", role: .destructive) {
+                            confirmRemoveDownloads = true
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                }
+
+                Text("Only playlists can be downloaded. Tap Download on a playlist page; the files stay on the phone and play without a connection. iPhone keeps them in the app's own storage, so there is no folder to choose.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !offline.playlists.isEmpty {
+                    Divider().overlay(Theme.line)
+                    // A playlist deleted on the server leaves its files here; this
+                    // list is the only place to remove such an orphan copy.
+                    ForEach(offline.playlists) { record in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(record.name)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text("\(record.songs.count) \(record.songs.count == 1 ? "song" : "songs")")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Remove", role: .destructive) {
+                                offline.removePlaylist(record.id)
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    private var formattedOfflineSize: String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: offline.usageBytes)
+    }
+
+    private var accountSection: some View {
+        JestySection("Account") {
+            VStack(spacing: 0) {
+                infoRow("Username", profile?.username ?? session.tokens?.username ?? "—")
+                divider
+                infoRow("Email", profile?.email ?? "No email")
+                divider
+                infoRow("Role", (profile?.role ?? "—").capitalized)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    // MARK: - Server update
+
+    private var updateAvailable: Bool { serverUpdate?.available == true }
+    private var updateUnsupported: Bool { serverUpdate?.supported == false }
+    private var updateBlocked: Bool { serverUpdate?.partyRunning == true }
+
+    private var updateDetail: String {
+        guard let serverUpdate else {
+            return "Check whether a newer server build is available."
+        }
+        if !serverUpdate.supported {
+            return serverUpdate.reason ?? "This server cannot update itself."
+        }
+        if serverUpdate.available {
+            let revision = serverUpdate.latestRevision ?? "a newer build"
+            return serverUpdate.branch.map { "New version \(revision) on \($0)." }
+                ?? "New version \(revision)."
+        }
+        if let revision = serverUpdate.currentRevision {
+            return serverUpdate.branch.map { "Running \($0) at \(revision)." } ?? "Running \(revision)."
+        }
+        return "This server is up to date."
+    }
+
+    private var updateActionTitle: String {
+        if updateBusy { return "Working…" }
+        if updateAvailable {
+            return "Update to \(serverUpdate?.latestRevision ?? "the latest build")"
+        }
+        return "Check for updates"
+    }
+
+    private var updateSection: some View {
+        JestySection("Update") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(updateDetail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if updateBlocked {
+                    Text("A listening party is running. Wait for it to end.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                }
+                if let updateMessage {
+                    Text(updateMessage)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                }
+                if let updateError {
+                    Text(updateError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if updateBusy {
+                    ProgressView()
+                        .tint(Theme.accent)
+                }
+
+                Button {
+                    Task {
+                        if updateAvailable {
+                            await startServerUpdate()
+                        } else {
+                            await checkServerUpdate()
+                        }
+                    }
+                } label: {
+                    Text(updateActionTitle)
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            updateAvailable ? Theme.success : Theme.surfaceElevated,
+                            in: Capsule()
+                        )
+                        .foregroundStyle(updateAvailable ? .white : Theme.text)
+                }
+                .buttonStyle(.plain)
+                .disabled(updateBusy || updateUnsupported || (updateAvailable && updateBlocked))
+                .opacity(updateBusy || updateUnsupported ? 0.55 : 1)
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    private func checkServerUpdate() async {
+        updateBusy = true
+        defer { updateBusy = false }
+        do {
+            serverUpdate = try await session.authorized { api, token in
+                try await api.serverUpdate(token: token)
+            }
+            updateError = nil
+        } catch {
+            serverUpdate = nil
+            updateError = error.localizedDescription
+        }
+    }
+
+    private func startServerUpdate() async {
+        updateBusy = true
+        updateMessage = nil
+        defer { updateBusy = false }
+        do {
+            updateMessage = try await session.authorized { api, token in
+                try await api.startServerUpdate(token: token)
+            }
+            updateError = nil
+            // The installer pulls, rebuilds and restarts the API. Watch the cheap
+            // local state until the restarted server reports the new revision, so
+            // the card never sits on "Working…" after the update finished.
+            for _ in 0..<360 {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                guard let state = try? await session.authorized({ api, token in
+                    try await api.serverUpdateState(token: token)
+                }) else {
+                    // The API is down while it restarts; keep waiting.
+                    continue
+                }
+                if state.updateRunning { continue }
+                if !state.supported {
+                    updateError = "This server does not offer updates yet."
+                    return
+                }
+                if state.available {
+                    updateError = "The update did not apply. Check the server logs and try again."
+                    await checkServerUpdate()
+                    return
+                }
+                if let revision = state.currentRevision {
+                    updateMessage = "Server updated to \(revision)."
+                } else {
+                    updateMessage = "Server updated."
+                }
+                await checkServerUpdate()
+                return
+            }
+            updateError = "The update is taking longer than usual. Check the server logs."
+        } catch {
+            updateError = error.localizedDescription
+        }
+    }
+
+    private var serverSection: some View {
+        JestySection("Server") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { requireInvite },
+                    set: { value in
+                        guard value != requireInvite else { return }
+                        requireInvite = value
+                        Task { await updateRequireInvite(value) }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Require an invite code")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                        Text("New accounts need a code from you before they can join this server.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .tint(Theme.accent)
+                .disabled(settingsBusy || !settingsLoaded)
+
+                if settingsBusy {
+                    ProgressView()
+                        .tint(Theme.accent)
+                }
+
+                if let settingsError {
+                    Text(settingsError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    private var connectSection: some View {
+        JestySection("Connect a phone") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Scan this code with the Jesty app on another phone. It fills in this server's address and invite code, so nobody has to type them. The code is created only when you ask for it.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if showConnect, let connectQr {
+                    Image(uiImage: connectQr)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 200, maxHeight: 200)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(Color.white)
+                        )
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("QR code with the server address")
+                }
+
+                if showConnect, let connectInfo {
+                    VStack(alignment: .leading, spacing: 10) {
+                        connectValueRow(label: "Server address", value: connectInfo.url)
+                        if let code = connectInfo.inviteCode {
+                            connectValueRow(label: "Invite code", value: code)
+                        }
+                    }
+
+                    Text(
+                        connectInfo.requireInvite
+                            ? "Accounts need an invite code. This code is reusable; revoke it from the invite list when you no longer need it."
+                            : "Invitations are off, so the code only fills in the address."
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if showConnect {
+                    JestyPillButton(title: "Hide code", systemImage: "xmark", kind: .secondary) {
+                        hideConnectCode()
+                    }
+                } else {
+                    JestyPillButton(
+                        title: connectBusy ? "Creating\u{2026}" : "Show pairing QR",
+                        systemImage: "qrcode",
+                        busy: connectBusy
+                    ) {
+                        Task { await showConnectCode() }
+                    }
+                }
+
+                if let connectError {
+                    Text(connectError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    private func connectValueRow(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(Theme.secondary)
+            HStack(spacing: 8) {
+                Text(value)
+                    .font(.system(.footnote, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                JestyIconButton(systemName: "doc.on.doc", help: "Copy \(label.lowercased())") {
+                    UIPasteboard.general.string = value
+                    notice = "\(label) copied."
+                }
+            }
+        }
+    }
+
+    private func showConnectCode() async {
+        connectBusy = true
+        connectError = nil
+        do {
+            let info = try await session.authorized { api, token in
+                try await api.serverConnectInfo(token: token)
+            }
+            let png = try await session.authorized { api, token in
+                try await api.serverConnectQr(token: token)
+            }
+            guard let image = UIImage(data: png) else {
+                connectError = "Could not read the pairing code."
+                connectBusy = false
+                return
+            }
+            connectInfo = info
+            connectQr = image
+            withAnimation(.easeOut(duration: 0.16)) {
+                showConnect = true
+            }
+            // The server keeps a reusable "Phone connect" invite for the code; the
+            // list was loaded before it existed, so refresh it.
+            if let refreshed = try? await session.authorized({ api, token in
+                try await api.invites(token: token)
+            }) {
+                invites = refreshed
+            }
+        } catch {
+            connectError = error.localizedDescription
+        }
+        connectBusy = false
+    }
+
+    private func hideConnectCode() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            showConnect = false
+        }
+        connectQr = nil
+        connectInfo = nil
+    }
+
+    private var importSection: some View {
+        JestySection("Import songs") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Upload audio files from this phone into the server's library. They land in the folder below and are scanned like any other track.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if home.isImporting {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Theme.accent)
+                        Text("Uploading songs…")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                }
+
+                if let notice = importNotice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                }
+                if let error = importError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                JestyPillButton(
+                    title: home.isImporting ? "Uploading…" : "Import songs",
+                    systemImage: "square.and.arrow.up",
+                    kind: .secondary,
+                    busy: home.isImporting,
+                    disabled: home.isImporting
+                ) {
+                    showFileImporter = true
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else {
+                return
+            }
+            Task { await importSongs(urls) }
+        }
+    }
+
+    private func importSongs(_ urls: [URL]) async {
+        importNotice = nil
+        importError = nil
+        if await home.importFiles(urls, session: session) {
+            importNotice = home.notice
+        } else {
+            importError = home.errorMessage
+        }
+    }
+
+    private var librarySection: some View {
+        JestySection("Server library folder") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Where this server saves imported songs and playlists. This is not the folder used for downloads on this phone.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                JestyField(
+                    label: "Folder",
+                    placeholder: libraryLocation?.defaultPath ?? "music",
+                    text: $libraryPath
+                )
+
+                HStack(spacing: 10) {
+                    JestyPillButton(
+                        title: libraryLocationBusy ? "Saving…" : "Save folder",
+                        systemImage: "externaldrive",
+                        kind: .secondary,
+                        busy: libraryLocationBusy,
+                        disabled: libraryPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || libraryPath == libraryLocation?.path
+                    ) {
+                        Task { await saveLibraryLocation() }
+                    }
+
+                    if let defaultPath = libraryLocation?.defaultPath,
+                       defaultPath != libraryLocation?.path {
+                        Button("Use default") {
+                            libraryPath = defaultPath
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                }
+
+                Text("Changing the folder does not move existing files, and the next scan only looks at the new folder.")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let libraryLocationNotice {
+                    Text(libraryLocationNotice)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                }
+                if let libraryLocationError {
+                    Text(libraryLocationError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Theme.surface)
+            )
+        }
+    }
+
+    private func loadLibraryLocation() async {
+        do {
+            let location = try await session.authorized { api, token in
+                try await api.libraryLocation(token: token)
+            }
+            libraryLocation = location
+            libraryPath = location.path
+            libraryLocationError = nil
+        } catch {
+            libraryLocationError = error.localizedDescription
+        }
+    }
+
+    private func saveLibraryLocation() async {
+        let trimmed = libraryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return
+        }
+        libraryLocationBusy = true
+        libraryLocationError = nil
+        libraryLocationNotice = nil
+        do {
+            let location = try await session.authorized { api, token in
+                try await api.updateLibraryLocation(path: trimmed, token: token)
+            }
+            libraryLocation = location
+            libraryPath = location.path
+            libraryLocationNotice = "New imports will be saved in that folder."
+        } catch {
+            libraryLocationError = error.localizedDescription
+        }
+        libraryLocationBusy = false
+    }
+
+    private var invitesSection: some View {
+        JestySection("Invite friends") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Share a code so someone can create an account on your server.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+
+                if let newCode {
+                    HStack(spacing: 10) {
+                        Text(newCode)
+                            .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        JestyIconButton(systemName: "doc.on.doc", help: "Copy code") {
+                            UIPasteboard.general.string = newCode
+                            notice = "Code copied."
+                        }
+                        ShareLink(item: newCode) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                                .frame(width: 36, height: 36)
+                                .background(Circle().fill(Theme.surfaceElevated))
+                        }
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Theme.accent.opacity(0.12))
+                    )
+                }
+
+                if invites.isEmpty {
+                    Text("No invite codes yet.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(invites) { invite in
+                            inviteRow(invite)
+                        }
+                    }
+                }
+
+                JestyPillButton(title: "Create code", systemImage: "plus") {
+                    showCreateInvite = true
+                }
+            }
+        }
+    }
+
+    private func inviteRow(_ invite: Invite) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(invite.code)
+                    .font(.system(.footnote, design: .monospaced).weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 4)
+                Button {
+                    UIPasteboard.general.string = invite.code
+                    notice = "Code copied."
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Copy invite code")
+
+                ShareLink(item: invite.code) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 30, height: 30)
+                }
+
+                Button {
+                    Task { await revoke(invite) }
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Revoke invite code")
+            }
+
+            Text(inviteDetail(invite))
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(2)
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.surface)
+        )
+    }
+
+    private func inviteDetail(_ invite: Invite) -> String {
+        var parts: [String] = []
+        if let note = invite.note, !note.isEmpty {
+            parts.append(note)
+        }
+        if let maxUses = invite.maxUses {
+            parts.append("\(invite.useCount)/\(maxUses) uses")
+        } else {
+            parts.append("\(invite.useCount) uses")
+        }
+        if let expiresAt = invite.expiresAt {
+            let formatter = DateFormatter()
+            formatter.dateStyle = .medium
+            parts.append("expires \(formatter.string(from: expiresAt))")
+        }
+        if let name = invite.lastUsedByUsername, !name.isEmpty {
+            parts.append("last used by \(name)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.footnote)
+                .foregroundStyle(Theme.secondary)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 11)
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(Theme.line)
+            .frame(height: 0.5)
+    }
+
+    private func load() async {
+        if let userId = session.tokens?.userId {
+            ArtworkStore.shared.clearAvatar(userId)
+        }
+        isLoading = true
+        errorMessage = nil
+        do {
+            let fetched = try await session.authorized { api, token in
+                try await api.accountProfile(token: token)
+            }
+            profile = fetched
+            avatarVersion += 1
+            if fetched.role == "admin" {
+                invites = (try? await session.authorized { api, token in
+                    try await api.invites(token: token)
+                }) ?? []
+
+                if let settings = try? await session.authorized({ api, token in
+                    try await api.serverSettings(token: token)
+                }) {
+                    requireInvite = settings.requireInvite
+                    settingsLoaded = true
+                    settingsError = nil
+                } else {
+                    settingsError = "Could not load the server settings."
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func updateRequireInvite(_ value: Bool) async {
+        settingsBusy = true
+        settingsError = nil
+        notice = nil
+        do {
+            let updated = try await session.authorized { api, token in
+                try await api.updateServerSettings(requireInvite: value, token: token)
+            }
+            requireInvite = updated.requireInvite
+            notice = updated.requireInvite
+                ? "New accounts now need an invite code."
+                : "Registration is open to everyone."
+        } catch {
+            requireInvite = !value
+            settingsError = error.localizedDescription
+        }
+        settingsBusy = false
+    }
+
+    private func uploadAvatar(_ item: PhotosPickerItem) async {
+        isUploadingAvatar = true
+        errorMessage = nil
+        defer {
+            isUploadingAvatar = false
+            avatarItem = nil
+        }
+        do {
+            guard
+                let data = try await item.loadTransferable(type: Data.self),
+                let jpeg = ImageUploader.jpeg(from: data)
+            else {
+                errorMessage = "Could not read that image."
+                return
+            }
+            try await session.authorized { api, token in
+                try await api.updateAvatar(image: jpeg, token: token)
+            }
+            ArtworkStore.shared.clearAvatars()
+            avatarVersion += 1
+            await load()
+            onAvatarChanged?()
+            notice = "Profile photo updated."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func removeAvatar() async {
+        errorMessage = nil
+        do {
+            try await session.authorized { api, token in
+                try await api.deleteAvatar(token: token)
+            }
+            ArtworkStore.shared.clearAvatars()
+            avatarVersion += 1
+            await load()
+            onAvatarChanged?()
+            notice = "Profile photo removed."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func revoke(_ invite: Invite) async {
+        do {
+            try await session.authorized { api, token in
+                try await api.revokeInvite(id: invite.id, token: token)
+            }
+            invites.removeAll { $0.id == invite.id }
+            if newCode == invite.code {
+                newCode = nil
+            }
+            notice = "Invite code revoked."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct CreateInviteSheet: View {
+    let onCreated: (Invite) -> Void
+
+    @EnvironmentObject private var session: Session
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var note = ""
+    @State private var days = "7"
+    @State private var maxUses = ""
+    @State private var isBusy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                JestySheetHeader(title: "New invite code") {
+                    dismiss()
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        JestyField(label: "Note", placeholder: "Who is this for? (optional)", text: $note)
+
+                        HStack(spacing: 12) {
+                            JestyField(
+                                label: "Expires in (days)",
+                                placeholder: "7",
+                                text: $days,
+                                keyboard: .numberPad
+                            )
+                            JestyField(
+                                label: "Max uses",
+                                placeholder: "Unlimited",
+                                text: $maxUses,
+                                keyboard: .numberPad
+                            )
+                        }
+
+                        Text("Leave max uses empty for a code that never runs out.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+
+                        JestyPillButton(title: "Create code", systemImage: "plus", busy: isBusy) {
+                            create()
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .padding(20)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.hidden)
+    }
+
+    private func create() {
+        isBusy = true
+        errorMessage = nil
+        Task {
+            do {
+                let invite = try await session.authorized { api, token in
+                    try await api.createInvite(
+                        note: note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? nil
+                            : note.trimmingCharacters(in: .whitespacesAndNewlines),
+                        expiresInDays: Int(days.trimmingCharacters(in: .whitespaces)),
+                        maxUses: Int(maxUses.trimmingCharacters(in: .whitespaces)),
+                        token: token
+                    )
+                }
+                isBusy = false
+                onCreated(invite)
+                dismiss()
+            } catch {
+                isBusy = false
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+}

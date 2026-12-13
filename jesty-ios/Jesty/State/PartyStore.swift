@@ -1,0 +1,531 @@
+import Foundation
+
+/// One listening party at a time, mirroring the web client. The host publishes
+/// its player and applies the songs and transport changes the members ask for;
+/// everyone else polls and follows the host's queue and position. Requests are
+/// relayed through the host so the shared queue still has a single writer.
+@MainActor
+final class PartyStore: ObservableObject {
+    @Published private(set) var party: PartyState?
+    @Published private(set) var busy = false
+    @Published var errorMessage: String?
+    @Published var notice: String?
+
+    private weak var session: Session?
+    private weak var player: PlayerModel?
+    private weak var library: LibraryStore?
+
+    private var loopTask: Task<Void, Never>?
+    private var handledRequests: Set<UUID> = []
+    private var handledCommands: Set<UUID> = []
+    private var lastPublishAt = Date.distantPast
+
+    private static let interval: Duration = .seconds(2)
+
+    /// A per-install id used only to decide which client is hosting. It is
+    /// deliberately separate from the presence `clientId`, because two clients
+    /// signed in to the same account must not both look like the host.
+    let clientId: String = {
+        let key = "jesty-party-client-id"
+        if let existing = UserDefaults.standard.string(forKey: key) {
+            return existing
+        }
+        let generated = UUID().uuidString
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }()
+
+    var isHost: Bool {
+        guard let party, let userId = session?.tokens?.userId else { return false }
+        return party.hostUserId == userId && party.hostClientId == clientId
+    }
+
+    /// True while this device is a guest that must follow the host's player.
+    var isFollowing: Bool {
+        party != nil && !isHost
+    }
+
+    var isActive: Bool { party != nil }
+
+    func attach(session: Session, player: PlayerModel, library: LibraryStore) {
+        self.session = session
+        self.player = player
+        self.library = library
+        Task { await restore() }
+    }
+
+    /// Clears any local state without touching the server, used on sign-out.
+    func reset() {
+        setParty(nil)
+        errorMessage = nil
+        notice = nil
+    }
+
+    // MARK: - Lifecycle
+
+    private func restore() async {
+        guard let session else { return }
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.currentParty(token: token)
+            }
+            guard let state else { return }
+            setParty(state)
+            if !isHost {
+                await follow(state)
+            }
+        } catch {
+            // Either there is no party or the server predates the endpoint.
+        }
+    }
+
+    private func setParty(_ state: PartyState?) {
+        let changed = party?.id != state?.id
+        party = state
+        guard changed else { return }
+
+        handledRequests.removeAll()
+        handledCommands.removeAll()
+        loopTask?.cancel()
+        loopTask = nil
+        guard state != nil else { return }
+
+        loopTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let id = self.party?.id else { return }
+                if self.isHost {
+                    await self.publish(id)
+                } else {
+                    await self.poll(id)
+                }
+                try? await Task.sleep(for: Self.interval)
+            }
+        }
+    }
+
+    // MARK: - Host
+
+    private func publish(_ id: UUID) async {
+        guard isHost, let session, let player else { return }
+        lastPublishAt = Date()
+
+        let snapshot = PartyPlaybackUpdate(
+            songId: player.isRadio ? nil : player.currentSong?.id,
+            queue: player.isRadio ? [] : player.queue.map(\.song.id),
+            queueIndex: player.isRadio ? 0 : player.queueIndex,
+            queueName: player.isRadio ? "Radio" : nil,
+            positionSeconds: player.clock.position,
+            isPlaying: player.isPlaying && !player.isRadio
+        )
+
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.updatePartyPlayback(
+                    id: id,
+                    update: snapshot,
+                    clientId: clientId,
+                    token: token
+                )
+            }
+            guard party?.id == state.id else { return }
+            setParty(state)
+            await applyRequests(state)
+            await applyCommands(state)
+        } catch let error as APIError {
+            // 404 is a party that no longer exists; 400 is the host no longer
+            // allowed to publish (for example after the server restarted).
+            if case .http(404, _) = error {
+                finish("The party ended.")
+            } else if case .http(400, _) = error {
+                finish("The party ended.")
+            }
+        } catch {
+            // A dropped heartbeat fixes itself on the next tick.
+        }
+    }
+
+    /// Applies the songs guests asked for, then acknowledges them so they do not
+    /// come back on the next poll.
+    private func applyRequests(_ state: PartyState) async {
+        guard let session, let player, let library else { return }
+        let pending = state.requests.filter { !handledRequests.contains($0.id) }
+        guard !pending.isEmpty else { return }
+        // Mark every request before the first await. A publish can land while one
+        // acknowledgement is in flight and would otherwise apply the rest twice.
+        for request in pending {
+            handledRequests.insert(request.id)
+        }
+
+        for request in pending {
+            let song = library.songs.first { $0.id == request.songId }
+            if let song {
+                if request.mode == PartySongMode.next.rawValue {
+                    player.playNext(song)
+                } else {
+                    player.addToQueue(song)
+                }
+            }
+
+            let acknowledged = try? await session.authorized { api, token in
+                try await api.acknowledgePartyRequest(
+                    id: state.id,
+                    requestId: request.id,
+                    clientId: clientId,
+                    token: token
+                )
+            }
+            if let acknowledged {
+                guard party?.id == acknowledged.id else { return }
+                setParty(acknowledged)
+            }
+        }
+    }
+
+    // MARK: - Commands
+
+    /// Applies the transport changes members asked for. The host is still the
+    /// only writer, so after its next publish everyone is on the same queue.
+    private func applyCommands(_ state: PartyState) async {
+        guard let session, let player, let library else { return }
+        let pending = (state.commands ?? []).filter { !handledCommands.contains($0.id) }
+        guard !pending.isEmpty else { return }
+
+        // Mark every command before the first await. Applying one can publish and
+        // re-enter this method; the remaining commands must already be handled so
+        // a double-skip cannot happen.
+        for command in pending {
+            handledCommands.insert(command.id)
+        }
+
+        for command in pending {
+            // Let the player's own change publish right away instead of waiting
+            // for the next heartbeat.
+            lastPublishAt = .distantPast
+
+            switch command.action {
+            case PartyCommandAction.next.rawValue:
+                player.next()
+            case PartyCommandAction.previous.rawValue:
+                player.previous()
+            case PartyCommandAction.play.rawValue:
+                if !player.isPlaying {
+                    player.togglePlayPause()
+                }
+            case PartyCommandAction.pause.rawValue:
+                if player.isPlaying {
+                    player.togglePlayPause()
+                }
+            case PartyCommandAction.seek.rawValue:
+                if let position = command.positionSeconds, position.isFinite {
+                    player.seek(to: position)
+                }
+            case PartyCommandAction.playSong.rawValue:
+                if let songId = command.songId,
+                   let song = library.songs.first(where: { $0.id == songId }) {
+                    let songs = (command.queue ?? []).compactMap { id in
+                        library.songs.first { $0.id == id }
+                    }
+                    let queue = songs.isEmpty ? [song] : songs
+                    var index = command.queueIndex ?? 0
+                    if index < 0 || index >= queue.count || queue[index].id != song.id {
+                        index = queue.firstIndex { $0.id == song.id } ?? 0
+                    }
+                    await player.play(song, in: queue, session: session)
+                }
+            case PartyCommandAction.queueNext.rawValue:
+                if let songId = command.songId,
+                   let song = library.songs.first(where: { $0.id == songId }) {
+                    player.playNext(song)
+                }
+            case PartyCommandAction.queueEnd.rawValue:
+                if let songId = command.songId,
+                   let song = library.songs.first(where: { $0.id == songId }) {
+                    player.addToQueue(song)
+                }
+            case PartyCommandAction.queueMove.rawValue:
+                if let songId = command.songId, let target = command.queueIndex {
+                    player.moveQueueItem(songId: songId, to: target)
+                }
+            default:
+                break
+            }
+
+            let acknowledged = try? await session.authorized { api, token in
+                try await api.acknowledgePartyCommand(
+                    id: state.id,
+                    commandId: command.id,
+                    clientId: clientId,
+                    token: token
+                )
+            }
+            if let acknowledged {
+                guard party?.id == acknowledged.id else { return }
+                setParty(acknowledged)
+            }
+        }
+    }
+
+    /// True while this device is a guest; the player routes transport here.
+    func skipNext() async {
+        await sendCommand(.next)
+    }
+
+    func skipPrevious() async {
+        await sendCommand(.previous)
+    }
+
+    func setPlaying(_ playing: Bool) async {
+        await sendCommand(playing ? .play : .pause)
+    }
+
+    func seek(to position: Double) async {
+        await sendCommand(.seek, positionSeconds: position)
+    }
+
+    func play(song: Song, queue songs: [Song], index: Int) async {
+        await sendCommand(
+            .playSong,
+            songId: song.id,
+            queue: songs.map(\.id),
+            queueIndex: index
+        )
+    }
+
+    private func sendCommand(
+        _ action: PartyCommandAction,
+        songId: UUID? = nil,
+        queue: [UUID]? = nil,
+        queueIndex: Int? = nil,
+        positionSeconds: Double? = nil
+    ) async {
+        guard let current = party, let session, isFollowing else { return }
+        errorMessage = nil
+
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.sendPartyCommand(
+                    id: current.id,
+                    command: PartyCommandInput(
+                        action: action.rawValue,
+                        songId: songId,
+                        queue: queue,
+                        queueIndex: queueIndex,
+                        positionSeconds: positionSeconds
+                    ),
+                    token: token
+                )
+            }
+            guard party?.id == state.id else { return }
+            setParty(state)
+        } catch {
+            errorMessage = partyErrorMessage(error, fallback: "Could not change the party playback.")
+        }
+    }
+
+    // MARK: - Guest
+
+    private func poll(_ id: UUID) async {
+        guard let session else { return }
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.party(id: id, token: token)
+            }
+            guard party?.id == state.id else { return }
+            setParty(state)
+            await follow(state)
+        } catch let error as APIError {
+            if case .http(404, _) = error {
+                finish("The host ended the party.")
+            }
+        } catch {
+            // Retry on the next tick.
+        }
+    }
+
+    private func follow(_ state: PartyState) async {
+        guard !isHost, let player, let library else { return }
+        // When the snapshot landed. A guest still has to open the stream, so the
+        // player adds this elapsed time back when it aligns playback.
+        let receivedAt = Date()
+        guard let songId = state.songId else { return }
+        // One lookup table instead of scanning the whole library for every queue
+        // item (the cross product was O(library × queue) on the main actor).
+        var byId: [UUID: Song] = [:]
+        byId.reserveCapacity(library.songs.count)
+        for song in library.songs {
+            byId[song.id] = song
+        }
+        guard let song = byId[songId] else { return }
+
+        var queue: [Song] = []
+        queue.reserveCapacity(state.queue.count)
+        for id in state.queue {
+            if let match = byId[id] {
+                queue.append(match)
+            }
+        }
+        if queue.isEmpty {
+            queue = [song]
+        }
+
+        var index = state.queueIndex
+        if index < 0 || index >= queue.count || queue[index].id != song.id {
+            index = queue.firstIndex { $0.id == song.id } ?? 0
+        }
+
+        // Awaited so a slow follow cannot overlap with the next poll tick.
+        await player.followParty(
+            song,
+            queue: queue,
+            index: index,
+            position: state.positionSeconds,
+            isPlaying: state.isPlaying,
+            receivedAt: receivedAt
+        )
+    }
+
+    // MARK: - Actions
+
+    func host() async {
+        guard let session else { return }
+        busy = true
+        errorMessage = nil
+        notice = nil
+        defer { busy = false }
+
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.createParty(clientId: clientId, token: token)
+            }
+            setParty(state)
+            if isHost {
+                // Share the current player right away instead of waiting for the
+                // first heartbeat, so a guest joining now starts on the right track.
+                await publish(state.id)
+            } else {
+                // Another client of this account already hosts; follow it.
+                await follow(state)
+            }
+        } catch {
+            errorMessage = partyErrorMessage(error, fallback: "Could not start the party.")
+        }
+    }
+
+    func join(code: String) async {
+        let normalized = code
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        guard normalized.count >= 4, let session else { return }
+
+        busy = true
+        errorMessage = nil
+        notice = nil
+        defer { busy = false }
+
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.joinParty(code: normalized, token: token)
+            }
+            setParty(state)
+            if !isHost {
+                await follow(state)
+            }
+        } catch {
+            errorMessage = partyErrorMessage(error, fallback: "Could not join that party.")
+        }
+    }
+
+    func leave() async {
+        guard let current = party, let session else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+
+        // Another client of this account is the host. Leaving only stops this
+        // device from following; it must not delete the party the host runs.
+        if current.hostUserId == session.tokens?.userId && current.hostClientId != clientId {
+            setParty(nil)
+            notice = "Stopped following the party."
+            return
+        }
+
+        do {
+            try await session.authorized { api, token in
+                try await api.leaveParty(id: current.id, token: token)
+            }
+        } catch {
+            // Leaving is best effort; the party expires on its own if this fails.
+        }
+        setParty(nil)
+        notice = current.hostUserId == session.tokens?.userId
+            ? "Party ended."
+            : "You left the party."
+    }
+
+    /// A guest adds a song to the shared queue through a command the host applies
+    /// right away, so it never waits for approval.
+    func queueSong(_ song: Song, mode: PartySongMode) async {
+        guard let current = party, let session, isFollowing else { return }
+        errorMessage = nil
+        let action: PartyCommandAction = mode == .next ? .queueNext : .queueEnd
+
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.sendPartyCommand(
+                    id: current.id,
+                    command: PartyCommandInput(
+                        action: action.rawValue,
+                        songId: song.id,
+                        queue: nil,
+                        queueIndex: nil,
+                        positionSeconds: nil
+                    ),
+                    token: token
+                )
+            }
+            guard party?.id == state.id else { return }
+            setParty(state)
+            notice = mode == .next
+                ? "“\(song.title)” will play next in the party."
+                : "Added “\(song.title)” to the party queue."
+        } catch {
+            errorMessage = partyErrorMessage(
+                error,
+                fallback: "Could not add that song to the party queue."
+            )
+        }
+    }
+
+    /// A guest moves a queued song; the host applies the new order and publishes
+    /// the queue back to everyone.
+    func moveQueueItem(songId: UUID, to index: Int) async {
+        await sendCommand(.queueMove, songId: songId, queueIndex: index)
+    }
+
+    /// Called by the player on a track change, pause or seek so the host pushes
+    /// the new state right away instead of waiting for the next heartbeat.
+    func playbackChanged() {
+        guard isHost else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastPublishAt) > 1 else { return }
+        Task { [weak self] in
+            guard let self, let id = self.party?.id else { return }
+            await self.publish(id)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func finish(_ message: String) {
+        setParty(nil)
+        notice = message
+    }
+
+    private func partyErrorMessage(_ error: Error, fallback: String) -> String {
+        if let error = error as? APIError, case .http(404, _) = error {
+            return "Listening parties need a newer server version."
+        }
+        let message = error.localizedDescription
+        return message.isEmpty ? fallback : message
+    }
+}

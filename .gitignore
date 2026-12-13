@@ -1,0 +1,5 @@
+# Finder leaves this in every folder it opens.
+.DS_Store
+
+# macOS developer-tools artifact created when a build runs from the repo root.
+/Library/Application Support/Microsoft/DeveloperTools/

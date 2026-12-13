@@ -1,0 +1,108 @@
+import Foundation
+
+/// Splits a credit such as "A feat. B" into the artists it names, so a track is
+/// credited to both the lead and the guest. Only the explicit feature markers
+/// split: a band like "Simon & Garfunkel" stays one act.
+enum ArtistMatching {
+    private static let featurePattern = "\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+"
+
+    static func names(_ credit: String?) -> [String] {
+        guard let raw = credit?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return []
+        }
+
+        guard let regex = try? NSRegularExpression(
+            pattern: featurePattern,
+            options: [.caseInsensitive]
+        ) else {
+            return [raw]
+        }
+
+        var names: [String] = []
+        var cursor = raw.startIndex
+        let fullRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        for match in regex.matches(in: raw, range: fullRange) {
+            guard let range = Range(match.range, in: raw) else { continue }
+            let piece = raw[cursor..<range.lowerBound]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !piece.isEmpty {
+                names.append(piece)
+            }
+            cursor = range.upperBound
+        }
+
+        let tail = raw[cursor...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty {
+            names.append(tail)
+        }
+
+        return names.isEmpty ? [raw] : names
+    }
+
+    /// A comparison key that ignores case, accents and punctuation.
+    static func key(_ name: String) -> String {
+        name
+            .folding(
+                options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
+                locale: .current
+            )
+            .unicodeScalars
+            .filter { CharacterSet.alphanumerics.contains($0) }
+            .map(String.init)
+            .joined()
+    }
+
+    /// True when the credit names this artist, as the lead or as a guest.
+    static func matches(_ credit: String?, artist: String) -> Bool {
+        let wanted = key(artist)
+        guard !wanted.isEmpty else { return false }
+        return names(credit).contains { key($0) == wanted }
+    }
+
+    /// True when this artist is the lead credit. Guest spots are shown as text on
+    /// the lead's page instead of creating a page that holds a single track.
+    static func isLead(_ credit: String?, artist: String) -> Bool {
+        let wanted = key(artist)
+        return !wanted.isEmpty && key(primary(credit)) == wanted
+    }
+
+    /// The artist a page or a search should open: the lead credit. A credit can
+    /// join acts with a comma as well as "feat.", but a band name can carry a
+    /// comma or an ampersand too, so those stay whole.
+    static func primary(_ credit: String?) -> String {
+        guard let raw = credit?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return ""
+        }
+
+        // The lead act is what comes before an explicit feature marker.
+        let lead = (names(raw).first ?? raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if lead.isEmpty {
+            return raw
+        }
+
+        // A band joins its members with "&" or "and" ("Earth, Wind & Fire",
+        // "Crosby, Stills, Nash & Young"), and the "Name, The Something" pattern
+        // is one act too ("Tyler, The Creator"). Any other comma list is a set of
+        // collaborators, and the page belongs to the first name
+        // ("T.I., Young Thug" -> "T.I.").
+        let hasBandConnector = lead.range(of: "[&+]", options: .regularExpression) != nil
+            || lead.range(of: "\\band\\b", options: [.regularExpression, .caseInsensitive]) != nil
+        if hasBandConnector {
+            return lead
+        }
+
+        let segments = lead
+            .components(separatedBy: CharacterSet(charactersIn: ",;"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if segments.dropFirst().contains(where: {
+            $0.range(of: "^the\\s", options: [.regularExpression, .caseInsensitive]) != nil
+        }) {
+            return lead
+        }
+        return segments.first ?? lead
+    }
+}

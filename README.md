@@ -1131,4 +1131,9 @@ builds rely on SmartScreen's *More info → Run anyway*.
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE). Copyright (c) 2026 Filimon David.
+GNU Affero General Public License v3.0 (AGPL-3.0) — see [`LICENSE`](LICENSE).
+Copyright (C) 2026 Filimon David.
+
+Jesty is free and open-source software: you can use, study, modify and redistribute it
+under the terms of the GNU AGPLv3. Anyone who runs a modified version as a network
+service must make the corresponding source code available under the same license.

@@ -69,7 +69,7 @@ team.
 - While something plays, the next six tracks and the previous two are downloaded
   to a bounded Cache directory, so skips start from disk. The window follows the
   active queue, so the Home filters and the Up Next tuner (All, Similar, Familiar,
-  Discover, Chill, Upbeat) decide what is prefetched; anything outside the nine-file
+  Discover) decide what is prefetched; anything outside the nine-file
   window is removed, and the cache is cleared when the account signs out. The same
   window warms the covers (the small ones for lists and the player bar, the large
   lock-screen crop for the next two tracks), so artwork is painted as a track starts.

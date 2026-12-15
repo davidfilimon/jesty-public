@@ -496,11 +496,12 @@ flowchart TB
   younger than ten minutes whose seed play is not logged yet shall treat the seed itself as
   the live anchor. Tracks skipped in the window shall push their artist and genre away, as a
   bounded multiplier, so a new direction is not buried by a large older history.
-- **FR-REC-14** The queue view shall offer an Up Next tuner with All, Familiar, Discover, Chill
-  and Upbeat; choosing one shall keep the playing track, replace the radio tail from that track,
-  and regenerate it with the matching familiarity or energy/valence controls, on both the web
-  and the iPhone client. Discover shall exclude liked tracks, while Familiar shall treat a like
-  as a known track and soften the recent-play cooldown.
+- **FR-REC-14** The queue view shall offer an Up Next tuner with All, Similar, Familiar and
+  Discover (the web client also offers Chill and Upbeat); choosing one shall keep the playing
+  track, replace the radio tail from that track, and regenerate it with the matching familiarity
+  or energy/valence controls, on both the web and the iPhone client. Discover shall exclude
+  liked tracks, while Familiar shall treat a like as a known track and soften the recent-play
+  cooldown.
 - **FR-REC-15** Right-clicking or long-pressing a song shall offer Similar songs: a list ranked
   by content similarity to that song alone, ignoring the listener's history, likes and Home
   filters, so familiar and unfamiliar tracks compete equally. The list shall carry a reason per

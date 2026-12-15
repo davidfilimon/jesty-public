@@ -265,14 +265,18 @@ private struct QueueSection: View {
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var party: PartyStore
 
-    /// One row: a 42pt artwork plus symmetric vertical insets. The rows get an
-    /// explicit height and the List loses its own row spacing and content
-    /// margins, so the height given to the nested List is exact. Relying on the
-    /// List's default row metrics left the bottom rows clipped by a few points on
-    /// iOS versions that pad list rows differently.
+    /// One row: a 42pt artwork plus symmetric vertical insets.
     private let artworkSize: CGFloat = 42
     private let rowVerticalInset: CGFloat = 8
     private var rowHeight: CGFloat { artworkSize + rowVerticalInset * 2 }
+    private let queueSpace = "jesty.queue"
+
+    /// The row being dragged and how far it travelled. Rendering the rows in a
+    /// plain VStack with our own handle (instead of a List nested in the Now
+    /// Playing ScrollView) keeps the scroll and the reorder from fighting each
+    /// other, which used to make rows jump around and disappear while dragging.
+    @State private var draggingId: UUID?
+    @State private var dragTranslation: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -300,85 +304,133 @@ private struct QueueSection: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 12)
             } else {
-                List {
-                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, entry in
-                        let song = entry.song
-                        Button {
-                            Task { await player.playQueueIndex(index) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                ArtworkView(songId: song.id, size: artworkSize)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(song.title)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(index == player.queueIndex ? Theme.accent : Theme.text)
-                                        .lineLimit(1)
-                                    Text(song.artist ?? "Unknown artist")
-                                        .font(.caption)
-                                        .foregroundStyle(Theme.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                if index == player.queueIndex {
-                                    Image(systemName: "speaker.wave.2.fill")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Theme.accent)
-                                }
-                            }
-                            .frame(height: artworkSize)
-                            .contentShape(Rectangle())
+                VStack(spacing: 0) {
+                    ForEach(player.queue) { entry in
+                        queueRow(entry)
+                        if entry.id != player.queue.last?.id {
+                            Rectangle()
+                                .fill(Theme.line)
+                                .frame(height: 0.5)
+                                .padding(.leading, artworkSize + 12)
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            // The playing track stays put; only what follows can be
-                            // swapped or dropped, and a guest's queue is the host's.
-                            if index != player.queueIndex, party.isFollowing != true {
-                                Button {
-                                    Task { await player.replaceInQueue(index) }
-                                } label: {
-                                    Label(
-                                        "Replace with another",
-                                        systemImage: "arrow.triangle.2.circlepath"
-                                    )
-                                }
-                                Button(role: .destructive) {
-                                    player.removeFromQueue(index)
-                                } label: {
-                                    Label("Remove from queue", systemImage: "minus.circle")
-                                }
-                            }
-                        }
-                        .listRowBackground(Theme.background)
-                        .listRowSeparatorTint(Theme.line)
-                        .listRowInsets(EdgeInsets(
-                            top: rowVerticalInset,
-                            leading: 0,
-                            bottom: rowVerticalInset,
-                            trailing: 0
-                        ))
-                    }
-                    .onMove { offsets, destination in
-                        guard let source = offsets.first else {
-                            return
-                        }
-                        player.moveQueueItem(from: source, to: destination)
                     }
                 }
-                .listStyle(.plain)
-                .listRowSpacing(0)
-                .scrollContentBackground(.hidden)
-                .scrollDisabled(true)
-                .contentMargins(0, for: .scrollContent)
-                // A nested list needs its own height to show every row inside the
-                // outer scroll; every row is exactly artworkSize + 2 * rowVerticalInset.
-                .frame(height: CGFloat(player.queue.count) * rowHeight)
-                .environment(\.defaultMinListRowHeight, 0)
-                // Guests reorder through a party command; the host applies it
-                // and publishes the new queue, so the shared order stays single-writer.
-                .environment(\.editMode, .constant(.active))
+                .coordinateSpace(.named(queueSpace))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func queueRow(_ entry: QueuedSong) -> some View {
+        let isCurrent = player.queue.indices.contains(player.queueIndex)
+            && player.queue[player.queueIndex].id == entry.id
+        let isDragging = draggingId == entry.id
+        return HStack(spacing: 12) {
+            Button {
+                play(entry)
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(songId: entry.song.id, size: artworkSize)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.song.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isCurrent ? Theme.accent : Theme.text)
+                            .lineLimit(1)
+                        Text(entry.song.artist ?? "Unknown artist")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if isCurrent {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                .frame(height: artworkSize)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                // The playing track stays put; only what follows can be
+                // swapped or dropped, and a guest's queue is the host's.
+                if !isCurrent, party.isFollowing != true {
+                    Button {
+                        replace(entry)
+                    } label: {
+                        Label(
+                            "Replace with another",
+                            systemImage: "arrow.triangle.2.circlepath"
+                        )
+                    }
+                    Button(role: .destructive) {
+                        remove(entry)
+                    } label: {
+                        Label("Remove from queue", systemImage: "minus.circle")
+                    }
+                }
+            }
+
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 28, height: artworkSize)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Reorder \(entry.song.title)")
+                .highPriorityGesture(reorderGesture(for: entry))
+        }
+        .padding(.vertical, rowVerticalInset)
+        .frame(height: rowHeight)
+        .background(Theme.background)
+        .offset(y: isDragging ? dragTranslation : 0)
+        .zIndex(isDragging ? 1 : 0)
+        .opacity(isDragging ? 0.92 : 1)
+        .shadow(color: isDragging ? .black.opacity(0.35) : .clear, radius: 8, y: 4)
+    }
+
+    private func play(_ entry: QueuedSong) {
+        guard let index = player.queue.firstIndex(where: { $0.id == entry.id }) else {
+            return
+        }
+        Task { await player.playQueueIndex(index) }
+    }
+
+    private func replace(_ entry: QueuedSong) {
+        guard let index = player.queue.firstIndex(where: { $0.id == entry.id }) else {
+            return
+        }
+        Task { await player.replaceInQueue(index) }
+    }
+
+    private func remove(_ entry: QueuedSong) {
+        guard let index = player.queue.firstIndex(where: { $0.id == entry.id }) else {
+            return
+        }
+        player.removeFromQueue(index)
+    }
+
+    private func reorderGesture(for entry: QueuedSong) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(queueSpace))
+            .onChanged { value in
+                draggingId = entry.id
+                dragTranslation = value.translation.height
+            }
+            .onEnded { value in
+                let shift = Int((value.translation.height / rowHeight).rounded())
+                draggingId = nil
+                dragTranslation = 0
+                guard let source = player.queue.firstIndex(where: { $0.id == entry.id }) else {
+                    return
+                }
+                let target = max(0, min(source + shift, player.queue.count - 1))
+                guard target != source else {
+                    return
+                }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    player.moveQueueItem(from: source, to: target)
+                }
+            }
     }
 }
 

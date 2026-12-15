@@ -23,8 +23,6 @@ enum UpNextTuner: String, CaseIterable, Identifiable {
     case similar
     case familiar
     case discover
-    case chill
-    case upbeat
 
     var id: String { rawValue }
 
@@ -34,8 +32,6 @@ enum UpNextTuner: String, CaseIterable, Identifiable {
         case .similar: return "Similar"
         case .familiar: return "Familiar"
         case .discover: return "Discover"
-        case .chill: return "Chill"
-        case .upbeat: return "Upbeat"
         }
     }
 }
@@ -554,30 +550,24 @@ final class PlayerModel: ObservableObject {
         schedulePrefetch()
     }
 
-    func moveQueueItem(from source: Int, to destination: Int) {
+    /// Moves a queued entry to a final index. The playing entry stays selected
+    /// and the listener's order becomes the shuffle baseline.
+    func moveQueueItem(from source: Int, to targetIndex: Int) {
         guard queue.indices.contains(source) else {
+            return
+        }
+        let target = max(0, min(targetIndex, queue.count - 1))
+        guard source != target else {
             return
         }
         // A guest moves the shared queue through the host, which then publishes
         // the new order back to everyone.
         if party?.isFollowing == true {
             let song = queue[source].song
-            let target = destination > source ? destination - 1 : destination
-            let clamped = max(0, min(target, queue.count - 1))
-            Task { await party?.moveQueueItem(songId: song.id, to: clamped) }
+            Task { await party?.moveQueueItem(songId: song.id, to: target) }
             return
         }
-        let currentEntryId = queue.indices.contains(queueIndex) ? queue[queueIndex].id : nil
-        var reordered = queue
-        let item = reordered.remove(at: source)
-        let target = destination > source ? destination - 1 : destination
-        let insertAt = max(0, min(target, reordered.count))
-        reordered.insert(item, at: insertAt)
-        queue = reordered
-        if let currentEntryId, let newIndex = reordered.firstIndex(where: { $0.id == currentEntryId }) {
-            queueIndex = newIndex
-        }
-        schedulePrefetch()
+        moveQueuedEntry(from: source, to: target)
     }
 
     /// Moves a queued song to a final index. The host uses this when it applies a
@@ -594,15 +584,29 @@ final class PlayerModel: ObservableObject {
         guard source != target else {
             return
         }
+        moveQueuedEntry(from: source, to: target)
+    }
+
+    private func moveQueuedEntry(from source: Int, to target: Int) {
         let currentEntryId = queue.indices.contains(queueIndex) ? queue[queueIndex].id : nil
         var reordered = queue
         let item = reordered.remove(at: source)
-        reordered.insert(item, at: target)
+        reordered.insert(item, at: min(target, reordered.count))
+        guard reordered.map(\.id) != queue.map(\.id) else {
+            return
+        }
         queue = reordered
         if let currentEntryId, let newIndex = reordered.firstIndex(where: { $0.id == currentEntryId }) {
             queueIndex = newIndex
         }
+        // The listener's order replaces the old play-next lane and becomes the
+        // baseline toggling shuffle off should restore.
+        playNextLane = []
+        if !isShuffleEnabled {
+            originalQueue = reordered
+        }
         schedulePrefetch()
+        party?.playbackChanged()
     }
 
     /// Drops one queued track; the radio tops its tail back up by itself.
@@ -1207,12 +1211,6 @@ final class PlayerModel: ObservableObject {
             filters.familiarity = 1
         case .discover:
             filters.familiarity = 0
-        case .chill:
-            filters.energy = 0.3
-            filters.valence = 0.4
-        case .upbeat:
-            filters.energy = 0.85
-            filters.valence = 0.7
         }
         return RadioRecommendationFilters(home: filters)
     }

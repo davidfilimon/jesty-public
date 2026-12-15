@@ -47,6 +47,7 @@
 		AE84E670F0BD998DAB2F2295 /* PlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3C256135181FBB54D8BB3D7 /* PlayerBar.swift */; };
 		B210A810375076F0D846AE1D /* JestyLogo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5916A26CA1857FD63A743EBB /* JestyLogo.swift */; };
 		B515B8C6E934721A91EBC438 /* RadioView.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACC70DDDFF3C36D94D36BFF9 /* RadioView.swift */; };
+		B7991AE65391679CDEF99E3E /* PlaylistFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A47652D2AADF7236F2859C7 /* PlaylistFile.swift */; };
 		B909C44E2FA2C3EEDAD2CAC9 /* JestyAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31A64FBA4D6C32A48A336EEF /* JestyAPI.swift */; };
 		B96E576FADEA15EDC07F81A7 /* SharedPlaylistsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EC27AA3BB30D01DB1D39061 /* SharedPlaylistsView.swift */; };
 		C1665A3143CB778DA9C00098 /* MessagesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FABF49106DC3EFF8AEF8F4B /* MessagesStore.swift */; };
@@ -77,6 +78,7 @@
 		430138EB27BD224FA399C829 /* ArtistMatching.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistMatching.swift; sourceTree = "<group>"; };
 		5478CB33E582F58E710FD41D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5916A26CA1857FD63A743EBB /* JestyLogo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JestyLogo.swift; sourceTree = "<group>"; };
+		5A47652D2AADF7236F2859C7 /* PlaylistFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistFile.swift; sourceTree = "<group>"; };
 		5C5785D78B9D5102E0A6AEFE /* PartyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartyView.swift; sourceTree = "<group>"; };
 		5FABF49106DC3EFF8AEF8F4B /* MessagesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesStore.swift; sourceTree = "<group>"; };
 		61FA57AD376A9DC69476FE79 /* PlaybackClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackClock.swift; sourceTree = "<group>"; };
@@ -234,6 +236,7 @@
 				BF9D14A9DE54114FE8E5F3BD /* PlaybackCache.swift */,
 				61FA57AD376A9DC69476FE79 /* PlaybackClock.swift */,
 				E2BCE8FE1226D01C92F4E85A /* PlayerModel.swift */,
+				5A47652D2AADF7236F2859C7 /* PlaylistFile.swift */,
 				D091912399938D84A710336C /* Session.swift */,
 				FD4FE6400D641B7E91BC0EE2 /* ShareCoordinator.swift */,
 				8A74CD08F485E0301C2B8DF3 /* SharedPlaylistsStore.swift */,
@@ -351,6 +354,7 @@
 				AE84E670F0BD998DAB2F2295 /* PlayerBar.swift in Sources */,
 				071899D7AEF1DCCD1ABE059F /* PlayerModel.swift in Sources */,
 				5E7C6916CF088663487CE6CA /* PlaylistDetailView.swift in Sources */,
+				B7991AE65391679CDEF99E3E /* PlaylistFile.swift in Sources */,
 				F3B712CE7763B0AC4D070A9C /* PlaylistsView.swift in Sources */,
 				2021250C2A33DF4841DB989F /* ProfileView.swift in Sources */,
 				27173E9F34372812E5E56B5C /* PushNotifications.swift in Sources */,

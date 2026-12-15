@@ -4273,6 +4273,23 @@ button,
   color: var(--danger);
 }
 
+.account-item__who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account-reset {
+  align-items: center;
+}
+
+.account-reset code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  user-select: all;
+}
+
 /* ---------- Player Bar & Cross-Browser Range Sliders ---------- */
 
 .player-bar {
@@ -8116,6 +8133,22 @@ button,
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.share-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.share-export .text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .share-preview {

@@ -749,6 +749,23 @@ struct AccountProfile: Codable {
     let hasAvatar: Bool
 }
 
+/// One account as the admin list shows it.
+struct AdminUserSummary: Codable, Identifiable, Hashable {
+    let id: UUID
+    let username: String
+    let email: String?
+    let role: String
+    let createdAt: Date
+    let locked: Bool
+}
+
+/// The one-time password an admin reset produced for another account.
+struct AdminPasswordReset: Codable {
+    let userId: UUID
+    let username: String
+    let password: String
+}
+
 struct Invite: Codable, Identifiable, Hashable {
     let id: UUID
     let code: String

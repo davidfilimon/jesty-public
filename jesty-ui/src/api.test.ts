@@ -175,6 +175,29 @@ describe('song artwork and deletion API', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
+  it('adopts a pair another screen rotated while this request was in flight', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    const fetchMock = vi.fn()
+      .mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = refreshTokens('stale-refresh-token')
+    const rotated = {
+      userId: 'user-id',
+      username: 'david',
+      accessToken: 'rotated-access-token',
+      accessTokenExpiresAt: '2026-12-05T12:00:00Z',
+      refreshToken: 'rotated-refresh-token',
+      refreshTokenExpiresAt: '2027-03-05T12:00:00Z',
+      role: 'user' as const,
+    }
+    // Another tab stores its pair first; our own replay is refused afterwards.
+    rememberAuthTokens(rotated)
+    answer({ ok: false, status: 401, text: () => Promise.resolve('') })
+
+    await expect(pending).resolves.toEqual(rotated)
+  })
+
   it('sends where a play started when the caller knows', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 })
     vi.stubGlobal('fetch', fetchMock)

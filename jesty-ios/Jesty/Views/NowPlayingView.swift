@@ -6,8 +6,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var party: PartyStore
     @Environment(\.dismiss) private var dismiss
-    @State private var showLyrics = false
-    @State private var showQueueSheet = false
+    @State private var showLyricsSheet = false
     @State private var artistTarget: ArtistTarget?
 
     var body: some View {
@@ -66,12 +65,10 @@ struct NowPlayingView: View {
                                 Spacer(minLength: 10)
 
                                 if !player.isRadio {
-                                    lyricsToggle
-
-                                    if showLyrics {
-                                        LyricsSection(song: song, clock: player.clock)
-                                            .transition(.opacity.combined(with: .move(edge: .top)))
-                                    }
+                                    // The queue sits below the fold: the first screen
+                                    // stays clean and scrolling down reveals it.
+                                    QueueSection()
+                                        .padding(.top, 6)
                                 }
                             }
                             .frame(minHeight: proxy.size.height)
@@ -96,13 +93,14 @@ struct NowPlayingView: View {
         }
         .presentationDragIndicator(.hidden)
         .presentationDetents([.fraction(0.78)])
-        .sheet(isPresented: $showQueueSheet) {
-            QueueSheet()
-                .environmentObject(player)
-                .environmentObject(party)
+        .sheet(isPresented: $showLyricsSheet) {
+            if let song = player.currentSong {
+                LyricsSheet(song: song, clock: player.clock)
+                    .environmentObject(session)
+            }
         }
         .onChange(of: player.currentSong?.id) { _, _ in
-            showLyrics = false
+            showLyricsSheet = false
         }
     }
 
@@ -180,32 +178,6 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var lyricsToggle: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                showLyrics.toggle()
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "text.quote")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(showLyrics ? "Hide lyrics" : "Lyrics")
-                    .font(.footnote.weight(.semibold))
-            }
-            .foregroundStyle(showLyrics ? Theme.text : Theme.secondary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .background(
-                Capsule().fill(showLyrics ? Theme.surfaceElevated : Theme.surface)
-            )
-            .overlay(
-                Capsule().stroke(Theme.line, lineWidth: 0.5)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(showLyrics ? "Hide lyrics" : "Show lyrics")
-    }
-
     private var liveBadge: some View {
         HStack(spacing: 7) {
             Circle()
@@ -271,14 +243,14 @@ struct NowPlayingView: View {
                     }
 
                     Button {
-                        showQueueSheet = true
+                        showLyricsSheet = true
                     } label: {
-                        Image(systemName: "list.bullet")
+                        Image(systemName: "text.quote")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Theme.secondary)
                             .frame(width: 40, height: 44)
                     }
-                    .accessibilityLabel("Open queue")
+                    .accessibilityLabel("Show lyrics")
                 }
                 .foregroundStyle(Theme.text)
                 .buttonStyle(.plain)
@@ -287,9 +259,133 @@ struct NowPlayingView: View {
     }
 }
 
-private struct QueueSheet: View {
+/// The queue lives inside the Now Playing scroll, under the Queue button, so it
+/// reads like the lyrics used to and never covers the player.
+private struct QueueSection: View {
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var party: PartyStore
+
+    /// One row: a 42pt artwork plus symmetric vertical insets. The rows get an
+    /// explicit height and the List loses its own row spacing and content
+    /// margins, so the height given to the nested List is exact. Relying on the
+    /// List's default row metrics left the bottom rows clipped by a few points on
+    /// iOS versions that pad list rows differently.
+    private let artworkSize: CGFloat = 42
+    private let rowVerticalInset: CGFloat = 8
+    private var rowHeight: CGFloat { artworkSize + rowVerticalInset * 2 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Queue")
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                if !player.queue.isEmpty {
+                    Text("\(player.queueIndex + 1) of \(player.queue.count)")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+
+            // Up Next tuner: reshapes the radio tail from the playing track.
+            if !player.isRadio, player.currentSong != nil, party.isFollowing != true {
+                UpNextTunerRow()
+            }
+
+            if player.queue.isEmpty {
+                Text("The queue is empty. Play a song to fill it up.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+            } else {
+                List {
+                    ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, entry in
+                        let song = entry.song
+                        Button {
+                            Task { await player.playQueueIndex(index) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ArtworkView(songId: song.id, size: artworkSize)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(song.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(index == player.queueIndex ? Theme.accent : Theme.text)
+                                        .lineLimit(1)
+                                    Text(song.artist ?? "Unknown artist")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                if index == player.queueIndex {
+                                    Image(systemName: "speaker.wave.2.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.accent)
+                                }
+                            }
+                            .frame(height: artworkSize)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            // The playing track stays put; only what follows can be
+                            // swapped or dropped, and a guest's queue is the host's.
+                            if index != player.queueIndex, party.isFollowing != true {
+                                Button {
+                                    Task { await player.replaceInQueue(index) }
+                                } label: {
+                                    Label(
+                                        "Replace with another",
+                                        systemImage: "arrow.triangle.2.circlepath"
+                                    )
+                                }
+                                Button(role: .destructive) {
+                                    player.removeFromQueue(index)
+                                } label: {
+                                    Label("Remove from queue", systemImage: "minus.circle")
+                                }
+                            }
+                        }
+                        .listRowBackground(Theme.background)
+                        .listRowSeparatorTint(Theme.line)
+                        .listRowInsets(EdgeInsets(
+                            top: rowVerticalInset,
+                            leading: 0,
+                            bottom: rowVerticalInset,
+                            trailing: 0
+                        ))
+                    }
+                    .onMove { offsets, destination in
+                        guard let source = offsets.first else {
+                            return
+                        }
+                        player.moveQueueItem(from: source, to: destination)
+                    }
+                }
+                .listStyle(.plain)
+                .listRowSpacing(0)
+                .scrollContentBackground(.hidden)
+                .scrollDisabled(true)
+                .contentMargins(0, for: .scrollContent)
+                // A nested list needs its own height to show every row inside the
+                // outer scroll; every row is exactly artworkSize + 2 * rowVerticalInset.
+                .frame(height: CGFloat(player.queue.count) * rowHeight)
+                .environment(\.defaultMinListRowHeight, 0)
+                // Guests reorder through a party command; the host applies it
+                // and publishes the new queue, so the shared order stays single-writer.
+                .environment(\.editMode, .constant(.active))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Lyrics open over the player as a sheet, the way the queue used to.
+private struct LyricsSheet: View {
+    let song: Song
+    @ObservedObject var clock: PlaybackClock
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -298,95 +394,21 @@ private struct QueueSheet: View {
 
             VStack(spacing: 0) {
                 JestySheetHeader(
-                    title: "Queue",
-                    subtitle: player.queue.isEmpty
-                        ? "Nothing queued"
-                        : "\(player.queueIndex + 1) of \(player.queue.count)"
+                    title: "Lyrics",
+                    subtitle: song.artist.map { "\(song.title) · \($0)" } ?? song.title
                 ) {
                     dismiss()
                 }
 
-                // Up Next tuner: reshapes the radio tail from the playing track.
-                if !player.isRadio, player.currentSong != nil, party.isFollowing != true {
-                    UpNextTunerRow()
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 12)
-                }
-
-                if player.queue.isEmpty {
-                    EmptyStateView(
-                        icon: "list.bullet",
-                        title: "The queue is empty",
-                        message: "Play a song to fill it up."
-                    )
-                    .frame(maxHeight: .infinity)
-                } else {
-                    List {
-                        ForEach(Array(player.queue.enumerated()), id: \.element.id) { index, entry in
-                            let song = entry.song
-                            Button {
-                                Task { await player.playQueueIndex(index) }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ArtworkView(songId: song.id, size: 42)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(song.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(index == player.queueIndex ? Theme.accent : Theme.text)
-                                            .lineLimit(1)
-                                        Text(song.artist ?? "Unknown artist")
-                                            .font(.caption)
-                                            .foregroundStyle(Theme.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    if index == player.queueIndex {
-                                        Image(systemName: "speaker.wave.2.fill")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(Theme.accent)
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                // The playing track stays put; only what follows can be
-                                // swapped or dropped, and a guest's queue is the host's.
-                                if index != player.queueIndex, party.isFollowing != true {
-                                    Button {
-                                        Task { await player.replaceInQueue(index) }
-                                    } label: {
-                                        Label(
-                                            "Replace with another",
-                                            systemImage: "arrow.triangle.2.circlepath"
-                                        )
-                                    }
-                                    Button(role: .destructive) {
-                                        player.removeFromQueue(index)
-                                    } label: {
-                                        Label("Remove from queue", systemImage: "minus.circle")
-                                    }
-                                }
-                            }
-                            .listRowBackground(Theme.background)
-                            .listRowSeparatorTint(Theme.line)
-                        }
-                        .onMove { offsets, destination in
-                            guard let source = offsets.first else {
-                                return
-                            }
-                            player.moveQueueItem(from: source, to: destination)
-                        }
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    // Guests reorder through a party command; the host applies it
-                    // and publishes the new queue, so the shared order stays single-writer.
-                    .environment(\.editMode, .constant(.active))
+                ScrollView {
+                    LyricsSection(song: song, clock: clock, showsTitle: false)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 4)
+                        .padding(.bottom, 24)
                 }
             }
         }
-        .presentationDetents([.fraction(0.75), .large])
+        .presentationDetents([.fraction(0.6), .large])
         .presentationDragIndicator(.hidden)
     }
 }

@@ -15,6 +15,8 @@ struct SendToFriendSheet: View {
     @State private var isSending = false
     @State private var sent = false
     @State private var errorMessage: String?
+    @State private var playlistFileURL: URL?
+    @State private var playlistFileError: String?
 
     private var noteText: String? {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,6 +35,10 @@ struct SendToFriendSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     previewCard
+
+                    if case .playlist(_, _, _) = request.content {
+                        playlistFileRow
+                    }
 
                     if !selected.isEmpty {
                         chosenChips
@@ -94,6 +100,47 @@ struct SendToFriendSheet: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.hidden)
         .task(id: query) { await search() }
+        .task { await preparePlaylistFile() }
+    }
+
+    /// A playlist can also travel as a file: the other server imports the songs
+    /// it has and skips the rest.
+    @ViewBuilder
+    private var playlistFileRow: some View {
+        if let playlistFileURL {
+            ShareLink(item: playlistFileURL) {
+                Label("Save playlist file", systemImage: "doc.badge.arrow.up")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface)
+                    )
+            }
+            .buttonStyle(.plain)
+        } else if let playlistFileError {
+            Text(playlistFileError)
+                .font(.caption)
+                .foregroundStyle(Theme.accent)
+        }
+    }
+
+    private func preparePlaylistFile() async {
+        guard case .playlist(let id, _, _) = request.content, playlistFileURL == nil else {
+            return
+        }
+        do {
+            let details = try await session.authorized { api, token in
+                try await api.playlist(id: id, token: token)
+            }
+            playlistFileURL = try PlaylistFiles.writeTemporaryFile(
+                name: details.name,
+                songs: details.songs
+            )
+        } catch {
+            playlistFileError = "Could not prepare the playlist file. \(error.localizedDescription)"
+        }
     }
 
     private var canSend: Bool {

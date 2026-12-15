@@ -27,6 +27,9 @@ struct ProfileView: View {
 
     @State private var showCreateInvite = false
     @State private var newCode: String?
+    @State private var accounts: [AdminUserSummary] = []
+    @State private var resetBusyId: UUID?
+    @State private var passwordReset: AdminPasswordReset?
 
     @State private var requireInvite = false
     @State private var settingsLoaded = false
@@ -163,6 +166,7 @@ struct ProfileView: View {
                 updateSection
                 serverSection
                 invitesSection
+                accountsSection
             }
         }
     }
@@ -1221,6 +1225,136 @@ struct ProfileView: View {
             .frame(height: 0.5)
     }
 
+    private var accountsSection: some View {
+        JestySection("Accounts") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Reset a password for someone who forgot theirs. Their devices are signed out and the new password is shown once to pass along.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+
+                if let passwordReset {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("New password for \(passwordReset.username)")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                        HStack(spacing: 10) {
+                            Text(passwordReset.password)
+                                .font(.system(.subheadline, design: .monospaced).weight(.bold))
+                                .foregroundStyle(Theme.text)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 4)
+                            JestyIconButton(systemName: "doc.on.doc", help: "Copy password") {
+                                UIPasteboard.general.string = passwordReset.password
+                                notice = "Password copied."
+                            }
+                            ShareLink(item: passwordReset.password) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(Theme.text)
+                                    .frame(width: 36, height: 36)
+                                    .background(Circle().fill(Theme.surfaceElevated))
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Theme.accent.opacity(0.12))
+                    )
+                }
+
+                if accounts.isEmpty {
+                    Text("No other accounts yet.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(accounts) { user in
+                            accountRow(user)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func accountRow(_ user: AdminUserSummary) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(user.username)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                Text(accountDetail(user))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            if user.locked {
+                Text("Locked")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            if user.id != profile?.userId {
+                if resetBusyId == user.id {
+                    ProgressView()
+                        .tint(Theme.accent)
+                } else {
+                    Button("Reset") {
+                        Task { await resetPassword(for: user) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reset password for \(user.username)")
+                }
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.surface)
+        )
+    }
+
+    private func accountDetail(_ user: AdminUserSummary) -> String {
+        var parts: [String] = []
+        let email = user.email.flatMap { $0.isEmpty ? nil : $0 } ?? "No email"
+        parts.append(email)
+        parts.append(user.role == "admin" ? "Administrator" : "User")
+        if user.id == profile?.userId {
+            parts.append("that is you")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func resetPassword(for user: AdminUserSummary) async {
+        resetBusyId = user.id
+        errorMessage = nil
+        notice = nil
+        do {
+            let reset = try await session.authorized { api, token in
+                try await api.resetUserPassword(userId: user.id, token: token)
+            }
+            passwordReset = reset
+            if let index = accounts.firstIndex(where: { $0.id == user.id }) {
+                let current = accounts[index]
+                accounts[index] = AdminUserSummary(
+                    id: current.id,
+                    username: current.username,
+                    email: current.email,
+                    role: current.role,
+                    createdAt: current.createdAt,
+                    locked: false
+                )
+            }
+            notice = "Password reset for \(reset.username)."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        resetBusyId = nil
+    }
+
     private func load() async {
         if let userId = session.tokens?.userId {
             ArtworkStore.shared.clearAvatar(userId)
@@ -1236,6 +1370,9 @@ struct ProfileView: View {
             if fetched.role == "admin" {
                 invites = (try? await session.authorized { api, token in
                     try await api.invites(token: token)
+                }) ?? []
+                accounts = (try? await session.authorized { api, token in
+                    try await api.adminUsers(token: token)
                 }) ?? []
 
                 if let settings = try? await session.authorized({ api, token in

@@ -415,6 +415,23 @@ exec "$(command -v dotnet)" Jesty.Music.Api.dll
 WRAPPER
 chmod 750 "$APP_DIR/run-server.sh"
 
+# Resets one account's password from the server console when it is forgotten.
+# It reads the same .env as the service and never starts the web host.
+cat >"$APP_DIR/reset-password.sh" <<WRAPPER
+#!/bin/sh
+set -eu
+set -a
+. "$ENV_FILE"
+set +a
+export ConnectionStrings__Default="Host=127.0.0.1;Port=5432;Database=jesty;Username=jesty;Password=\${POSTGRES_PASSWORD}"
+export Music__Root="\${Music__Root:-$MUSIC_DIR}"
+export HOME="$DATA_DIR"
+export XDG_CACHE_HOME="$DATA_DIR/.cache"
+cd "$APP_DIR/publish"
+exec "$(command -v dotnet)" Jesty.Music.Api.dll --reset-password "\$@"
+WRAPPER
+chmod 750 "$APP_DIR/reset-password.sh"
+
 # The code and config stay root-owned; the service user only needs to read and
 # execute them. The music and cache files live in DATA_DIR, which stays
 # writable by the service.
@@ -423,6 +440,7 @@ chown -R "$SERVICE_USER:$SERVICE_USER" "$DATA_DIR"
 chmod -R go-w "$APP_DIR"
 chmod 750 "$APP_DIR"
 chmod 750 "$APP_DIR/run-server.sh"
+chmod 750 "$APP_DIR/reset-password.sh"
 chown "root:$SERVICE_USER" "$ENV_FILE"
 chmod 640 "$ENV_FILE"
 

@@ -1,11 +1,17 @@
 import Foundation
 
+/// Requests fail fast so a server that is down falls back to the downloaded
+/// library in seconds instead of waiting half a minute.
+private let defaultRequestTimeout: TimeInterval = 8
+/// Uploads and library rescans can legitimately take a while.
+private let longRequestTimeout: TimeInterval = 120
+
 enum APIError: LocalizedError {
     case http(status: Int, message: String?)
     /// A connection-level failure (DNS, TLS, timeout) with a message written for
     /// the person holding the phone rather than the raw `NSURLError` code.
-    /// `offline` is true only for codes that mean the device cannot reach the
-    /// server, so a cancelled or timed-out request does not look like offline.
+    /// `offline` is true for codes that mean the device cannot reach the server
+    /// (including a timeout), so the library falls back to its downloaded copy.
     case transport(String, offline: Bool)
     case encoding
 
@@ -562,7 +568,12 @@ struct JestyAPI {
     }
 
     func scanLibrary(token: String) async throws -> ScanResult {
-        let data = try await send("/api/songs/scan", method: "POST", token: token)
+        let data = try await send(
+            "/api/songs/scan",
+            method: "POST",
+            token: token,
+            timeout: longRequestTimeout
+        )
         return try JestyJSON.decoder.decode(ScanResult.self, from: data)
     }
 
@@ -620,7 +631,8 @@ struct JestyAPI {
             method: "POST",
             token: token,
             body: body,
-            contentType: "multipart/form-data; boundary=\(boundary)"
+            contentType: "multipart/form-data; boundary=\(boundary)",
+            timeout: longRequestTimeout
         )
         return try JestyJSON.decoder.decode(ScanResult.self, from: data)
     }
@@ -712,6 +724,21 @@ struct JestyAPI {
 
     func revokeInvite(id: UUID, token: String) async throws {
         _ = try await send("/api/invites/\(id.uuidString)", method: "DELETE", token: token)
+    }
+
+    /// Admin-only account list and password reset for a forgotten password.
+    func adminUsers(token: String) async throws -> [AdminUserSummary] {
+        let data = try await send("/api/admin/users", token: token)
+        return try JestyJSON.decoder.decode([AdminUserSummary].self, from: data)
+    }
+
+    func resetUserPassword(userId: UUID, token: String) async throws -> AdminPasswordReset {
+        let data = try await send(
+            "/api/admin/users/\(userId.uuidString)/reset-password",
+            method: "POST",
+            token: token
+        )
+        return try JestyJSON.decoder.decode(AdminPasswordReset.self, from: data)
     }
 
     func serverSettings(token: String) async throws -> ServerSettings {
@@ -903,10 +930,11 @@ struct JestyAPI {
     func addSongToPlaylist(
         playlistId: UUID,
         songId: UUID,
-        token: String
+        token: String,
+        allowDuplicate: Bool = false
     ) async throws {
         _ = try await send(
-            "/api/playlists/\(playlistId.uuidString)/songs/\(songId.uuidString)?allowDuplicate=false",
+            "/api/playlists/\(playlistId.uuidString)/songs/\(songId.uuidString)?allowDuplicate=\(allowDuplicate)",
             method: "PUT",
             token: token
         )
@@ -964,7 +992,8 @@ struct JestyAPI {
         token: String,
         fileName: String,
         contentType: String,
-        data: Data
+        data: Data,
+        timeout: TimeInterval = longRequestTimeout
     ) async throws -> Data {
         let boundary = "JestyBoundary-\(UUID().uuidString)"
         var body = Data()
@@ -978,7 +1007,8 @@ struct JestyAPI {
             method: method,
             token: token,
             body: body,
-            contentType: "multipart/form-data; boundary=\(boundary)"
+            contentType: "multipart/form-data; boundary=\(boundary)",
+            timeout: timeout
         )
     }
 
@@ -988,7 +1018,8 @@ struct JestyAPI {
         token: String? = nil,
         body: Data? = nil,
         contentType: String? = nil,
-        headers: [String: String]? = nil
+        headers: [String: String]? = nil,
+        timeout: TimeInterval = defaultRequestTimeout
     ) async throws -> Data {
         guard let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
             throw APIError.encoding
@@ -996,7 +1027,7 @@ struct JestyAPI {
 
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.timeoutInterval = 30
+        request.timeoutInterval = timeout
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
@@ -1031,12 +1062,13 @@ struct JestyAPI {
         return data
     }
 
-    /// True only when the device cannot reach the server at all. A timeout or a
-    /// cancelled request says nothing about connectivity.
+    /// True when the request could not reach the server: no connectivity, lost
+    /// connection, DNS failure or a timeout. A cancelled request says nothing
+    /// about connectivity.
     private static func isOffline(code: URLError.Code) -> Bool {
         switch code {
         case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost,
-             .cannotFindHost, .dnsLookupFailed:
+             .cannotFindHost, .dnsLookupFailed, .timedOut:
             return true
         default:
             return false

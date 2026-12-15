@@ -418,7 +418,9 @@ public sealed class ServerSyncService(
             {
                 job.Total = match.RemoteCount;
                 job.Processed = match.RemoteCount - match.Pending.Count;
-                job.Skipped = match.Duplicates.Count;
+                // Everything not pending is already here: either pulled before or
+                // matched to a local copy by title and artist.
+                job.Skipped = match.RemoteCount - match.Pending.Count;
             }
 
             var root = LibraryLocation.CurrentRoot(configuration, environment);

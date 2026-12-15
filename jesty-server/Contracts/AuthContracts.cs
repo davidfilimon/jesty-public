@@ -76,3 +76,18 @@ public sealed record AuthTokens(
     string RefreshToken,
     DateTimeOffset RefreshTokenExpiresAt,
     string Role);
+
+/// <summary>One account as the admin list shows it.</summary>
+public sealed record AdminUserSummary(
+    Guid Id,
+    string Username,
+    string? Email,
+    string Role,
+    DateTimeOffset CreatedAt,
+    bool Locked);
+
+/// <summary>The one-time password an admin reset produced for another account.</summary>
+public sealed record AdminPasswordResetResponse(
+    Guid UserId,
+    string Username,
+    string Password);

@@ -209,6 +209,45 @@ tailscale serve status
 - Five wrong passwords lock an account for five minutes (login also has an
   IP rate limit).
 
+### Forgot the password
+
+There is no email recovery because the server is self-hosted. There are two ways
+to reset a password:
+
+- **Another listener forgot theirs:** an admin opens **Profile → Server →
+  Accounts** in the web/desktop app and presses **Reset password**. The server
+  generates a one-time password, clears any login lockout and signs that
+  account out everywhere; the admin copies the password and passes it on. The
+  listener can change it from their own account settings afterwards.
+- **The admin forgot theirs, or nobody can sign in:** reset any account
+  (including the admin) from the server console, whether the service is running
+  or not:
+
+```bash
+sudo /opt/jesty/reset-password.sh <username-or-email>
+```
+
+The script reads the same `.env` as the service, sets a new password, clears
+the login lockout and signs every session of that account out. Without
+`--password` it prints a freshly generated password once:
+
+```bash
+sudo /opt/jesty/reset-password.sh admin
+# Password updated for 'admin'. Every session of that account was signed out.
+# New password: XxXxXxXxXxXxXxXxXx
+```
+
+Or pick the password yourself (12–1024 characters):
+
+```bash
+sudo /opt/jesty/reset-password.sh admin --password 'a long new password'
+```
+
+`scripts/install.sh` (and `--update`) installs the wrapper at
+`/opt/jesty/reset-password.sh`. From a checkout, run the same command with the
+API's environment (`ConnectionStrings__Default`, `Jwt__SigningKey`):
+`dotnet run --project jesty-server -- --reset-password admin`.
+
 ### Admin panel
 
 The API serves a self-contained admin panel at `http://<host>:5080/` (it

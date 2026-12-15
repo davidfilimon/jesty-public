@@ -147,6 +147,7 @@ import { HomeView } from './HomeView'
 import { MessagesView } from './MessagesView'
 import { QuickChat } from './QuickChat'
 import { ShareDialog, type ShareTarget } from './ShareDialog'
+import { matchPlaylistSongs, parsePlaylistFile } from './playlistFile'
 import { formatReleaseDate, useReleaseNotifications } from './notifications'
 import { AlbumDialog, type AlbumView } from './AlbumDialog'
 import { SimilarSongsDialog } from './SimilarSongsDialog'
@@ -1306,6 +1307,8 @@ function LibraryScreen({
   offlineMode,
   error,
   actionError,
+  playlistNotice,
+  onDismissPlaylistNotice,
   query,
   setQuery,
   onRefresh,
@@ -1313,6 +1316,7 @@ function LibraryScreen({
   onLogout,
   onSelectCollection,
   onCreatePlaylist,
+  onImportPlaylist,
   onImportSongs,
   onDeleteSong,
   onUpdateSong,
@@ -1408,6 +1412,7 @@ function LibraryScreen({
   offlineMode: boolean
   error: string
   actionError: string
+  playlistNotice: string
   query: string
   setQuery: (query: string) => void
   onRefresh: () => void
@@ -1415,6 +1420,7 @@ function LibraryScreen({
   onLogout: () => void
   onSelectCollection: (collection: string) => void
   onCreatePlaylist: (name: string) => Promise<void>
+  onImportPlaylist: (file: File) => Promise<void>
   onImportSongs: (files: File[]) => Promise<boolean>
   onDeleteSong: (songId: string) => Promise<boolean>
   onUpdateSong: (songId: string, edit: SongEdit) => Promise<void>
@@ -1447,6 +1453,7 @@ function LibraryScreen({
   playlistCoverVersion: number
   onClearActionError: () => void
   onSetActionError: (message: string) => void
+  onDismissPlaylistNotice: () => void
   onPlaySong: (song: Song, queue: Song[], queueName: string, queueIndex: number, seedRadio?: boolean) => void
   onPlayNextInQueue: (song: Song) => void
   onAddToQueue: (song: Song) => void
@@ -3350,6 +3357,24 @@ function LibraryScreen({
           <div className="sidebar-section">
             <div className="sidebar-section__head">
               <span className="sidebar-section__label">Playlists</span>
+              <label
+                className="icon-button sidebar-section__action"
+                title="Import a playlist file"
+              >
+                <Icon name="upload" size={15} />
+                <span className="sr-only">Import a playlist file</span>
+                <input
+                  accept=".json,.txt,application/json,text/plain"
+                  aria-label="Import a playlist file"
+                  className="sr-only"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (file) void onImportPlaylist(file)
+                  }}
+                  type="file"
+                />
+              </label>
               <button
                 className="icon-button sidebar-section__action"
                 type="button"
@@ -4282,6 +4307,14 @@ function LibraryScreen({
               <div className="notice notice--error" role="alert">
                 <span>{actionError || error}</span>
                 {error && <button className="text-button" type="button" onClick={onRefresh}>Try again</button>}
+              </div>
+            )}
+            {playlistNotice && (
+              <div className="notice" role="status">
+                <span>{playlistNotice}</span>
+                <button className="text-button" type="button" onClick={onDismissPlaylistNotice}>
+                  Dismiss
+                </button>
               </div>
             )}
 
@@ -5600,6 +5633,7 @@ function App() {
   const [libraryError, setLibraryError] = useState('')
   const [offlineMode, setOfflineMode] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [playlistNotice, setPlaylistNotice] = useState('')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const [authMode, setAuthMode] = useState<AuthMode>('login')
@@ -5616,6 +5650,10 @@ function App() {
   const [shuffleEnabled, setShuffleEnabled] = useState(false)
   // The unshuffled order, kept so turning shuffle off can restore it.
   const originalQueueRef = useRef<Song[]>([])
+  // Songs the listener queued with "Play next", in the order they were picked.
+  // A new pick lands after that lane and before the rest of the queue, so
+  // repeated picks play in the order asked for instead of last-in first-out.
+  const playNextLaneRef = useRef<string[]>([])
   const [playbackUrl, setPlaybackUrl] = useState('')
   const [playbackRevision, setPlaybackRevision] = useState(0)
   const [playbackBusy, setPlaybackBusy] = useState(false)
@@ -5663,6 +5701,7 @@ function App() {
     setPlaybackQueue([])
     setPlaybackQueueIndex(-1)
     setPlaybackQueueName('Your library')
+    playNextLaneRef.current = []
     setRadioStation(null)
     setShuffleEnabled(false)
     setOfflineMode(false)
@@ -6468,6 +6507,35 @@ function App() {
     }
   }
 
+  /** Rebuilds a playlist from a portable file, keeping only the songs this server has. */
+  async function handleImportPlaylistFile(file: File) {
+    setActionError('')
+    setPlaylistNotice('')
+    try {
+      const text = await file.text()
+      const fallbackName = file.name.replace(/\.[^.]+$/, '') || 'Imported playlist'
+      const parsed = parsePlaylistFile(text, fallbackName)
+      const { songs: matched, missing } = matchPlaylistSongs(parsed, songs)
+      if (matched.length === 0) {
+        setActionError(`No song from “${parsed.name}” is in this library.`)
+        return
+      }
+      const created = await withFreshAccessToken((accessToken) =>
+        createPlaylist(accessToken, parsed.name))
+      for (const song of matched) {
+        await withFreshAccessToken((accessToken) =>
+          addSongToPlaylist(accessToken, created.id, song.id, true))
+      }
+      await refreshCollections()
+      setActiveCollection(created.id)
+      setPlaylistNotice(missing.length === 0
+        ? `Imported “${parsed.name}” with ${matched.length} song${matched.length === 1 ? '' : 's'}.`
+        : `Imported “${parsed.name}” with ${matched.length} of ${parsed.songs.length} songs; ${missing.length} not in this library.`)
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not import that playlist file.')
+    }
+  }
+
   async function handleDeletePlaylist(playlistId: string) {
     setActionError('')
     try {
@@ -6837,6 +6905,7 @@ function App() {
     seedRadio = true,
   ) {
     originalQueueRef.current = queue
+    playNextLaneRef.current = []
     // A new queue starts here, so anything the radio added earlier is forgotten.
     radioReasonsRef.current.clear()
     radioGenerationRef.current += 1
@@ -6878,6 +6947,7 @@ function App() {
   async function handleShufflePlay(queue: Song[], queueName: string) {
     if (queue.length === 0) return
     originalQueueRef.current = queue
+    playNextLaneRef.current = []
     radioReasonsRef.current.clear()
     radioGenerationRef.current += 1
     radioAppendRef.current = null
@@ -6925,6 +6995,7 @@ function App() {
     radioReasonsRef.current.clear()
     radioGenerationRef.current += 1
     radioAppendRef.current = null
+    playNextLaneRef.current = []
     writeRadioMode(false)
     radioSeedRef.current = null
     radioStartedAtRef.current = null
@@ -7055,6 +7126,7 @@ function App() {
     radioGenerationRef.current += 1
     radioAppendRef.current = null
     if (!shuffleEnabled) originalQueueRef.current = kept
+    playNextLaneRef.current = []
     writeQueue(kept)
     writeQueueIndex(kept.length - 1)
 
@@ -7079,6 +7151,7 @@ function App() {
           if (restoredIndex >= 0) setPlaybackQueueIndex(restoredIndex)
         }
       }
+      playNextLaneRef.current = []
       setShuffleEnabled(false)
       return
     }
@@ -7092,6 +7165,7 @@ function App() {
       : playbackQueue
     setPlaybackQueue(currentEntry ? [currentEntry, ...shuffleSongs(rest)] : shuffleSongs(playbackQueue))
     setPlaybackQueueIndex(0)
+    playNextLaneRef.current = []
     setShuffleEnabled(true)
   }
 
@@ -7119,10 +7193,26 @@ function App() {
     if (!current || current.id === song.id) return
 
     // Move the track instead of adding a duplicate: drop any existing entry and
-    // insert it right after the song that is playing.
+    // insert it at the end of the play-next lane, so picks made one after the
+    // other play in the order they were asked for and still ahead of the queue.
     const before = queue.slice(0, index).filter((item) => item.id !== song.id)
     const after = queue.slice(index + 1).filter((item) => item.id !== song.id)
-    const nextQueue = [...before, current, song, ...after]
+    const lane = playNextLaneRef.current.filter(
+      (id) => id !== song.id && after.some((item) => item.id === id),
+    )
+    const laneIds = new Set(lane)
+    let queuedNext = 0
+    while (queuedNext < after.length && laneIds.has(after[queuedNext]!.id)) {
+      queuedNext += 1
+    }
+    const nextQueue = [
+      ...before,
+      current,
+      ...after.slice(0, queuedNext),
+      song,
+      ...after.slice(queuedNext),
+    ]
+    playNextLaneRef.current = [...lane, song.id]
     writeQueue(nextQueue)
     writeQueueIndex(before.length)
     if (!shuffleEnabled) originalQueueRef.current = nextQueue
@@ -7141,8 +7231,10 @@ function App() {
 
     const before = queue.slice(0, index).filter((item) => item.id !== song.id)
     const after = queue.slice(index + 1).filter((item) => item.id !== song.id)
-    // Appending must not disturb the radio tail that is already queued.
+    // Appending must not disturb the radio tail that is already queued, and a
+    // track moved to the end is no longer part of the play-next lane.
     const nextQueue = [...before, current, ...after, song]
+    playNextLaneRef.current = playNextLaneRef.current.filter((id) => id !== song.id)
     writeQueue(nextQueue)
     writeQueueIndex(before.length)
     if (!shuffleEnabled) originalQueueRef.current = nextQueue
@@ -7189,6 +7281,7 @@ function App() {
     radioSeedRef.current = null
     radioStartedAtRef.current = null
     radioAvoidRef.current = []
+    playNextLaneRef.current = []
     writeQueue(nextQueue)
     writeQueueIndex(index)
     setPlaybackQueueName(name)
@@ -7455,6 +7548,8 @@ function App() {
       {desktopShell && <WindowDragRegion />}
       <LibraryScreen
         actionError={actionError}
+        playlistNotice={playlistNotice}
+        onDismissPlaylistNotice={() => setPlaylistNotice('')}
         activeCollection={activeCollection}
         currentSong={currentSong}
         duplicateBusy={duplicateBusy}
@@ -7481,6 +7576,7 @@ function App() {
         onCancelDuplicate={() => setDuplicatePrompt(null)}
         onConfirmDuplicate={() => void handleConfirmDuplicate()}
         onCreatePlaylist={handleCreatePlaylist}
+        onImportPlaylist={handleImportPlaylistFile}
         onDeletePlaylist={(playlistId) => void handleDeletePlaylist(playlistId)}
         onLeavePlaylist={(playlistId) => void handleLeavePlaylist(playlistId)}
         onSetPlaylistVisibility={(playlistId, isPublic) =>

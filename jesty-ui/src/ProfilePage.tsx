@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import type { AccountProfile, AudioAnalysisStatus, GenreLookupStatus, WithAccessToken } from './api'
 import { InviteManager } from './InviteManager'
+import { AccountManagerCard } from './AccountManagerCard'
 import { Avatar } from './Avatar'
 import { Icon, type IconName } from './Icon'
 import { ServerUpdateCard } from './ServerUpdateCard'
@@ -320,6 +321,10 @@ export function ProfilePage({
                   onCodeCreated={() => setInvitesVersion((version) => version + 1)}
                 />
                 <InviteManager key={invitesVersion} withAccessToken={withAccessToken} />
+                <AccountManagerCard
+                  withAccessToken={withAccessToken}
+                  currentUserId={profile.userId}
+                />
               </>
             )}
           </div>

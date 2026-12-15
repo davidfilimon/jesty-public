@@ -487,6 +487,38 @@ export function revokeInvite(accessToken: string, inviteId: string): Promise<voi
   })
 }
 
+/** One account as the admin list shows it. */
+export interface AdminUserSummary {
+  id: string
+  username: string
+  email: string | null
+  role: UserRole
+  createdAt: string
+  locked: boolean
+}
+
+/** The one-time password an admin reset produced for another account. */
+export interface AdminPasswordReset {
+  userId: string
+  username: string
+  password: string
+}
+
+/** Admin-only account list and password reset for someone who forgot theirs. */
+export function getAdminUsers(accessToken: string): Promise<AdminUserSummary[]> {
+  return request('/api/admin/users', authorizedRequest(accessToken))
+}
+
+export function resetUserPassword(
+  accessToken: string,
+  userId: string,
+): Promise<AdminPasswordReset> {
+  return request(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+    ...authorizedRequest(accessToken),
+    method: 'POST',
+  })
+}
+
 export function getServerSettings(accessToken: string): Promise<ServerSettings> {
   return request('/api/server/settings', authorizedRequest(accessToken))
 }
@@ -1103,6 +1135,15 @@ export function refreshTokens(refreshToken: string): Promise<AuthTokens> {
     .then((tokens) => {
       currentTokens = tokens
       return tokens
+    })
+    .catch((error: unknown) => {
+      // Another screen may have rotated the pair while this request was in flight
+      // (its token is stored before ours is answered). That pair works, so adopt it
+      // instead of signing this screen out for a token it no longer holds.
+      if (currentTokens && currentTokens.refreshToken !== refreshToken) {
+        return currentTokens
+      }
+      throw error
     })
     .finally(() => refreshRequests.delete(refreshToken))
   refreshRequests.set(refreshToken, request$)

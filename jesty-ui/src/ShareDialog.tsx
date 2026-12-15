@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   getArtist,
+  getPlaylist,
   searchUsers,
   sendChatMessage,
   type PlaylistSummary,
@@ -12,6 +13,7 @@ import { Avatar } from './Avatar'
 import { CoverArt } from './CoverArt'
 import { PlaylistCover } from './PlaylistCover'
 import { Icon } from './Icon'
+import { playlistFileName, serializePlaylistFile } from './playlistFile'
 
 export type ShareTarget =
   | { kind: 'song'; song: Song }
@@ -65,6 +67,8 @@ export function ShareDialog({
   const [error, setError] = useState('')
   const [sent, setSent] = useState(false)
   const [artistPhoto, setArtistPhoto] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
   const cover = targetCover(target)
   const artistName = target.kind === 'artist' ? target.artist : null
@@ -130,6 +134,32 @@ export function ShareDialog({
 
   function removeRecipient(userId: string) {
     setSelected((current) => current.filter((row) => row.userId !== userId))
+  }
+
+  /** Saves the playlist as a plain file another server can import. */
+  async function downloadPlaylistFile() {
+    if (target.kind !== 'playlist' || exporting) return
+    setExporting(true)
+    setExportError('')
+    try {
+      const details = await getPlaylist(accessToken, target.playlist.id)
+      const file = serializePlaylistFile(details)
+      const blob = new Blob([file], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = playlistFileName(details.name)
+      document.body.append(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    } catch (cause) {
+      setExportError(cause instanceof Error
+        ? cause.message
+        : 'Could not prepare the playlist file.')
+    } finally {
+      setExporting(false)
+    }
   }
 
   async function send(event: FormEvent) {
@@ -236,6 +266,22 @@ export function ShareDialog({
               <span>{targetLabel(target)}</span>
             </span>
           </div>
+
+          {target.kind === 'playlist' && (
+            <p className="share-export">
+              <button
+                className="text-button"
+                type="button"
+                disabled={exporting}
+                onClick={() => void downloadPlaylistFile()}
+              >
+                <Icon name="download" size={14} />
+                {exporting ? 'Preparing the file…' : 'Download playlist file'}
+              </button>
+              <span> Import it on another server to copy the songs it has.</span>
+            </p>
+          )}
+          {exportError && <p className="share-dialog__error" role="alert">{exportError}</p>}
 
           {selected.length > 0 && (
             <div className="share-chosen" aria-label="Recipients">

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PlaylistsView: View {
     @EnvironmentObject private var session: Session
@@ -6,17 +7,18 @@ struct PlaylistsView: View {
     @EnvironmentObject private var offline: OfflineStore
 
     @State private var showCreate = false
+    @State private var showImporter = false
+    @State private var importNotice: String?
+    @State private var importError: String?
     @State private var pendingDelete: PlaylistSummary?
     @StateObject private var shared = SharedPlaylistsStore()
     @State private var selectedShared: SharedPlaylistInfo?
     @State private var path: [PlaylistSummary] = []
 
-    /// While offline, a playlist downloaded after the last library sync still
-    /// needs to appear in the list.
+    /// Downloaded playlists are always merged into the server list, so they keep
+    /// showing up when the server is down, when it answers with an older or
+    /// partial list, or when the list comes from the on-device cache.
     private var visiblePlaylists: [PlaylistSummary] {
-        guard library.isOffline else {
-            return library.playlists
-        }
         let downloaded = offline.playlists.map(\.summary)
         let downloadedIds = Set(downloaded.map(\.id))
         return downloaded + library.playlists.filter { !downloadedIds.contains($0.id) }
@@ -29,6 +31,9 @@ struct PlaylistsView: View {
                     title: "Playlists",
                     subtitle: "\(visiblePlaylists.count) \(visiblePlaylists.count == 1 ? "playlist" : "playlists")"
                 ) {
+                    JestyIconButton(systemName: "square.and.arrow.down", help: "Import a playlist file") {
+                        showImporter = true
+                    }
                     JestyIconButton(systemName: "plus", help: "New playlist") {
                         showCreate = true
                     }
@@ -37,6 +42,24 @@ struct PlaylistsView: View {
                 }
 
                 content
+
+                if let importNotice {
+                    Text(importNotice)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
+
+                if let importError {
+                    Text(importError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
 
                 if library.isOffline {
                     Text("Offline — downloaded playlists still play. Reconnect to refresh the list.")
@@ -67,6 +90,12 @@ struct PlaylistsView: View {
             .task {
                 await shared.load(session: session)
             }
+            .fileImporter(
+                isPresented: $showImporter,
+                allowedContentTypes: [.json, .plainText]
+            ) { result in
+                handleImport(result)
+            }
             .alert(
                 "Delete \(pendingDelete?.name ?? "playlist")?",
                 isPresented: Binding(
@@ -91,6 +120,58 @@ struct PlaylistsView: View {
             } message: {
                 Text("This also removes its downloaded copy from this phone, if there is one.")
             }
+        }
+    }
+
+    /// Rebuilds a playlist from a portable file, keeping only the songs this
+    /// server has so a playlist can travel between servers.
+    private func handleImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .failure:
+            importNotice = nil
+            importError = "Could not open that file."
+        case .success(let url):
+            Task { await importPlaylist(from: url) }
+        }
+    }
+
+    private func importPlaylist(from url: URL) async {
+        importNotice = nil
+        importError = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let file = try PlaylistFiles.parse(
+                data,
+                fallbackName: url.deletingPathExtension().lastPathComponent
+            )
+            let match = PlaylistFiles.match(file, library: library.songs)
+            guard !match.songs.isEmpty else {
+                importError = "No song from “\(file.name)” is in this library."
+                return
+            }
+            let created = try await session.authorized { api, token in
+                try await api.createPlaylist(name: file.name, token: token)
+            }
+            for song in match.songs {
+                _ = try await session.authorized { api, token in
+                    try await api.addSongToPlaylist(
+                        playlistId: created.id,
+                        songId: song.id,
+                        token: token,
+                        allowDuplicate: true
+                    )
+                }
+            }
+            await library.refresh(session: session)
+            importNotice = match.missing.isEmpty
+                ? "Imported “\(file.name)” with \(match.songs.count) songs."
+                : "Imported \(match.songs.count) of \(file.songs.count) songs; \(match.missing.count) not in this library."
+        } catch {
+            importError = error.localizedDescription
         }
     }
 

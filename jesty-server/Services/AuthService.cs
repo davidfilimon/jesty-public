@@ -381,6 +381,63 @@ public sealed class AuthService(
         return CreateTokenResponse(user, refreshToken, plainRefreshToken);
     }
 
+    /// <summary>The account list an admin sees on the server tab.</summary>
+    public async Task<IReadOnlyList<AdminUserSummary>> ListUsersAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var users = await database.Users
+            .AsNoTracking()
+            .OrderBy(user => user.Username)
+            .ToListAsync(cancellationToken);
+        return users
+            .Select(user => new AdminUserSummary(
+                user.Id,
+                user.Username,
+                user.Email,
+                user.Role,
+                user.CreatedAt,
+                user.LockoutEnd is { } lockoutEnd && lockoutEnd > now))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Gives another account a fresh one-time password and signs its existing
+    /// sessions out. The admin reads the password once and shares it with the
+    /// listener; they can change it from their own account page afterwards.
+    /// </summary>
+    public async Task<AdminPasswordResetResponse?> ResetUserPasswordAsync(
+        Guid actorUserId,
+        Guid targetUserId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actorUserId == targetUserId)
+        {
+            throw new ArgumentException(
+                "Change your own password from your account settings.");
+        }
+
+        var target = await database.Users
+            .AsNoTracking()
+            .SingleOrDefaultAsync(user => user.Id == targetUserId, cancellationToken);
+        if (target is null)
+        {
+            return null;
+        }
+
+        var result = await PasswordResetCommand.ResetAsync(
+            database,
+            target.Username,
+            password: null,
+            cancellationToken);
+        return result.GeneratedPassword is null
+            ? null
+            : new AdminPasswordResetResponse(
+                target.Id,
+                target.Username,
+                result.GeneratedPassword);
+    }
+
     public async Task<AuthTokens?> LoginAsync(
         LoginRequest request,
         CancellationToken cancellationToken = default)

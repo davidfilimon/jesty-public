@@ -637,6 +637,66 @@ public sealed class AuthServiceTests
         Assert.Empty(await service.ListInvitesAsync());
     }
 
+    [Fact]
+    public async Task AdminReset_GivesTheOtherAccountAWorkingOneTimePassword()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var admin = await service.RegisterAsync(
+            new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
+        var listener = await service.RegisterAsync(
+            new RegisterRequest("listener", "listener@example.com", "another-correct-password"));
+
+        var reset = await service.ResetUserPasswordAsync(admin!.UserId, listener!.UserId);
+
+        Assert.NotNull(reset);
+        Assert.Equal("listener", reset!.Username);
+        Assert.True(reset.Password.Length >= 12);
+        // The old password stops working; the one shown to the admin signs in.
+        Assert.Null(await service.LoginAsync(
+            new LoginRequest("listener", "another-correct-password")));
+        var signedIn = await service.LoginAsync(new LoginRequest("listener", reset.Password));
+        Assert.NotNull(signedIn);
+        Assert.Equal(listener.UserId, signedIn!.UserId);
+        // Every session the listener had before is gone.
+        Assert.Null(await service.RefreshAsync(new RefreshRequest(listener.RefreshToken)));
+        // The admin's own session is untouched.
+        Assert.NotNull(await service.RefreshAsync(new RefreshRequest(admin.RefreshToken)));
+    }
+
+    [Fact]
+    public async Task AdminReset_RejectsSelfAndUnknownAccounts()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var admin = await service.RegisterAsync(
+            new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => service.ResetUserPasswordAsync(admin!.UserId, admin.UserId));
+        Assert.Null(await service.ResetUserPasswordAsync(admin!.UserId, Guid.NewGuid()));
+    }
+
+    [Fact]
+    public async Task ListUsers_ReportsLockedAccounts()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        await service.RegisterAsync(
+            new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
+        var listener = await service.RegisterAsync(
+            new RegisterRequest("listener", "listener@example.com", "another-correct-password"));
+        var user = await database.Users.SingleAsync(item => item.Id == listener!.UserId);
+        user.LockoutEnd = DateTimeOffset.UtcNow.AddMinutes(5);
+        await database.SaveChangesAsync();
+
+        var users = await service.ListUsersAsync();
+
+        Assert.Equal(new[] { "listener", "owner" }, users.Select(item => item.Username).ToArray());
+        Assert.True(users.Single(item => item.Id == listener!.UserId).Locked);
+        Assert.False(users.Single(item => item.Username == "owner").Locked);
+    }
+
     private static MusicDbContext CreateDatabase() =>
         new(new DbContextOptionsBuilder<MusicDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())

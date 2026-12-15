@@ -86,6 +86,14 @@ var connectionString = builder.Configuration.GetConnectionString("Default")
     ?? throw new InvalidOperationException(
         "Set ConnectionStrings__Default to the local PostgreSQL connection string.");
 
+// Operator escape hatch for a forgotten password. It runs before the web host
+// starts and exits, so it also works while the service is stopped.
+if (PasswordResetCommand.IsRequested(args))
+{
+    Environment.ExitCode = await PasswordResetCommand.RunAsync(args, connectionString, Console.Out);
+    return;
+}
+
 builder.Services.AddDbContext<MusicDbContext>(options =>
     options.UseNpgsql(connectionString));
 builder.Services.AddSingleton(TimeProvider.System);
@@ -1535,6 +1543,44 @@ app.MapPost("/api/auth/logout", async (
     await authentication.RevokeRefreshTokenAsync(request, cancellationToken);
     return Results.NoContent();
 }).AllowAnonymous().RequireRateLimiting("token");
+
+// Admins help a listener who forgot their password: the server generates a one-time
+// password and signs every session of that account out. The admin's own password is
+// changed from the account settings or the server console.
+app.MapGet("/api/admin/users", async (
+    AuthService authentication,
+    CancellationToken cancellationToken) =>
+{
+    return Results.Ok(await authentication.ListUsersAsync(cancellationToken));
+}).RequireAuthorization("Admin");
+
+app.MapPost("/api/admin/users/{id:guid}/reset-password", async (
+    Guid id,
+    ClaimsPrincipal user,
+    AuthService authentication,
+    CancellationToken cancellationToken) =>
+{
+    var actorId = user.GetUserId();
+    if (actorId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    try
+    {
+        var result = await authentication.ResetUserPasswordAsync(
+            actorId.Value,
+            id,
+            cancellationToken);
+        return result is null
+            ? Results.NotFound(new { error = "That account no longer exists." })
+            : Results.Ok(result);
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+}).RequireAuthorization("Admin");
 
 app.MapGet("/api/songs", async (
     MusicDbContext database,

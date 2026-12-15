@@ -3,6 +3,8 @@ import SwiftUI
 struct LyricsSection: View {
     let song: Song
     @ObservedObject var clock: PlaybackClock
+    /// Off when the enclosing sheet already shows a "Lyrics" heading.
+    var showsTitle = true
 
     @EnvironmentObject private var session: Session
     @State private var lyrics: SongLyrics?
@@ -26,9 +28,11 @@ struct LyricsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Lyrics")
-                .font(.headline)
-                .foregroundStyle(Theme.text)
+            if showsTitle {
+                Text("Lyrics")
+                    .font(.headline)
+                    .foregroundStyle(Theme.text)
+            }
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)

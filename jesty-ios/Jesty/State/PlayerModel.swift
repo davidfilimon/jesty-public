@@ -65,6 +65,10 @@ final class PlayerModel: ObservableObject {
 
     private let player = AVPlayer()
     private var originalQueue: [QueuedSong] = []
+    /// Songs queued with "Play next", in the order they were picked. A new pick
+    /// lands after that lane and before the rest of the queue, so repeated picks
+    /// play in the order asked for instead of last-in first-out.
+    private var playNextLane: [UUID] = []
     private weak var session: Session?
     /// Set by the tab shell so a downloaded track can play without the server.
     private weak var offline: OfflineStore?
@@ -351,6 +355,7 @@ final class PlayerModel: ObservableObject {
             originalQueue = entries
             queue = entries
             queueIndex = clamped
+            playNextLane = []
         } else if queueIndex != clamped {
             queueIndex = clamped
         }
@@ -417,6 +422,7 @@ final class PlayerModel: ObservableObject {
         // its end. `avoidIds` keeps the Home shelf a pick came from out of the run.
         abandonRadioTail()
         radioTailMode = songs.count <= 1
+        playNextLane = []
         // A queue the radio owns has no order for the listener to shuffle.
         if radioTailMode {
             isShuffleEnabled = false
@@ -452,6 +458,7 @@ final class PlayerModel: ObservableObject {
         isShuffleEnabled = true
         abandonRadioTail()
         radioTailMode = false
+        playNextLane = []
         radioTailAvoid = []
         upNextTuner = .all
         originalQueue = songs.map { QueuedSong($0) }
@@ -500,6 +507,7 @@ final class PlayerModel: ObservableObject {
             }
         }
         // Unshuffling can drop the recommendations the radio had appended.
+        playNextLane = []
         if radioTailMode {
             Task { await topUpRadioTail() }
         }
@@ -533,6 +541,7 @@ final class PlayerModel: ObservableObject {
         abandonRadioTail()
         let stationStartedAt = radioTailMode ? radioTailStartedAt : nil
         radioTailMode = true
+        playNextLane = []
         isShuffleEnabled = false
         radioTailSeed = currentSong?.id
         radioTailStartedAt = stationStartedAt ?? Date()
@@ -688,6 +697,7 @@ final class PlayerModel: ObservableObject {
         queue = []
         queueIndex = -1
         originalQueue = []
+        playNextLane = []
         isRadio = true
         radioStation = station
         radioArtwork = nil
@@ -915,8 +925,22 @@ final class PlayerModel: ObservableObject {
         let entry = QueuedSong(song)
         if atEnd {
             updated.append(entry)
+            // A track moved to the end is no longer part of the play-next lane.
+            playNextLane.removeAll { $0 == song.id }
         } else {
-            updated.insert(entry, at: min(updated.count, currentIndex + 1))
+            // Keep the picked songs in the order they were added: the new track
+            // goes after the existing play-next lane and ahead of the playlist.
+            let after = Array(updated.dropFirst(currentIndex + 1))
+            let lane = playNextLane.filter { id in
+                id != song.id && after.contains { $0.song.id == id }
+            }
+            let laneIds = Set(lane)
+            var queuedNext = 0
+            while queuedNext < after.count, laneIds.contains(after[queuedNext].song.id) {
+                queuedNext += 1
+            }
+            updated.insert(entry, at: min(updated.count, currentIndex + 1 + queuedNext))
+            playNextLane = lane + [song.id]
         }
 
         queue = updated
@@ -990,6 +1014,7 @@ final class PlayerModel: ObservableObject {
         queue = []
         queueIndex = -1
         originalQueue = []
+        playNextLane = []
         isShuffleEnabled = false
         errorMessage = nil
         needsRestorePlayback = false
@@ -1609,6 +1634,7 @@ final class PlayerModel: ObservableObject {
         let entry = QueuedSong(state.song)
         queue = [entry]
         originalQueue = [entry]
+        playNextLane = []
         queueIndex = 0
         isRadio = false
         radioStation = nil

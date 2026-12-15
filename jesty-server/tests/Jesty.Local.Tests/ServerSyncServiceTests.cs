@@ -112,6 +112,57 @@ public sealed class ServerSyncServiceTests
     }
 
     [Fact]
+    public async Task SecondSyncKeepsEverythingAlreadyPulled()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"jesty-sync-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var peer = new ServerPeer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Studio",
+            BaseUrl = "http://peer.local",
+            SyncKey = "peer-key",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await using (var database = new MusicDbContext(options))
+        {
+            database.ServerPeers.Add(peer);
+            await database.SaveChangesAsync();
+        }
+
+        var remoteId = Guid.NewGuid();
+        var manifest = new SyncManifest(
+            "Studio",
+            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)],
+            []);
+        using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
+        using var provider = BuildProvider(options, root, new HandlerFactory(handler));
+        var sync = provider.GetRequiredService<ServerSyncService>();
+
+        Assert.True(sync.TryStart(peer.Id, out _, out _));
+        var first = await WaitForCompletion(sync);
+        Assert.Equal(1, first.Downloaded);
+
+        Assert.True(sync.TryStart(peer.Id, out _, out _));
+        var second = await WaitForCompletion(sync);
+
+        Assert.False(second.Running);
+        Assert.Equal(1, second.Total);
+        Assert.Equal(0, second.Downloaded);
+        Assert.Equal(1, second.Skipped);
+        // The file is asked for once, not on every pass.
+        Assert.Single(handler.Paths, path => path.EndsWith($"/{remoteId}/file", StringComparison.Ordinal));
+
+        await using var verify = new MusicDbContext(options);
+        Assert.Equal(1, await verify.Songs.CountAsync());
+        Assert.Equal(1, await verify.PeerSongs.CountAsync());
+    }
+
+    [Fact]
     public void PairingCodesCarryTheAddressAndKey()
     {
         var code = ServerPairing.Create("https://music.example.com/", "0123456789abcdef", "Studio");
@@ -547,6 +598,13 @@ public sealed class ServerSyncServiceTests
         DbContextOptions<MusicDbContext> options,
         string root,
         HttpClient http,
+        long availableBytes = long.MaxValue) =>
+        BuildProvider(options, root, new StubFactory(http), availableBytes);
+
+    private static ServiceProvider BuildProvider(
+        DbContextOptions<MusicDbContext> options,
+        string root,
+        IHttpClientFactory httpClientFactory,
         long availableBytes = long.MaxValue)
     {
         var configuration = new ConfigurationBuilder()
@@ -556,7 +614,7 @@ public sealed class ServerSyncServiceTests
         var services = new ServiceCollection();
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(environment);
-        services.AddSingleton<IHttpClientFactory>(new StubFactory(http));
+        services.AddSingleton(httpClientFactory);
         services.AddSingleton<ISyncDiskSpace>(new FakeDiskSpace(availableBytes));
         services.AddScoped(_ => new MusicDbContext(options));
         services.AddScoped(provider => new LocalMusicScanner(
@@ -723,6 +781,17 @@ public sealed class ServerSyncServiceTests
     private sealed class StubFactory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
+    }
+
+    /// <summary>
+    /// Hands out a new client over one shared handler, like the real factory does
+    /// over a pooled handler: the service disposes the client after every run, so
+    /// reusing the same instance would break a second pass.
+    /// </summary>
+    private sealed class HandlerFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) =>
+            new(handler, disposeHandler: false) { BaseAddress = new Uri("http://peer.local") };
     }
 
     private sealed class FakeDiskSpace(long availableBytes) : ISyncDiskSpace

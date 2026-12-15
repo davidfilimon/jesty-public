@@ -2617,6 +2617,35 @@ describe('Jesty UI', () => {
     expect(within(items[2]).getByText('Third Rail')).toBeTruthy()
   })
 
+  it('queues play-next picks in the order they were picked, ahead of the queue', async () => {
+    const fourthSong: Song = { ...songs[0]!, id: 'song-4', title: 'Late Addition' }
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong, fourthSong])
+    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong, fourthSong])
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+
+    await screen.findByRole('button', { name: 'Play First Train' })
+    fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
+
+    const playNext = async (title: string) => {
+      fireEvent.contextMenu(screen.getByText(title).closest('article') as HTMLElement)
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Play next/ }))
+    }
+    await playNext('Third Rail')
+    await playNext('Late Addition')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const titles = within(dialog)
+      .getAllByRole('listitem')
+      .map((item) => item.querySelector('strong')?.textContent)
+    // Picks made one after the other keep their order and stay ahead of Quiet Orbit.
+    expect(titles).toEqual(['First Train', 'Third Rail', 'Late Addition', 'Quiet Orbit'])
+  })
+
   it('plays a specific song from the now playing queue', async () => {
     const playlist: PlaylistSummary = {
       id: 'playlist-1',

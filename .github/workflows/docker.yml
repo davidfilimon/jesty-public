@@ -61,5 +61,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            JESTY_BUILD_VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+            JESTY_BUILD_SHA=${{ github.sha }}
+            JESTY_BUILD_CHANNEL=${{ github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-') && 'release' || 'main' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

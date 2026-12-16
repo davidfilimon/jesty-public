@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net.Http.Headers;
+using System.Text.Json;
 
 namespace Jesty.Music.Api.Services;
 
@@ -36,6 +38,7 @@ public sealed class ServerUpdateService(
     IConfiguration configuration,
     IHostEnvironment environment,
     PartyService parties,
+    IHttpClientFactory httpClientFactory,
     ILogger<ServerUpdateService> logger)
 {
     private static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(20);
@@ -53,12 +56,19 @@ public sealed class ServerUpdateService(
 
     private readonly object _gate = new();
     private DateTimeOffset? _runningUntil;
+    private readonly object _dockerGate = new();
+    private (bool Available, string? LatestRevision)? _dockerLastCheck;
 
     public async Task<ServerUpdateStatus> CheckAsync(CancellationToken cancellationToken = default)
     {
         var source = ResolveSourceDirectory();
         if (source is null)
         {
+            if (UsesDockerUpdater())
+            {
+                return await CheckDockerAsync(cancellationToken);
+            }
+
             return Unsupported(
                 "This server was not installed from a git checkout (or an older installer did not record it), so it cannot update itself. Run scripts/update.sh on the server once, or re-run scripts/install.sh --update from a checkout to enable the update card.");
         }
@@ -130,6 +140,26 @@ public sealed class ServerUpdateService(
         var source = ResolveSourceDirectory();
         if (source is null)
         {
+            if (UsesDockerUpdater())
+            {
+                var dockerCurrent = DockerCurrentRevision();
+                if (dockerCurrent is null)
+                {
+                    return new ServerUpdateState(false, false, null, null, IsRunning);
+                }
+
+                lock (_dockerGate)
+                {
+                    var cached = _dockerLastCheck;
+                    return new ServerUpdateState(
+                        true,
+                        cached?.Available ?? false,
+                        dockerCurrent,
+                        cached?.LatestRevision,
+                        IsRunning);
+                }
+            }
+
             return new ServerUpdateState(false, false, null, null, IsRunning);
         }
 
@@ -170,9 +200,19 @@ public sealed class ServerUpdateService(
             return new ServerUpdateStartResult(false, status.Reason);
         }
 
+        if (status.Reason is not null)
+        {
+            return new ServerUpdateStartResult(false, status.Reason);
+        }
+
         if (!status.Available)
         {
             return new ServerUpdateStartResult(false, "This server is already up to date.");
+        }
+
+        if (ResolveSourceDirectory() is null && UsesDockerUpdater())
+        {
+            return await StartDockerUpdateAsync(cancellationToken);
         }
 
         var command = configuration["Update:StartCommand"]
@@ -251,6 +291,276 @@ public sealed class ServerUpdateService(
                 return _runningUntil is { } until && DateTimeOffset.UtcNow < until;
             }
         }
+    }
+
+    private bool UsesDockerUpdater()
+    {
+        if (ResolveSourceDirectory() is not null)
+        {
+            return false;
+        }
+
+        if (string.Equals(
+            configuration["DOTNET_RUNNING_IN_CONTAINER"],
+            "true",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return !string.IsNullOrWhiteSpace(configuration["JESTY_BUILD_VERSION"])
+            || !string.IsNullOrWhiteSpace(configuration["JESTY_BUILD_SHA"]);
+    }
+
+    private string? BuildVersion() => FirstNonEmpty(
+        configuration["JESTY_BUILD_VERSION"],
+        configuration["Update:BuildVersion"]);
+
+    private string? BuildSha() => FirstNonEmpty(
+        configuration["JESTY_BUILD_SHA"],
+        configuration["Update:BuildSha"]);
+
+    private string DockerChannel()
+    {
+        var configured = FirstNonEmpty(
+            configuration["JESTY_BUILD_CHANNEL"],
+            configuration["Update:Channel"]);
+        return configured is not null
+            && (configured.Equals("release", StringComparison.OrdinalIgnoreCase)
+                || configured.Equals("latest", StringComparison.OrdinalIgnoreCase))
+            ? "release"
+            : "main";
+    }
+
+    private string? DockerCurrentRevision()
+    {
+        var version = BuildVersion();
+        var sha = BuildSha();
+        if (DockerChannel() == "release")
+        {
+            return IsPlaceholder(version) ? null : version!.Trim();
+        }
+
+        var raw = !IsPlaceholder(sha) ? sha : !IsPlaceholder(version) ? version : null;
+        return raw is null ? null : ShortSha(raw);
+    }
+
+    private async Task<ServerUpdateStatus> CheckDockerAsync(CancellationToken cancellationToken)
+    {
+        var currentRevision = DockerCurrentRevision();
+        if (currentRevision is null)
+        {
+            return Unsupported(
+                "This Docker image was built without release metadata, so it cannot check for updates. Pull the published image (ghcr.io/davidfilimon/jesty-public) or rebuild with JESTY_BUILD_VERSION and JESTY_BUILD_SHA.");
+        }
+
+        var channel = DockerChannel();
+        var repository = FirstNonEmpty(configuration["Update:GithubRepository"]) ?? "davidfilimon/jesty-public";
+        var branch = FirstNonEmpty(configuration["Update:GithubBranch"]) ?? "main";
+        var token = FirstNonEmpty(configuration["Update:GithubToken"]);
+        try
+        {
+            var client = httpClientFactory.CreateClient("server-update");
+            string latestRaw;
+            string latestRevision;
+            bool available;
+            if (channel == "release")
+            {
+                using var request = CreateGithubRequest(
+                    $"https://api.github.com/repos/{repository}/releases/latest",
+                    token);
+                using var response = await client.SendAsync(request, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return DockerUnavailable(
+                        currentRevision,
+                        channel,
+                        $"Could not reach GitHub releases ({(int)response.StatusCode}).");
+                }
+
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                latestRaw = document.RootElement.TryGetProperty("tag_name", out var tag)
+                    ? tag.GetString() ?? string.Empty
+                    : string.Empty;
+                if (latestRaw.Length == 0)
+                {
+                    return DockerUnavailable(currentRevision, channel, "GitHub returned no release tag.");
+                }
+
+                latestRevision = latestRaw.Trim();
+                available = !string.Equals(BuildVersion()?.Trim(), latestRevision, StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                using var request = CreateGithubRequest(
+                    $"https://api.github.com/repos/{repository}/commits/{Uri.EscapeDataString(branch)}",
+                    token);
+                using var response = await client.SendAsync(request, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return DockerUnavailable(
+                        currentRevision,
+                        channel,
+                        $"Could not reach GitHub commits ({(int)response.StatusCode}).");
+                }
+
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                latestRaw = document.RootElement.TryGetProperty("sha", out var sha)
+                    ? sha.GetString() ?? string.Empty
+                    : string.Empty;
+                if (latestRaw.Length == 0)
+                {
+                    return DockerUnavailable(currentRevision, channel, "GitHub returned no commit SHA.");
+                }
+
+                latestRevision = ShortSha(latestRaw);
+                var currentSha = !IsPlaceholder(BuildSha()) ? BuildSha() : BuildVersion();
+                available = !ShaMatches(currentSha, latestRaw);
+            }
+
+            lock (_dockerGate)
+            {
+                _dockerLastCheck = (available, latestRevision);
+            }
+
+            return new ServerUpdateStatus(
+                Supported: true,
+                Available: available,
+                CurrentRevision: currentRevision,
+                LatestRevision: latestRevision,
+                Branch: channel == "release" ? "latest" : "main",
+                Reason: null,
+                CheckedAt: DateTimeOffset.UtcNow,
+                UpdateRunning: IsRunning,
+                PartyRunning: parties.HasActiveListeners());
+        }
+        catch (Exception exception) when (exception is HttpRequestException
+            or TaskCanceledException
+            or JsonException
+            or InvalidOperationException)
+        {
+            return DockerUnavailable(
+                currentRevision,
+                channel,
+                $"Could not reach GitHub. {FirstLine(exception.Message)}".Trim());
+        }
+    }
+
+    private ServerUpdateStatus DockerUnavailable(string currentRevision, string channel, string reason) => new(
+        Supported: true,
+        Available: false,
+        CurrentRevision: currentRevision,
+        LatestRevision: null,
+        Branch: channel == "release" ? "latest" : "main",
+        Reason: reason,
+        CheckedAt: DateTimeOffset.UtcNow,
+        UpdateRunning: IsRunning,
+        PartyRunning: parties.HasActiveListeners());
+
+    private static HttpRequestMessage CreateGithubRequest(string url, string? token)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Accept.ParseAdd("application/vnd.github+json");
+        request.Headers.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+        if (token is not null)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        return request;
+    }
+
+    private async Task<ServerUpdateStartResult> StartDockerUpdateAsync(CancellationToken cancellationToken)
+    {
+        var url = FirstNonEmpty(configuration["Update:WatchtowerUrl"]) ?? "http://watchtower:8080";
+        var token = FirstNonEmpty(configuration["Update:WatchtowerToken"]);
+        if (token is null)
+        {
+            return new ServerUpdateStartResult(
+                false,
+                "Docker auto-update is not configured. Add the watchtower service and set Update__WatchtowerToken (WATCHTOWER_TOKEN) on the app container.");
+        }
+
+        try
+        {
+            var client = httpClientFactory.CreateClient("server-update");
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{url.TrimEnd('/')}/v1/update");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await client.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                var body = await response.Content.ReadAsStringAsync(cancellationToken);
+                return new ServerUpdateStartResult(
+                    false,
+                    $"Watchtower refused the update ({(int)response.StatusCode}). {FirstLine(body)}".Trim());
+            }
+
+            lock (_gate)
+            {
+                _runningUntil = DateTimeOffset.UtcNow + RunningWindow;
+            }
+
+            return new ServerUpdateStartResult(true, null);
+        }
+        catch (Exception exception) when (exception is HttpRequestException
+            or TaskCanceledException
+            or InvalidOperationException
+            or UriFormatException)
+        {
+            logger.LogError(exception, "Starting the Docker update through Watchtower failed.");
+            return new ServerUpdateStartResult(
+                false,
+                $"Could not reach Watchtower at {url}. {FirstLine(exception.Message)}".Trim());
+        }
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsPlaceholder(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return true;
+        }
+
+        return value.Trim().Equals("local", StringComparison.OrdinalIgnoreCase)
+            || value.Trim().Equals("unknown", StringComparison.OrdinalIgnoreCase)
+            || value.Trim().Equals("dev", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ShortSha(string value)
+    {
+        var trimmed = value.Trim();
+        return trimmed.Length > 7 ? trimmed[..7] : trimmed;
+    }
+
+    private static bool ShaMatches(string? current, string latest)
+    {
+        if (string.IsNullOrWhiteSpace(current))
+        {
+            return false;
+        }
+
+        var left = current.Trim();
+        var right = latest.Trim();
+        if (left.Length < 7 || right.Length < 7)
+        {
+            return left.Equals(right, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return left.StartsWith(right, StringComparison.OrdinalIgnoreCase)
+            || right.StartsWith(left, StringComparison.OrdinalIgnoreCase);
     }
 
     private ServerUpdateStatus Unsupported(string reason) => new(

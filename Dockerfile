@@ -30,6 +30,15 @@ RUN apt-get update \
 
 WORKDIR /app
 
+# Release metadata lets the in-app update card check GitHub and ask Watchtower
+# to pull the matching published image. Local builds keep the placeholders and
+# report that they cannot self-update.
+ARG JESTY_BUILD_VERSION=local
+ARG JESTY_BUILD_SHA=local
+ARG JESTY_BUILD_CHANNEL=main
+LABEL org.opencontainers.image.version=$JESTY_BUILD_VERSION \
+      org.opencontainers.image.revision=$JESTY_BUILD_SHA
+
 # Publish output already contains wwwroot/admin; copying the Vite build into
 # wwwroot merges index.html/assets alongside it so the same server serves both
 # the web client at / and the admin panel at /admin/.
@@ -43,6 +52,9 @@ RUN chmod +x /app/docker-entrypoint.sh
 ENV ASPNETCORE_URLS=http://+:5080 \
     ASPNETCORE_ENVIRONMENT=Production \
     DOTNET_RUNNING_IN_CONTAINER=true \
+    JESTY_BUILD_VERSION=$JESTY_BUILD_VERSION \
+    JESTY_BUILD_SHA=$JESTY_BUILD_SHA \
+    JESTY_BUILD_CHANNEL=$JESTY_BUILD_CHANNEL \
     Music__Root=/music \
     Analysis__Python=python3 \
     Analysis__Script=/app/analyze-audio.py \

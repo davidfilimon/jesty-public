@@ -60,7 +60,13 @@ administrator). The same page serves the admin panel at `/admin/`.
   | `POSTGRES_PASSWORD` | `jesty` | Database password — change it for a real deployment |
   | `JWT_SIGNING_KEY` | generated and stored in `/data` | Keeps sessions valid across restarts |
   | `JESTY_ALLOW_REMOTE_FIRST_ADMIN` | `true` | Allows the first admin to be created from `http://localhost:5080` through Docker's bridge; set to `false` on an untrusted network before creating the first account |
+  | `WATCHTOWER_TOKEN` | `jesty-local-watchtower` | Shared token for the internal Watchtower updater; change it in `.env` on a shared host |
 
+- Docker installs update themselves: the image records its version/commit and the
+  **Server update** card in Profile checks GitHub for a newer published image.
+  Clicking update asks the internal Watchtower service to pull the image and
+  recreate only the app container (data volumes and music are kept). Docker's
+  socket is mounted only into Watchtower, never into the app container.
 - Data persists in `jesty-postgres-data`, `jesty-mongo-data` and `jesty-app-data`.
   Backups and restore: see [`jesty-server/README.md`](jesty-server/README.md).
 

@@ -166,6 +166,11 @@ builder.Services.AddHttpClient("apns", client =>
     client.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
     client.Timeout = TimeSpan.FromSeconds(10);
 });
+builder.Services.AddHttpClient("server-update", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+});
 builder.Services.AddHttpClient<RadioService>(client =>
 {
     // The all.* host is the directory's DNS round-robin over its mirrors.

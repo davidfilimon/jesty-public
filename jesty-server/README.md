@@ -17,6 +17,16 @@ open the page and create the first account. The image is published as
 follows stable `v*` releases and `main` follows the main branch; the root
 [`README.md`](../README.md) has the short version.
 
+Docker images carry their version and commit (`JESTY_BUILD_VERSION`,
+`JESTY_BUILD_SHA`, `JESTY_BUILD_CHANNEL`). The admin **Server update** card
+compares them with GitHub (`releases/latest` for `:latest`, the `main` commit
+for `:main`) and, when you press update, calls the internal `watchtower`
+service from `docker-compose.yml` over the Compose network. Watchtower pulls
+the same image tag and recreates only the labelled app container; Postgres,
+MongoDB, volumes and music are untouched, and the app container never sees
+`docker.sock`. Set `WATCHTOWER_TOKEN` in `.env` to replace the default internal
+token on shared hosts.
+
 ## Run locally
 
 Requirements: .NET 10 SDK, Docker Compose, and Python 3 with pip for the

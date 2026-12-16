@@ -10,16 +10,17 @@ import {
 
 type Phase = 'loading' | 'idle' | 'available' | 'updating' | 'unsupported'
 
-// The updater unit pulls, rebuilds and restarts the API. The state endpoint is
-// local-only (no git fetch), so polling it every couple of seconds is cheap.
+// The updater unit pulls, rebuilds and restarts the API (or, in Docker, asks
+// Watchtower to pull and recreate the app container). The state endpoint is
+// local-only (no remote fetch), so polling it every couple of seconds is cheap.
 const POLL_INTERVAL_MS = 2_000
 const UPDATE_TIMEOUT_MS = 12 * 60 * 1_000
 
 /**
- * Admin-only card: checks the git checkout the server was installed from and asks
- * the installer's update unit to rebuild. After the update starts, the card keeps
- * watching until the server is back, so it never sits on "Updating…" until
- * someone reloads the page.
+ * Admin-only card: checks the git checkout or the Docker image metadata and asks
+ * the configured updater to rebuild/recreate the server. After the update
+ * starts, the card keeps watching until the server is back, so it never sits on
+ * "Updating…" until someone reloads the page.
  */
 export function ServerUpdateCard({
   withAccessToken,

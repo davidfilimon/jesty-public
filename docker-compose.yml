@@ -15,6 +15,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        JESTY_BUILD_VERSION: ${JESTY_BUILD_VERSION:-local}
+        JESTY_BUILD_SHA: ${JESTY_BUILD_SHA:-local}
+        JESTY_BUILD_CHANNEL: ${JESTY_BUILD_CHANNEL:-main}
     restart: unless-stopped
     depends_on:
       db:
@@ -37,6 +41,14 @@ services:
       Setup__AllowRemoteFirstAdmin: ${JESTY_ALLOW_REMOTE_FIRST_ADMIN:-true}
       Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
       Push__Enabled: "false"
+      # The admin Update button asks the internal Watchtower service to pull
+      # the same image tag and recreate this container. No Docker socket is
+      # mounted into the app container.
+      Update__WatchtowerUrl: http://watchtower:8080
+      Update__WatchtowerToken: ${WATCHTOWER_TOKEN:-jesty-local-watchtower}
+    labels:
+      # Only labelled containers are updated; Postgres/Mongo are untouched.
+      com.centurylinklabs.watchtower.enable: "true"
     ports:
       - "${JESTY_PORT:-5080}:5080"
     volumes:
@@ -72,8 +84,24 @@ services:
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 5s
-      timeout: 5s
+      timeout: 3s
       retries: 10
+
+  # Internal-only updater API for the app's Server update card. It is reachable
+  # only on the Compose network (port 8080 is not published on the host) and
+  # updates only containers carrying the watchtower.enable label above.
+  # Set WATCHTOWER_TOKEN in .env to replace the default local token.
+  watchtower:
+    image: containrrr/watchtower:1.7.1
+    restart: unless-stopped
+    environment:
+      WATCHTOWER_HTTP_API_UPDATE: "true"
+      WATCHTOWER_HTTP_API_TOKEN: ${WATCHTOWER_TOKEN:-jesty-local-watchtower}
+      WATCHTOWER_HTTP_API_PERIODIC_POLLS: "false"
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_CLEANUP: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   jesty-app-data:

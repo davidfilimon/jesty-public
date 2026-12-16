@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -146,9 +147,16 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     private fun updateProgress() {
         val connected = controller ?: return
+        // Keep the Compose state in step with the real ExoPlayer even if a
+        // listener callback is missed while the app is in the background.
+        isPlaying = connected.isPlaying
+        isBuffering = connected.playbackState == Player.STATE_BUFFERING
         val current = connected.currentPosition
         if (current >= 0) {
-            position = current / 1000.0
+            val nextPosition = current / 1000.0
+            if (abs(nextPosition - position) > 0.05) {
+                position = nextPosition
+            }
         }
         val total = connected.duration
         if (total > 0 && total != C.TIME_UNSET) {

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -872,9 +873,6 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.KeyboardArrowDown, "Close now playing", tint = JestyColors.Text)
                     }
-                    if (song != null && !player.isRadio) {
-                        PillButton("Lyrics", onClick = { showLyrics = true }, secondary = true)
-                    }
                     Spacer(Modifier.weight(1f))
                     if (song != null && !player.isRadio) {
                         val liked = song.id in viewModel.likedIds
@@ -1002,21 +1000,28 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
                         ) {
                             if (!player.isRadio) {
-                                IconButton(onClick = { player.toggleShuffle() }) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 40.dp, height = 44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { player.toggleShuffle() },
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Icon(
                                         Icons.Default.Shuffle,
                                         contentDescription = "Shuffle",
                                         tint = if (player.shuffle) JestyColors.Accent else JestyColors.Secondary,
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }
-                            IconButton(onClick = { player.previous() }) {
-                                Icon(Icons.Default.SkipPrevious, "Previous", tint = JestyColors.Text, modifier = Modifier.size(30.dp))
+                            IconButton(onClick = { player.previous() }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Default.SkipPrevious, "Previous", tint = JestyColors.Text, modifier = Modifier.size(24.dp))
                             }
-                            IconButton(onClick = { player.togglePlayPause() }) {
+                            IconButton(onClick = { player.togglePlayPause() }, modifier = Modifier.size(64.dp)) {
                                 Icon(
                                     imageVector = if (player.isPlaying) Icons.Default.PauseCircle else Icons.Default.PlayCircle,
                                     contentDescription = "Play or pause",
@@ -1024,10 +1029,29 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                     modifier = Modifier.size(64.dp),
                                 )
                             }
-                            IconButton(onClick = { player.next() }) {
-                                Icon(Icons.Default.SkipNext, "Next", tint = JestyColors.Text, modifier = Modifier.size(30.dp))
+                            IconButton(onClick = { player.next() }, modifier = Modifier.size(44.dp)) {
+                                Icon(Icons.Default.SkipNext, "Next", tint = JestyColors.Text, modifier = Modifier.size(24.dp))
                             }
-                            if (!player.isRadio) Spacer(Modifier.size(48.dp))
+                            if (!player.isRadio) {
+                                if (song != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 40.dp, height = 44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { showLyrics = true },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Lyrics,
+                                            contentDescription = "Lyrics",
+                                            tint = JestyColors.Secondary,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                } else {
+                                    Spacer(Modifier.size(width = 40.dp, height = 44.dp))
+                                }
+                            }
                         }
                         player.error?.let { message ->
                             Text(message, color = JestyColors.Accent, fontSize = 12.sp)

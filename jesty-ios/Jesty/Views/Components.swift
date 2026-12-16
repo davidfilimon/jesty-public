@@ -157,6 +157,11 @@ struct PlaylistArtworkView: View {
                 image = cached
                 return
             }
+            if let disk = await ArtworkStore.shared.cachedPlaylistOnDisk(playlistId) {
+                guard !Task.isCancelled else { return }
+                image = disk
+                return
+            }
             let loaded = await ArtworkStore.shared.playlistImage(for: playlistId, session: session)
             guard !Task.isCancelled else {
                 return
@@ -224,6 +229,11 @@ struct AvatarView: View {
             appliedVersion = version
             if let cached = ArtworkStore.shared.cachedAvatar(userId) {
                 image = cached
+                return
+            }
+            if let disk = await ArtworkStore.shared.cachedAvatarOnDisk(userId) {
+                guard !Task.isCancelled else { return }
+                image = disk
                 return
             }
             let loaded = await ArtworkStore.shared.avatar(for: userId, session: session)

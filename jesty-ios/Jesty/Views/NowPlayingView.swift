@@ -506,6 +506,9 @@ private struct NowPlayingArtwork: View {
             // 1000×1000 square crop that the lock screen also uses.
             if let cached = ArtworkStore.shared.cachedSong(songId) {
                 image = cached
+            } else if let disk = await ArtworkStore.shared.cachedSongOnDisk(songId) {
+                guard !Task.isCancelled else { return }
+                image = disk
             }
             let prepared = await ArtworkStore.shared.nowPlayingImage(for: songId, session: session)
             guard !Task.isCancelled else {

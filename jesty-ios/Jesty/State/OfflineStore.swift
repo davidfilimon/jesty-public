@@ -79,6 +79,13 @@ final class OfflineStore: ObservableObject {
     private var files: [UUID: URL] = [:]
     private var isSyncing = false
     private var lastSyncAt: Date?
+    private var loadTask: Task<Void, Never>?
+
+    private struct LoadedIndex: @unchecked Sendable {
+        let playlists: [OfflinePlaylistRecord]
+        let files: [UUID: URL]
+        let usageBytes: Int64
+    }
 
     init() {
         let support = (try? FileManager.default.url(
@@ -92,9 +99,6 @@ final class OfflineStore: ObservableObject {
         supportRoot = base
         root = base
         indexURL = base.appendingPathComponent("index.json")
-        // Loaded here so a signed-out start still shows nothing; activate(_:)
-        // switches to the signed-in account's own folder.
-        load()
     }
 
     /// Points the store at the signed-in account's downloads. Each account and
@@ -105,6 +109,8 @@ final class OfflineStore: ObservableObject {
         guard accountKey != key else { return }
 
         accountKey = key
+        loadTask?.cancel()
+        loadTask = nil
         let directory = supportRoot.appendingPathComponent(key, isDirectory: true)
         let newIndexURL = directory.appendingPathComponent("index.json")
 
@@ -135,17 +141,35 @@ final class OfflineStore: ObservableObject {
         indexURL = newIndexURL
         playlists = []
         files = [:]
-        load()
-        updateUsage()
+        usageBytes = 0
         accountGeneration += 1
         downloadingPlaylistId = nil
         progress = nil
+        let generation = accountGeneration
+        let rootDirectory = root
+        let indexPath = indexURL
+        // Reading the index and statting every downloaded file on the main
+        // thread froze the first screen on a cold start. Do it off-main and
+        // publish when it is ready.
+        loadTask = Task { [weak self] in
+            let loaded = await Task.detached(priority: .utility) {
+                Self.readIndex(root: rootDirectory, indexURL: indexPath)
+            }.value
+            guard !Task.isCancelled, let self, generation == self.accountGeneration else {
+                return
+            }
+            self.playlists = loaded.playlists
+            self.files = loaded.files
+            self.usageBytes = loaded.usageBytes
+        }
     }
 
     /// Hides every download without deleting the files, so the same account can
     /// pick them up again after the next sign-in.
     func deactivate() {
         accountGeneration += 1
+        loadTask?.cancel()
+        loadTask = nil
         downloadingPlaylistId = nil
         progress = nil
         accountKey = nil
@@ -301,6 +325,7 @@ final class OfflineStore: ObservableObject {
         force: Bool = false
     ) async {
         guard !isSyncing, downloadingPlaylistId == nil, session.tokens != nil else { return }
+        await loadTask?.value
         if !force, let lastSyncAt, Date().timeIntervalSince(lastSyncAt) < minimumInterval {
             return
         }
@@ -323,6 +348,7 @@ final class OfflineStore: ObservableObject {
     /// foreground sync still catches changes made from another device.
     func syncPlaylist(_ playlistId: UUID, session: Session) async {
         guard !isSyncing, downloadingPlaylistId == nil, session.tokens != nil else { return }
+        await loadTask?.value
         guard let record = playlist(playlistId) else { return }
 
         isSyncing = true
@@ -465,25 +491,28 @@ final class OfflineStore: ObservableObject {
         }
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let index = try? JSONDecoder().decode(StoredIndex.self, from: data) else {
-            updateUsage()
-            return
-        }
-
-        playlists = index.playlists
-        files = [:]
-        for (id, name) in index.files {
-            guard let songId = UUID(uuidString: id) else {
-                continue
-            }
-            let url = root.appendingPathComponent(name)
-            if FileManager.default.fileExists(atPath: url.path) {
-                files[songId] = url
+    private nonisolated static func readIndex(root: URL, indexURL: URL) -> LoadedIndex {
+        var loadedPlaylists: [OfflinePlaylistRecord] = []
+        var loadedFiles: [UUID: URL] = [:]
+        if let data = try? Data(contentsOf: indexURL),
+           let index = try? JSONDecoder().decode(StoredIndex.self, from: data) {
+            loadedPlaylists = index.playlists
+            for (id, name) in index.files {
+                guard let songId = UUID(uuidString: id) else { continue }
+                let url = root.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    loadedFiles[songId] = url
+                }
             }
         }
-        updateUsage()
+        var total: Int64 = 0
+        for url in loadedFiles.values {
+            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+               let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return LoadedIndex(playlists: loadedPlaylists, files: loadedFiles, usageBytes: total)
     }
 
     private func persist() {

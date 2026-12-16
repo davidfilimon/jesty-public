@@ -944,13 +944,23 @@ enum JestyJSON {
         return decoder
     }
 
+    private static let formatterKey = "jesty.iso8601.parser"
+
     /// The server writes .NET <c>DateTimeOffset</c> values such as
     /// <c>2026-12-07T12:34:56.1234567+00:00</c>: fractional seconds with up to
-    /// seven digits and a colon in the offset. A fresh formatter per call is
-    /// thread-safe (the old shared static one was not), and the fallbacks cover the
-    /// colonless and fractional variants.
+    /// seven digits and a colon in the offset. Keep one formatter per thread:
+    /// creating one for every song date made the cold-start library decode
+    /// thousands of formatters slower. The fallbacks cover the colonless and
+    /// fractional variants.
     private static func parseDate(_ value: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
+        let threadDictionary = Thread.current.threadDictionary
+        let formatter: ISO8601DateFormatter
+        if let existing = threadDictionary[formatterKey] as? ISO8601DateFormatter {
+            formatter = existing
+        } else {
+            formatter = ISO8601DateFormatter()
+            threadDictionary[formatterKey] = formatter
+        }
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = formatter.date(from: value) {
             return date

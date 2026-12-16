@@ -35,6 +35,14 @@ private enum ArtworkDisk {
         return UIImage(data: data)
     }
 
+    static func readAsync(_ kind: String, _ id: UUID) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: read(kind, id))
+            }
+        }
+    }
+
     static func write(_ kind: String, _ id: UUID, image: UIImage) {
         guard let url = url(kind, id) else {
             return
@@ -87,8 +95,9 @@ final class ArtworkStore: ObservableObject {
 
     // Thumbnails are also kept on disk, so a cold start paints covers from the
     // previous run instead of flashing the placeholder while the server answers.
-    private static func readDisk(_ kind: String, _ id: UUID) -> UIImage? {
-        ArtworkDisk.read(kind, id)
+    // Disk reads always happen on ArtworkDisk's queue, never on the main thread.
+    private static func readDiskAsync(_ kind: String, _ id: UUID) async -> UIImage? {
+        await ArtworkDisk.readAsync(kind, id)
     }
 
     // The JPEG encode and write happen on ArtworkDisk's serial queue, off the
@@ -102,14 +111,17 @@ final class ArtworkStore: ObservableObject {
     }
 
     func cachedSong(_ id: UUID) -> UIImage? {
-        let key = id.uuidString as NSString
-        if let cached = songCache.object(forKey: key) {
+        songCache.object(forKey: id.uuidString as NSString)
+    }
+
+    func cachedSongOnDisk(_ id: UUID) async -> UIImage? {
+        if let cached = cachedSong(id) {
             return cached
         }
-        guard let image = Self.readDisk("song", id) else {
+        guard let image = await Self.readDiskAsync("song", id) else {
             return nil
         }
-        songCache.setObject(image, forKey: key)
+        songCache.setObject(image, forKey: id.uuidString as NSString)
         return image
     }
 
@@ -123,6 +135,10 @@ final class ArtworkStore: ObservableObject {
 
         let task = Task<UIImage?, Never> { [weak self] in
             guard let self else { return nil }
+            if let disk = await Self.readDiskAsync("song", id) {
+                self.songCache.setObject(disk, forKey: id.uuidString as NSString)
+                return disk
+            }
             guard let source = await self.coverImage(for: id, session: session) else {
                 return nil
             }
@@ -165,17 +181,19 @@ final class ArtworkStore: ObservableObject {
     }
 
     func cachedAvatar(_ id: UUID) -> UIImage? {
-        let key = id.uuidString as NSString
-        if let cached = avatarCache.object(forKey: key) {
+        avatarCache.object(forKey: id.uuidString as NSString)
+    }
+
+    func cachedAvatarOnDisk(_ id: UUID) async -> UIImage? {
+        if let cached = cachedAvatar(id) {
             return cached
         }
-
-        guard let image = Self.readDisk("avatar", id) else {
+        guard let image = await Self.readDiskAsync("avatar", id) else {
             return nil
         }
         // Paint the disk copy straight away, but do not mark it fresh: the caller
         // still revalidates it, otherwise an expired photo would never refresh.
-        avatarCache.setObject(image, forKey: key)
+        avatarCache.setObject(image, forKey: id.uuidString as NSString)
         return image
     }
 
@@ -241,15 +259,17 @@ final class ArtworkStore: ObservableObject {
     }
 
     func cachedPlaylist(_ id: UUID) -> UIImage? {
-        let key = id.uuidString as NSString
-        if let cached = playlistCache.object(forKey: key) {
+        playlistCache.object(forKey: id.uuidString as NSString)
+    }
+
+    func cachedPlaylistOnDisk(_ id: UUID) async -> UIImage? {
+        if let cached = cachedPlaylist(id) {
             return cached
         }
-
-        guard let image = Self.readDisk("playlist", id) else {
+        guard let image = await Self.readDiskAsync("playlist", id) else {
             return nil
         }
-        playlistCache.setObject(image, forKey: key)
+        playlistCache.setObject(image, forKey: id.uuidString as NSString)
         return image
     }
 

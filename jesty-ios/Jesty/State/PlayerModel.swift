@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-struct QueuedSong: Identifiable, Codable {
+struct QueuedSong: Identifiable, Codable, @unchecked Sendable {
     let id: UUID
     let song: Song
     /// The reason the recommender gave this entry, when it came from a shelf or
@@ -38,7 +38,7 @@ enum UpNextTuner: String, CaseIterable, Identifiable {
 
 /// The last song that was playing, kept in UserDefaults so the player bar is
 /// still filled in after the app is closed and reopened.
-private struct PersistedPlayerState: Codable {
+private struct PersistedPlayerState: Codable, @unchecked Sendable {
     let song: Song
     let position: Double
     let duration: Double
@@ -185,11 +185,6 @@ final class PlayerModel: ObservableObject {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
-    }()
-    private static let stateDecoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
     }()
     private var lastPersistAt = Date.distantPast
     /// True when the player bar was filled from the cache but the stream has not
@@ -1804,17 +1799,29 @@ final class PlayerModel: ObservableObject {
 
     /// Fills the player bar with the last track and its queue from the previous
     /// run. The stream itself is not opened until the user presses play, so
-    /// launching does not need a network call.
+    /// launching does not need a network call. The queue can be large, so read
+    /// and decode the state file off the main thread.
     private func restorePersistedStateIfNeeded() {
         guard currentSong == nil else {
             return
         }
-        let data = Self.stateURL.flatMap { try? Data(contentsOf: $0) }
-            ?? UserDefaults.standard.data(forKey: Self.stateKey)
-        guard
-            let data,
-            let state = try? Self.stateDecoder.decode(PersistedPlayerState.self, from: data)
-        else {
+        let url = Self.stateURL
+        let legacy = UserDefaults.standard.data(forKey: Self.stateKey)
+        Task { [weak self] in
+            let state = await Task.detached(priority: .userInitiated) { () -> PersistedPlayerState? in
+                let data = url.flatMap { try? Data(contentsOf: $0) } ?? legacy
+                guard let data else { return nil }
+                let decoder = JSONDecoder()
+                decoder.dateDecodingStrategy = .iso8601
+                return try? decoder.decode(PersistedPlayerState.self, from: data)
+            }.value
+            guard let self, self.currentSong == nil, let state else { return }
+            self.applyPersistedState(state)
+        }
+    }
+
+    private func applyPersistedState(_ state: PersistedPlayerState) {
+        guard currentSong == nil else {
             return
         }
 

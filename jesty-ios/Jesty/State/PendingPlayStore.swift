@@ -39,6 +39,11 @@ final class PendingPlayStore: ObservableObject {
     /// Bumped on every account switch so a replay started for the previous
     /// account cannot write into the new one's file.
     private var accountGeneration = 0
+    private var loadTask: Task<Void, Never>?
+
+    private struct LoadedEntries: @unchecked Sendable {
+        let entries: [Entry]
+    }
 
     init() {
         let support = (try? FileManager.default.url(
@@ -51,7 +56,6 @@ final class PendingPlayStore: ObservableObject {
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         supportRoot = base
         fileURL = base.appendingPathComponent("pending.json")
-        load()
     }
 
     /// Points the store at the signed-in account's queue. Each account and server
@@ -71,13 +75,26 @@ final class PendingPlayStore: ObservableObject {
         fileURL = directory.appendingPathComponent("pending.json")
         entries = []
         accountGeneration += 1
-        load()
+        loadTask?.cancel()
+        let generation = accountGeneration
+        let url = fileURL
+        loadTask = Task { [weak self] in
+            let loaded = await Task.detached(priority: .utility) {
+                Self.readEntries(from: url)
+            }.value
+            guard !Task.isCancelled, let self, generation == self.accountGeneration else {
+                return
+            }
+            self.entries = loaded.entries
+        }
     }
 
     /// Hides the queue without deleting it, so the same account picks it up after
     /// the next sign-in.
     func deactivate() {
         accountGeneration += 1
+        loadTask?.cancel()
+        loadTask = nil
         accountKey = nil
         entries = []
         fileURL = supportRoot.appendingPathComponent("pending.json")
@@ -119,6 +136,7 @@ final class PendingPlayStore: ObservableObject {
     /// take, so a play is always replayed before its result and the rest wait for
     /// the next attempt.
     func flush(session: Session) async {
+        await loadTask?.value
         guard !isFlushing, accountKey != nil, !entries.isEmpty else { return }
         isFlushing = true
         defer { isFlushing = false }
@@ -185,13 +203,12 @@ final class PendingPlayStore: ObservableObject {
         save()
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: fileURL),
+    private nonisolated static func readEntries(from url: URL) -> LoadedEntries {
+        guard let data = try? Data(contentsOf: url),
               let stored = try? JSONDecoder().decode([Entry].self, from: data) else {
-            entries = []
-            return
+            return LoadedEntries(entries: [])
         }
-        entries = stored
+        return LoadedEntries(entries: stored)
     }
 
     private func save() {

@@ -4,6 +4,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -96,6 +97,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,20 +130,11 @@ fun RadioStation.metaLine(): String {
 
 @Composable
 fun JestyLogo(size: Dp = 32.dp) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.22f))
-            .background(JestyColors.SurfaceElevated),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = "♪",
-            color = JestyColors.Accent,
-            fontSize = (size.value * 0.52f).sp,
-            fontWeight = FontWeight.Black,
-        )
-    }
+    Image(
+        painter = painterResource(R.drawable.ic_jesty_logo),
+        contentDescription = null,
+        modifier = Modifier.size(size),
+    )
 }
 
 @Composable

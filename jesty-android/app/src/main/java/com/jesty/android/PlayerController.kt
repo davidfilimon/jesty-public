@@ -1,18 +1,23 @@
 package com.jesty.android
 
+import android.content.ComponentName
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -22,9 +27,14 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+/// UI-side controller for the player living in PlaybackService. A MediaController
+/// keeps playback in the foreground service (background audio, lock screen and
+/// Bluetooth controls), while the ViewModel still owns the queue and play log.
 class PlayerController(private val vm: JestyViewModel, context: Context) {
-    private val exo = ExoPlayer.Builder(context.applicationContext).build()
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var controller: MediaController? = null
+    private val pendingActions = mutableListOf<(Player) -> Unit>()
 
     var currentSong by mutableStateOf<Song?>(null)
         private set
@@ -65,24 +75,44 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
     private var listenedSeconds = 0.0
     private var lastPosition = 0.0
 
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(playing: Boolean) {
+            isPlaying = playing
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            isBuffering = playbackState == Player.STATE_BUFFERING
+            if (playbackState == Player.STATE_ENDED) {
+                next()
+            }
+        }
+
+        override fun onPlayerError(playerError: PlaybackException) {
+            error = playerError.message ?: "Could not play this song."
+            isPlaying = false
+        }
+    }
+
     init {
-        exo.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+        val sessionToken = SessionToken(
+            appContext,
+            ComponentName(appContext, PlaybackService::class.java),
+        )
+        val future = MediaController.Builder(appContext, sessionToken).buildAsync()
+        future.addListener({
+            try {
+                val connected = future.get()
+                controller = connected
+                connected.addListener(playerListener)
+                isPlaying = connected.isPlaying
+                isBuffering = connected.playbackState == Player.STATE_BUFFERING
+                val queued = pendingActions.toList()
+                pendingActions.clear()
+                queued.forEach { action -> action(connected) }
+            } catch (_: Exception) {
+                error = "Could not connect to the audio service."
             }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_ENDED) {
-                    next()
-                }
-            }
-
-            override fun onPlayerError(playerError: PlaybackException) {
-                error = playerError.message ?: "Could not play this song."
-                isPlaying = false
-            }
-        })
+        }, ContextCompat.getMainExecutor(appContext))
 
         scope.launch {
             while (isActive) {
@@ -92,13 +122,23 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         }
     }
 
+    private fun withPlayer(action: (Player) -> Unit) {
+        val connected = controller
+        if (connected != null) {
+            action(connected)
+        } else {
+            pendingActions.add(action)
+        }
+    }
+
     private fun updateProgress() {
-        val current = exo.currentPosition
+        val connected = controller ?: return
+        val current = connected.currentPosition
         if (current >= 0) {
             position = current / 1000.0
         }
-        val total = exo.duration
-        if (total > 0 && total != androidx.media3.common.C.TIME_UNSET) {
+        val total = connected.duration
+        if (total > 0 && total != C.TIME_UNSET) {
             duration = total / 1000.0
         }
         if (isPlaying && !isRadio && activePlaySongId != null) {
@@ -133,14 +173,15 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
 
     private fun fadeVolume(target: Float, seconds: Double) {
         fadeJob?.cancel()
-        val start = exo.volume
+        val start = controller?.volume ?: baseVolume
         val totalSteps = max(1, (seconds * 20).roundToInt())
         val stepDelay = max(10L, (seconds * 1000 / totalSteps).toLong())
         fadeJob = scope.launch {
             for (step in 1..totalSteps) {
                 if (!isActive) return@launch
                 val progress = step.toFloat() / totalSteps
-                exo.volume = (start + (target - start) * progress).coerceIn(0f, 1f)
+                val next = (start + (target - start) * progress).coerceIn(0f, 1f)
+                withPlayer { player -> player.volume = next }
                 delay(stepDelay)
             }
         }
@@ -149,7 +190,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
     fun onPreferencesChanged() {
         baseVolume = gainToVolume(lastGainDb)
         if (fadeJob?.isActive != true) {
-            exo.volume = if (fadeOutStarted) 0f else baseVolume
+            withPlayer { player -> player.volume = if (fadeOutStarted) 0f else baseVolume }
         }
     }
 
@@ -216,15 +257,18 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
                 lastGainDb = ticket.gainDb
                 baseVolume = gainToVolume(ticket.gainDb)
                 fadeJob?.cancel()
-                exo.volume = if (vm.crossfadeSeconds > 0) 0f else baseVolume
-                exo.setMediaItem(MediaItem.fromUri(url))
-                exo.prepare()
-                exo.playWhenReady = true
+                val startAtZero = vm.crossfadeSeconds > 0
+                withPlayer { player ->
+                    player.volume = if (startAtZero) 0f else baseVolume
+                    player.setMediaItem(MediaItem.fromUri(url))
+                    player.prepare()
+                    player.play()
+                }
                 position = 0.0
                 duration = (song.durationSeconds ?: 0).toDouble()
                 lastPosition = 0.0
                 error = null
-                if (vm.crossfadeSeconds > 0) {
+                if (startAtZero) {
                     fadeVolume(baseVolume, min(0.5, vm.crossfadeSeconds * 0.25))
                 }
                 beginActivePlay(song, reason)
@@ -251,38 +295,55 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         error = null
         lastGainDb = null
         baseVolume = 1f
-        exo.volume = 1f
         position = 0.0
         duration = 0.0
-        exo.setMediaItem(MediaItem.fromUri(station.streamUrl))
-        exo.prepare()
-        exo.playWhenReady = true
+        withPlayer { player ->
+            player.volume = 1f
+            player.setMediaItem(MediaItem.fromUri(station.streamUrl))
+            player.prepare()
+            player.play()
+        }
     }
 
     fun togglePlayPause() {
         if (currentSong == null && !isRadio) return
-        if (isRadio) {
-            if (exo.isPlaying) exo.pause() else {
-                if (exo.playbackState == Player.STATE_IDLE) {
-                    radioStation?.let { station ->
-                        exo.setMediaItem(MediaItem.fromUri(station.streamUrl))
-                        exo.prepare()
-                    }
+        val connected = controller
+        if (connected == null) {
+            withPlayer { player ->
+                if (isRadio) {
+                    player.play()
+                } else if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    player.play()
                 }
-                exo.playWhenReady = true
             }
             return
         }
-        if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) {
+        if (isRadio) {
+            if (connected.isPlaying) {
+                connected.pause()
+            } else {
+                if (connected.playbackState == Player.STATE_IDLE) {
+                    radioStation?.let { station ->
+                        connected.setMediaItem(MediaItem.fromUri(station.streamUrl))
+                        connected.prepare()
+                    }
+                }
+                connected.play()
+            }
+            return
+        }
+        if (connected.playbackState == Player.STATE_IDLE || connected.playbackState == Player.STATE_ENDED) {
             val song = currentSong ?: return
             startSong(song, null)
             return
         }
-        if (exo.isPlaying) {
+        if (connected.isPlaying) {
             fadeJob?.cancel()
-            exo.pause()
+            connected.pause()
         } else {
-            exo.playWhenReady = true
+            connected.play()
             if (fadeOutStarted && duration > 0) {
                 val remaining = duration - position
                 if (remaining > 0.05) fadeVolume(0f, remaining)
@@ -317,10 +378,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
                     currentSong = queue[start]
                     startSong(queue[start], null)
                 } else {
-                    exo.pause()
+                    withPlayer { player -> player.pause() }
                 }
             } catch (_: Exception) {
-                exo.pause()
+                withPlayer { player -> player.pause() }
             } finally {
                 loadingTail = false
             }
@@ -346,12 +407,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         if (isRadio) return
         val limit = if (duration > 0) duration else seconds
         val clamped = seconds.coerceIn(0.0, limit)
-        exo.seekTo((clamped * 1000).toLong())
+        withPlayer { player ->
+            player.seekTo((clamped * 1000).toLong())
+            player.volume = baseVolume
+        }
         position = clamped
         lastPosition = clamped
         fadeOutStarted = false
         fadeJob?.cancel()
-        exo.volume = baseVolume
     }
 
     fun toggleShuffle() {
@@ -394,8 +457,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         playGeneration++
         fadeJob?.cancel()
         fadeOutStarted = false
-        exo.stop()
-        exo.clearMediaItems()
+        withPlayer { player ->
+            player.stop()
+            player.clearMediaItems()
+            player.volume = 1f
+        }
         currentSong = null
         queue = emptyList()
         queueIndex = -1
@@ -415,9 +481,12 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
     fun release() {
         finishActivePlay()
         scope.launch {
-            // Give the result a moment to leave before the player goes away.
-            delay(200)
-            exo.release()
+            // Give the result a moment to leave before the controller goes away.
+            delay(250)
+            controller?.removeListener(playerListener)
+            controller?.release()
+            controller = null
+            scope.cancel()
         }
     }
 }

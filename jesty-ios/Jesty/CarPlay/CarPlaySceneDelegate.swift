@@ -12,6 +12,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private let playlistsTemplate = CPListTemplate(title: "Playlists", sections: [])
     private var cancellables: Set<AnyCancellable> = []
     private var smartPlaylists: [SmartPlaylistSummary] = []
+    /// Smart playlists can legitimately be empty; without these flags the
+    /// "fetch while empty" path would loop forever on every refresh.
+    private var hasLoadedSmartPlaylists = false
+    private var isLoadingSmartPlaylists = false
+    private var activeUserId: UUID?
     private let environment = AppEnvironment.shared
 
     func templateApplicationScene(
@@ -45,18 +50,31 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// library is loading before the first list is built.
     private func prepareSharedPlayer() {
         environment.player.attach(environment.session)
-        guard environment.session.tokens != nil else { return }
-        Task {
-            await environment.library.loadIfNeeded(session: environment.session)
+        if environment.session.tokens != nil {
+            Task {
+                await environment.library.loadIfNeeded(session: environment.session)
+            }
         }
 
+        // Subscribe even while signed out: the listener can sign in on the
+        // phone after CarPlay connected, and the tabs must pick it up.
         environment.session.$tokens
             .receive(on: RunLoop.main)
             .sink { [weak self] tokens in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    if tokens == nil {
+                    let userId = tokens?.userId
+                    if userId != self.activeUserId {
+                        self.activeUserId = userId
                         self.smartPlaylists = []
+                        self.hasLoadedSmartPlaylists = false
+                    }
+                    if tokens != nil {
+                        Task {
+                            await self.environment.library.loadIfNeeded(
+                                session: self.environment.session
+                            )
+                        }
                     }
                     self.refreshLibrary()
                     self.refreshPlaylists()
@@ -162,13 +180,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         playlistsTemplate.updateSections(sections)
 
-        if smartPlaylists.isEmpty {
+        if !hasLoadedSmartPlaylists && !isLoadingSmartPlaylists {
+            isLoadingSmartPlaylists = true
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                defer { self.isLoadingSmartPlaylists = false }
                 guard let list = try? await self.environment.session.authorized({ api, token in
                     try await api.smartPlaylists(token: token)
                 }) else { return }
                 self.smartPlaylists = list
+                self.hasLoadedSmartPlaylists = true
                 self.refreshPlaylists()
             }
         }

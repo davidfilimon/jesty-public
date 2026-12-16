@@ -53,8 +53,8 @@ from `project.yml`. After changing the manifest run:
 xcodegen generate
 ```
 
-On a physical device, set your own team in `DEVELOPMENT_TEAM` in `project.yml`
-(or in Xcode's Signing & Capabilities) before running. The simulator needs no
+On a physical device, pick your own team in Xcode's Signing & Capabilities (or
+add `DEVELOPMENT_TEAM` in `project.yml`) before running. The simulator needs no
 team.
 
 ## Updates

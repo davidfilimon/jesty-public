@@ -451,9 +451,16 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val release = GitHubUpdates.latestRelease()
                 if (GitHubUpdates.isNewer(release.tag, currentVersionName())) {
+                    if (availableUpdate?.version != release.version) {
+                        // A newer release invalidates any previously downloaded APK.
+                        downloadedUpdate?.delete()
+                        downloadedUpdate = null
+                        updateProgress = 0f
+                    }
                     availableUpdate = release
                 } else {
                     availableUpdate = null
+                    downloadedUpdate = null
                     updateNotice = "You're up to date."
                 }
             } catch (error: Exception) {
@@ -499,7 +506,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val file = withContext(Dispatchers.IO) {
                     GitHubUpdates.downloadApk(context, update) { progress ->
-                        updateProgress = progress
+                        viewModelScope.launch(Dispatchers.Main) {
+                            updateProgress = progress
+                        }
                     }
                 }
                 downloadedUpdate = file
@@ -515,5 +524,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearInstallPermissionPrompt() {
         needsInstallPermission = false
+    }
+
+    override fun onCleared() {
+        player.release()
+        super.onCleared()
     }
 }

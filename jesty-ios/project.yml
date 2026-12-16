@@ -9,7 +9,6 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
-    DEVELOPMENT_TEAM: SND825VSLZ
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 targets:
   Jesty:
@@ -28,7 +27,8 @@ targets:
       path: Support/Info.plist
       properties:
         CFBundleDisplayName: Jesty
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:

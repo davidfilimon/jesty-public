@@ -17,8 +17,9 @@ with the queue, and the same API.
 - Internet radio search from the Radio Browser directory, streamed directly.
 - Year in review from the listening log (totals, monthly plays, top songs,
   artists and genres).
-- Playback with Media3 ExoPlayer: queue, shuffle, seek, next/previous, automatic
-  radio continuation when a queue ends, and play logging.
+- Playback with Media3 ExoPlayer in a `MediaSessionService`: queue, shuffle,
+  seek, next/previous, automatic radio continuation when a queue ends, play
+  logging, background audio and lock-screen / Bluetooth media controls.
 - ReplayGain-style loudness normalisation from the analysed `gainDb` and a
   crossfade fade-out/fade-in (0–12 seconds), both in Profile → Playback.
 - **In-app updates** from GitHub Releases: Profile → Updates checks

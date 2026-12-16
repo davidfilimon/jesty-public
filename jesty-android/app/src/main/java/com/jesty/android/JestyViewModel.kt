@@ -325,6 +325,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun coverUrl(songId: String): String = api.baseUrl() + "/api/songs/$songId/cover"
 
+    fun artworkUrl(songId: String, ticket: String): String =
+        api.baseUrl() + "/api/songs/$songId/artwork?ticket=" + Uri.encode(ticket)
+
     fun playlistCoverUrl(playlistId: String): String = api.baseUrl() + "/api/playlists/$playlistId/cover"
 
     suspend fun fetchPlaylist(id: String): PlaylistDetails =

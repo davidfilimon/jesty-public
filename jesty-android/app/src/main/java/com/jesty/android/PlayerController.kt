@@ -2,6 +2,7 @@ package com.jesty.android
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -9,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -245,6 +247,43 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         startSong(queue[index], null)
     }
 
+    /// A MediaItem carrying the metadata shown on the lock screen, Bluetooth
+    /// head units and Android Auto. The artwork URL uses the same song-scoped
+    /// playback ticket as the stream, so it works without an Authorization header.
+    private fun songMediaItem(song: Song, url: String, ticket: PlaybackTicket): MediaItem {
+        val artworkUri = ticket.ticket?.takeIf { it.isNotBlank() }?.let { token ->
+            Uri.parse(vm.artworkUrl(song.id, token))
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist ?: "Unknown artist")
+            .setAlbumTitle(song.album ?: "")
+            .apply { if (artworkUri != null) setArtworkUri(artworkUri) }
+            .build()
+        return MediaItem.Builder()
+            .setUri(url)
+            .setMediaId(song.id)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    private fun radioMediaItem(station: RadioStation): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(station.name)
+            .setArtist(station.metaLine())
+            .apply {
+                station.favicon?.takeIf { it.isNotBlank() }?.let { favicon ->
+                    setArtworkUri(Uri.parse(favicon))
+                }
+            }
+            .build()
+        return MediaItem.Builder()
+            .setUri(station.streamUrl)
+            .setMediaId(station.id)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
     private fun startSong(song: Song, reason: String?) {
         val generation = ++playGeneration
         fadeJob?.cancel()
@@ -258,9 +297,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
                 baseVolume = gainToVolume(ticket.gainDb)
                 fadeJob?.cancel()
                 val startAtZero = vm.crossfadeSeconds > 0
+                val item = songMediaItem(song, url, ticket)
                 withPlayer { player ->
                     player.volume = if (startAtZero) 0f else baseVolume
-                    player.setMediaItem(MediaItem.fromUri(url))
+                    player.setMediaItem(item)
                     player.prepare()
                     player.play()
                 }
@@ -297,9 +337,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         baseVolume = 1f
         position = 0.0
         duration = 0.0
+        val item = radioMediaItem(station)
         withPlayer { player ->
             player.volume = 1f
-            player.setMediaItem(MediaItem.fromUri(station.streamUrl))
+            player.setMediaItem(item)
             player.prepare()
             player.play()
         }
@@ -326,7 +367,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
             } else {
                 if (connected.playbackState == Player.STATE_IDLE) {
                     radioStation?.let { station ->
-                        connected.setMediaItem(MediaItem.fromUri(station.streamUrl))
+                        connected.setMediaItem(radioMediaItem(station))
                         connected.prepare()
                     }
                 }

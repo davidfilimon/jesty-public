@@ -38,12 +38,14 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         path: String,
         token: String? = null,
         body: String? = null,
+        headers: Map<String, String> = emptyMap(),
     ): String {
         val url = if (path.startsWith("http://") || path.startsWith("https://")) path else baseUrl() + path
         val builder = Request.Builder().url(url)
         if (token != null) {
             builder.header("Authorization", "Bearer $token")
         }
+        headers.forEach { (name, value) -> builder.header(name, value) }
         when (method.uppercase()) {
             "GET" -> builder.get()
             "POST" -> builder.post((body ?: "{}").toRequestBody(jsonMediaType))
@@ -90,7 +92,47 @@ class ApiClient(private val baseUrlProvider: () -> String) {
     suspend inline fun <reified T> put(path: String, token: String, body: String = "{}"): T =
         JestyJson.decodeFromString(raw("PUT", path, token, body))
 
-    suspend fun send(method: String, path: String, token: String? = null, body: String? = null) {
-        raw(method, path, token, body)
+    suspend fun send(
+        method: String,
+        path: String,
+        token: String? = null,
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ) {
+        raw(method, path, token, body, headers)
+    }
+
+    suspend fun downloadTo(
+        url: String,
+        destination: java.io.File,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ) {
+        val request = Request.Builder().url(url).get().build()
+        withContext(Dispatchers.IO) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw ApiException(response.code, "Could not download audio (${response.code}).")
+                    }
+                    val body = response.body ?: throw ApiException(0, "The download was empty.")
+                    val total = body.contentLength()
+                    destination.parentFile?.mkdirs()
+                    body.byteStream().use { input ->
+                        destination.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var written = 0L
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                                written += read
+                                onProgress(written, total)
+                            }
+                        }
+                    }
+                }
+            } catch (error: IOException) {
+                throw ApiException(0, error.message ?: "Could not download audio.")
+            }
+        }
     }
 }

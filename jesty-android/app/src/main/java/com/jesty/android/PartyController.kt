@@ -1,0 +1,406 @@
+package com.jesty.android
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.util.UUID
+
+/// Listening parties: one shared queue. The host publishes its player every two
+/// seconds and applies the transport commands members ask for; guests poll and
+/// follow the host's queue and position.
+class PartyController(private val vm: JestyViewModel, context: Context) {
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences("jesty", Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
+    var state by mutableStateOf<PartyState?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var errorMessage by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
+
+    private var loopJob: Job? = null
+    private val handledRequests = mutableSetOf<String>()
+    private val handledCommands = mutableSetOf<String>()
+    private var lastPublishAt = 0L
+
+    val clientId: String
+        get() {
+            val existing = prefs.getString("partyClientId", null)
+            if (!existing.isNullOrBlank()) return existing
+            val created = UUID.randomUUID().toString()
+            prefs.edit().putString("partyClientId", created).apply()
+            return created
+        }
+
+    val isActive: Boolean get() = state != null
+
+    val isHost: Boolean
+        get() {
+            val current = state ?: return false
+            return current.hostUserId == vm.tokens?.userId && current.hostClientId == clientId
+        }
+
+    val isFollowing: Boolean get() = state != null && !isHost
+
+    fun reset() {
+        loopJob?.cancel()
+        loopJob = null
+        state = null
+        handledRequests.clear()
+        handledCommands.clear()
+        errorMessage = null
+        notice = null
+    }
+
+    fun release() {
+        reset()
+        scope.cancel()
+    }
+
+    fun restore() {
+        if (vm.tokens == null) return
+        scope.launch {
+            try {
+                val result = vm.withApi { api, token ->
+                    api.raw("GET", "/api/parties/current", token)
+                }
+                val current = if (result.isBlank() || result == "null") null else
+                    JestyJson.decodeFromString<PartyState>(result)
+                if (current != null) {
+                    applyState(current)
+                    if (!isHost) follow(current)
+                }
+            } catch (_: Exception) {
+                // Either there is no party or this server predates the endpoint.
+            }
+        }
+    }
+
+    fun host() {
+        scope.launch {
+            busy = true
+            errorMessage = null
+            notice = null
+            try {
+                val created = vm.withApi { api, token ->
+                    val text = api.raw(
+                        "POST",
+                        "/api/parties",
+                        token,
+                        "{}",
+                        mapOf("X-Jesty-Party-Client" to clientId),
+                    )
+                    JestyJson.decodeFromString<PartyState>(text)
+                }
+                applyState(created)
+                if (isHost) publish(created.id) else follow(created)
+            } catch (error: Exception) {
+                errorMessage = error.message ?: "Could not start the party."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun join(rawCode: String) {
+        val code = rawCode.trim().uppercase().filter { it.isLetterOrDigit() }
+        if (code.length < 4) {
+            errorMessage = "Enter the party code."
+            return
+        }
+        scope.launch {
+            busy = true
+            errorMessage = null
+            notice = null
+            try {
+                val body = buildJsonObject { put("code", code) }.toString()
+                val joined = vm.withApi { api, token ->
+                    api.raw("POST", "/api/parties/join", token, body).let {
+                        JestyJson.decodeFromString<PartyState>(it)
+                    }
+                }
+                applyState(joined)
+                if (!isHost) follow(joined)
+            } catch (error: Exception) {
+                errorMessage = error.message ?: "Could not join that party."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun leave() {
+        val current = state ?: return
+        scope.launch {
+            busy = true
+            errorMessage = null
+            val anotherClientHosts =
+                current.hostUserId == vm.tokens?.userId && current.hostClientId != clientId
+            if (anotherClientHosts) {
+                applyState(null)
+                notice = "Stopped following the party."
+                busy = false
+                return@launch
+            }
+            try {
+                vm.withApi { api, token ->
+                    api.send("DELETE", "/api/parties/${current.id}", token)
+                }
+            } catch (_: Exception) {
+                // Leaving is best effort; the party expires on its own.
+            }
+            applyState(null)
+            notice = if (current.hostUserId == vm.tokens?.userId) "Party ended." else "You left the party."
+            busy = false
+        }
+    }
+
+    fun sendCommand(
+        action: String,
+        songId: String? = null,
+        queue: List<String>? = null,
+        queueIndex: Int? = null,
+        positionSeconds: Double? = null,
+    ) {
+        val current = state ?: return
+        if (!isFollowing) return
+        scope.launch {
+            errorMessage = null
+            try {
+                val body = buildJsonObject {
+                    put("action", action)
+                    if (songId != null) put("songId", songId)
+                    if (queue != null) {
+                        put("queue", buildJsonArray { queue.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    if (queueIndex != null) put("queueIndex", queueIndex)
+                    if (positionSeconds != null) put("positionSeconds", positionSeconds)
+                }.toString()
+                val updated = vm.withApi { api, token ->
+                    api.raw("POST", "/api/parties/${current.id}/commands", token, body).let {
+                        JestyJson.decodeFromString<PartyState>(it)
+                    }
+                }
+                if (state?.id == updated.id) applyState(updated)
+            } catch (error: Exception) {
+                errorMessage = error.message ?: "Could not change the party playback."
+            }
+        }
+    }
+
+    private fun applyState(next: PartyState?) {
+        val changed = state?.id != next?.id
+        state = next
+        if (!changed) return
+        handledRequests.clear()
+        handledCommands.clear()
+        loopJob?.cancel()
+        loopJob = null
+        if (next != null) {
+            loopJob = scope.launch {
+                val id = next.id
+                while (isActive && state?.id == id) {
+                    if (isHost) publish(id) else poll(id)
+                    delay(2000)
+                }
+            }
+        }
+    }
+
+    private suspend fun publish(id: String) {
+        if (!isHost) return
+        lastPublishAt = System.currentTimeMillis()
+        val player = vm.player
+        val body = buildJsonObject {
+            val songId = if (player.isRadio) null else player.currentSong?.id
+            if (songId != null) put("songId", songId)
+            put(
+                "queue",
+                buildJsonArray {
+                    if (!player.isRadio) player.queue.forEach { add(JsonPrimitive(it.id)) }
+                },
+            )
+            put("queueIndex", if (player.isRadio) 0 else player.queueIndex)
+            put("queueName", if (player.isRadio) "Radio" else "")
+            put("positionSeconds", player.position)
+            put("isPlaying", player.isPlaying && !player.isRadio)
+        }.toString()
+        try {
+            val updated = vm.withApi { api, token ->
+                api.raw(
+                    "PUT",
+                    "/api/parties/$id/state",
+                    token,
+                    body,
+                    mapOf("X-Jesty-Party-Client" to clientId),
+                )
+            }
+            val state = JestyJson.decodeFromString<PartyState>(updated)
+            if (this.state?.id != state.id) return
+            applyState(state)
+            applyRequests(state)
+            applyCommands(state)
+        } catch (error: ApiException) {
+            if (error.status == 404 || error.status == 400) finish("The party ended.")
+        } catch (_: Exception) {
+            // A dropped heartbeat fixes itself on the next tick.
+        }
+    }
+
+    private suspend fun applyRequests(state: PartyState) {
+        val pending = state.requests.filter { it.id !in handledRequests }
+        if (pending.isEmpty()) return
+        for (request in pending) handledRequests.add(request.id)
+        for (request in pending) {
+            val song = vm.songs.firstOrNull { it.id == request.songId }
+            if (song != null) {
+                vm.player.runPartyCommand {
+                    if (request.mode == "next") vm.player.playNext(song) else vm.player.addToQueue(song)
+                }
+            }
+            val acknowledged = try {
+                vm.withApi { api, token ->
+                    api.raw(
+                        "POST",
+                        "/api/parties/${state.id}/requests/${request.id}/ack",
+                        token,
+                        "{}",
+                        mapOf("X-Jesty-Party-Client" to clientId),
+                    )
+                }.let { JestyJson.decodeFromString<PartyState>(it) }
+            } catch (_: Exception) {
+                null
+            }
+            if (acknowledged != null && this.state?.id == acknowledged.id) applyState(acknowledged)
+        }
+    }
+
+    private suspend fun applyCommands(state: PartyState) {
+        val pending = (state.commands ?: emptyList()).filter { it.id !in handledCommands }
+        if (pending.isEmpty()) return
+        for (command in pending) handledCommands.add(command.id)
+        for (command in pending) {
+            lastPublishAt = 0L
+            val player = vm.player
+            when (command.action) {
+                "next" -> player.runPartyCommand { player.next() }
+                "previous" -> player.runPartyCommand { player.previous() }
+                "play" -> if (!player.isPlaying) player.runPartyCommand { player.togglePlayPause() }
+                "pause" -> if (player.isPlaying) player.runPartyCommand { player.togglePlayPause() }
+                "seek" -> command.positionSeconds?.let { position ->
+                    player.runPartyCommand { player.seekTo(position) }
+                }
+                "playSong" -> {
+                    val songId = command.songId
+                    val song = vm.songs.firstOrNull { it.id == songId }
+                    if (song != null) {
+                        val requested = (command.queue ?: emptyList()).mapNotNull { id ->
+                            vm.songs.firstOrNull { it.id == id }
+                        }
+                        val queue = requested.ifEmpty { listOf(song) }
+                        var index = command.queueIndex ?: 0
+                        if (index !in queue.indices || queue[index].id != song.id) {
+                            index = queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                        }
+                        player.runPartyCommand { player.play(song, queue, index) }
+                    }
+                }
+                "queueNext" -> command.songId?.let { id ->
+                    vm.songs.firstOrNull { it.id == id }?.let { song ->
+                        player.runPartyCommand { player.playNext(song) }
+                    }
+                }
+                "queueEnd" -> command.songId?.let { id ->
+                    vm.songs.firstOrNull { it.id == id }?.let { song ->
+                        player.runPartyCommand { player.addToQueue(song) }
+                    }
+                }
+                "queueMove" -> command.songId?.let { id ->
+                    val target = command.queueIndex ?: return@let
+                    player.runPartyCommand { player.moveQueueItem(id, target) }
+                }
+            }
+            val acknowledged = try {
+                vm.withApi { api, token ->
+                    api.raw(
+                        "POST",
+                        "/api/parties/${state.id}/commands/${command.id}/ack",
+                        token,
+                        "{}",
+                        mapOf("X-Jesty-Party-Client" to clientId),
+                    )
+                }.let { JestyJson.decodeFromString<PartyState>(it) }
+            } catch (_: Exception) {
+                null
+            }
+            if (acknowledged != null && this.state?.id == acknowledged.id) applyState(acknowledged)
+        }
+    }
+
+    private suspend fun poll(id: String) {
+        try {
+            val updated = vm.withApi { api, token ->
+                api.raw("GET", "/api/parties/$id", token)
+            }
+            val state = JestyJson.decodeFromString<PartyState>(updated)
+            if (this.state?.id != state.id) return
+            applyState(state)
+            follow(state)
+        } catch (error: ApiException) {
+            if (error.status == 404) finish("The host ended the party.")
+        } catch (_: Exception) {
+            // Retry on the next tick.
+        }
+    }
+
+    private fun follow(state: PartyState) {
+        if (isHost) return
+        val receivedAt = System.currentTimeMillis()
+        val songId = state.songId ?: return
+        val byId = vm.songs.associateBy { it.id }
+        val song = byId[songId] ?: return
+        var queue = state.queue.mapNotNull { byId[it] }
+        if (queue.isEmpty()) queue = listOf(song)
+        var index = state.queueIndex
+        if (index !in queue.indices || queue[index].id != song.id) {
+            index = queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        }
+        vm.player.followParty(
+            song = song,
+            queue = queue,
+            index = index,
+            position = state.positionSeconds,
+            isPlaying = state.isPlaying,
+            receivedAtMillis = receivedAt,
+        )
+    }
+
+    fun playbackChanged() {
+        if (!isHost) return
+        val now = System.currentTimeMillis()
+        if (now - lastPublishAt < 1000) return
+        val id = state?.id ?: return
+        scope.launch { publish(id) }
+    }
+
+    private fun finish(message: String) {
+        applyState(null)
+        notice = message
+    }
+}

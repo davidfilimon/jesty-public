@@ -9,12 +9,21 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 class JestyViewModel(application: Application) : AndroidViewModel(application) {
@@ -74,9 +83,57 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private var downloadedUpdate: java.io.File? = null
 
     val player = PlayerController(this, application)
+    val offline = OfflineStore(application)
+    val party = PartyController(this, application)
+
+    var friends by mutableStateOf<List<ActivityUser>>(emptyList())
+        private set
+    var friendsLoading by mutableStateOf(false)
+        private set
+    var friendsError by mutableStateOf<String?>(null)
+        private set
+    var messageThreads by mutableStateOf<List<MessageThread>>(emptyList())
+        private set
+    var unreadMessages by mutableStateOf(0)
+        private set
+    var sharedPlaylists by mutableStateOf<List<SharedPlaylistInfo>>(emptyList())
+        private set
+    var releases by mutableStateOf<List<ReleaseNotification>>(emptyList())
+        private set
+    var releasesSeenDate by mutableStateOf<String?>(null)
+        private set
+    var devices by mutableStateOf<DevicesResponse?>(null)
+        private set
+    var sessions by mutableStateOf<List<AccountSessionInfo>>(emptyList())
+        private set
+    var scrobblingConnected by mutableStateOf(false)
+        private set
+    var serverUpdateStatus by mutableStateOf<ServerUpdateStatus?>(null)
+        private set
+    var serverUpdateChecking by mutableStateOf(false)
+        private set
+    var serverUpdateBusy by mutableStateOf(false)
+        private set
+    var serverUpdateMessage by mutableStateOf<String?>(null)
+    var serverUpdateError by mutableStateOf<String?>(null)
+    var serverConnectInfo by mutableStateOf<ServerConnectInfo?>(null)
+        private set
+    var socialError by mutableStateOf<String?>(null)
+    var socialNotice by mutableStateOf<String?>(null)
+    var pendingConnectUrl by mutableStateOf<String?>(null)
+        private set
+    var pendingConnectInvite by mutableStateOf<String?>(null)
+        private set
+    var downloadingPlaylistId: String? by mutableStateOf(null)
+        private set
+    private val lyricsCache = mutableMapOf<String, SongLyrics?>()
+    private var presenceJob: Job? = null
+    private var devicesJob: Job? = null
 
     init {
         if (tokens != null) {
+            activateOffline()
+            startBackgroundLoops()
             viewModelScope.launch { loadAll() }
         }
     }
@@ -116,6 +173,16 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("serverUrl", serverUrl).apply()
     }
 
+    fun applyConnectUrl(url: String, invite: String?) {
+        pendingConnectUrl = url
+        pendingConnectInvite = invite
+    }
+
+    fun consumeConnectUrl() {
+        pendingConnectUrl = null
+        pendingConnectInvite = null
+    }
+
     private fun friendlyError(error: Throwable): String = when (error) {
         is ApiException -> error.message ?: "The server returned an error (${error.status})."
         else -> error.message ?: "Something went wrong."
@@ -136,6 +203,38 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun <T> withApi(block: suspend (ApiClient, String) -> T): T =
+        authorized { token -> block(api, token) }
+
+    private fun activateOffline() {
+        val current = tokens ?: return
+        offline.activate(current.userId, serverUrl)
+    }
+
+    private fun startBackgroundLoops() {
+        presenceJob?.cancel()
+        devicesJob?.cancel()
+        presenceJob = viewModelScope.launch {
+            while (isActive) {
+                sendPresenceNow()
+                delay(20_000)
+            }
+        }
+        devicesJob = viewModelScope.launch {
+            while (isActive) {
+                pollDevices()
+                delay(5_000)
+            }
+        }
+    }
+
+    private fun stopBackgroundLoops() {
+        presenceJob?.cancel()
+        devicesJob?.cancel()
+        presenceJob = null
+        devicesJob = null
+    }
+
     fun login(username: String, password: String) {
         viewModelScope.launch {
             signingIn = true
@@ -151,6 +250,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     api.raw("POST", "/api/auth/login", body = body)
                 )
                 updateTokens(result)
+                activateOffline()
+                startBackgroundLoops()
                 loadAll()
             } catch (error: Exception) {
                 authError = if (error is ApiException && error.status == 401) {
@@ -181,6 +282,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     api.raw("POST", "/api/auth/register", body = body)
                 )
                 updateTokens(result)
+                activateOffline()
+                startBackgroundLoops()
                 loadAll()
             } catch (error: Exception) {
                 authError = if (error is ApiException && error.status == 409) {
@@ -197,6 +300,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         val current = tokens
         viewModelScope.launch {
+            stopBackgroundLoops()
+            party.reset()
             player.stop()
             if (current != null) {
                 try {
@@ -207,6 +312,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             updateTokens(null)
+            offline.deactivate()
             songs = emptyList()
             likedIds = emptySet()
             ratings = emptyMap()
@@ -217,11 +323,27 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             libraryError = null
             actionError = null
             actionNotice = null
+            friends = emptyList()
+            messageThreads = emptyList()
+            unreadMessages = 0
+            sharedPlaylists = emptyList()
+            releases = emptyList()
+            releasesSeenDate = null
+            devices = null
+            sessions = emptyList()
+            serverUpdateStatus = null
+            serverUpdateMessage = null
+            serverUpdateError = null
+            serverConnectInfo = null
+            socialError = null
+            socialNotice = null
+            lyricsCache.clear()
         }
     }
 
     fun loadAll() {
         if (tokens == null) return
+        activateOffline()
         viewModelScope.launch {
             loadingLibrary = true
             libraryError = null
@@ -244,12 +366,25 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 playlists = loadedPlaylists
                 ratings = ratingList.associate { it.songId to it.rating }
                 smartPlaylists = smart
+                offline.applyOfflineMode(false)
+                libraryError = null
             } catch (error: Exception) {
-                libraryError = friendlyError(error)
+                if (offline.playlists.isNotEmpty()) {
+                    songs = offline.allSongs()
+                    playlists = offline.playlists.map { offline.summary(it) }
+                    smartPlaylists = emptyList()
+                    offline.applyOfflineMode(true)
+                    libraryError = "Offline — showing downloaded music."
+                } else {
+                    libraryError = friendlyError(error)
+                }
             } finally {
                 loadingLibrary = false
             }
             loadHome()
+            loadSharedPlaylists()
+            loadReleases()
+            party.restore()
         }
     }
 
@@ -331,7 +466,12 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun playlistCoverUrl(playlistId: String): String = api.baseUrl() + "/api/playlists/$playlistId/cover"
 
     suspend fun fetchPlaylist(id: String): PlaylistDetails =
-        authorized { token -> api.get<PlaylistDetails>("/api/playlists/$id", token) }
+        try {
+            authorized { token -> api.get<PlaylistDetails>("/api/playlists/$id", token) }
+        } catch (error: Exception) {
+            val local = offline.playlists.firstOrNull { it.id == id } ?: throw error
+            offline.details(local)
+        }
 
     suspend fun fetchSmartPlaylist(id: String): SmartPlaylistDetails =
         authorized { token -> api.get<SmartPlaylistDetails>("/api/smart-playlists/$id", token) }
@@ -431,6 +571,486 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onPlaybackChanged() {
+        party.playbackChanged()
+        if (tokens != null) viewModelScope.launch { sendPresenceNow() }
+    }
+
+    private suspend fun sendPresenceNow() {
+        if (tokens == null) return
+        try {
+            val playing = player.isPlaying
+            val body = buildJsonObject {
+                val songId = if (player.isRadio) null else player.currentSong?.id
+                if (songId != null) put("songId", songId)
+                put("isPlaying", playing)
+                put("clientId", clientId())
+                if (player.isRadio) {
+                    player.radioStation?.let { station ->
+                        put("radioName", station.name)
+                        val detail = station.metaLine()
+                        if (detail.isNotBlank()) put("radioDetail", detail)
+                    }
+                }
+                put("deviceName", deviceName())
+                put("canTransfer", true)
+            }.toString()
+            val ack = authorized { token ->
+                val text = api.raw("POST", "/api/presence", token, body)
+                if (text.isBlank()) PresenceAck() else JestyJson.decodeFromString<PresenceAck>(text)
+            }
+            if (ack.shouldPause) player.pauseForOtherDevice()
+        } catch (_: Exception) {
+            // Presence is best-effort.
+        }
+    }
+
+    private suspend fun pollDevices() {
+        if (tokens == null) return
+        try {
+            val result = authorized { token ->
+                api.get<DevicesResponse>("/api/devices?clientId=${Uri.encode(clientId())}", token)
+            }
+            devices = result
+            result.command?.let { applyDeviceCommand(it) }
+            if (result.shouldPause && !party.isActive) player.pauseForOtherDevice()
+        } catch (_: Exception) {
+            // The server may be restarting; the next tick tries again.
+        }
+    }
+
+    private fun applyDeviceCommand(command: DeviceCommand) {
+        when (command.type) {
+            "pause" -> if (player.isPlaying) player.runPartyCommand { player.togglePlayPause() }
+            "play" -> {
+                val songId = command.songId
+                if (songId != null) {
+                    val song = songs.firstOrNull { it.id == songId }
+                    if (song != null) player.playTransferred(song, command.positionSeconds)
+                } else if (!player.isPlaying) {
+                    player.runPartyCommand { player.togglePlayPause() }
+                }
+            }
+        }
+    }
+
+    fun refreshDevices() {
+        viewModelScope.launch { pollDevices() }
+    }
+
+    fun transferPlaybackTo(device: DeviceInfo) {
+        if (device.clientId == clientId()) return
+        viewModelScope.launch {
+            actionError = null
+            try {
+                val songId = if (player.isRadio) null else player.currentSong?.id
+                val position = if (player.isRadio) null else player.position
+                val body = buildJsonObject {
+                    put("targetClientId", device.clientId)
+                    if (songId != null) put("songId", songId)
+                    if (position != null) put("positionSeconds", position)
+                    put("isPlaying", true)
+                }.toString()
+                authorized { token -> api.send("POST", "/api/devices/transfer", token, body) }
+                if (player.isPlaying) player.runPartyCommand { player.togglePlayPause() }
+                actionNotice = "Playing on ${device.name ?: "another device"}."
+                pollDevices()
+            } catch (error: Exception) {
+                actionError = friendlyError(error)
+            }
+        }
+    }
+
+    fun loadSessions() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                sessions = authorized { token -> api.get<List<AccountSessionInfo>>("/api/auth/sessions", token) }
+            } catch (error: Exception) {
+                actionError = friendlyError(error)
+            }
+        }
+    }
+
+    fun revokeSession(id: String) {
+        viewModelScope.launch {
+            try {
+                authorized { token -> api.send("DELETE", "/api/auth/sessions/$id", token) }
+                loadSessions()
+            } catch (error: Exception) {
+                actionError = friendlyError(error)
+            }
+        }
+    }
+
+    fun loadScrobbling() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                scrobblingConnected = authorized { token ->
+                    api.get<ScrobblingSettings>("/api/account/scrobbling", token).listenBrainzConnected
+                }
+            } catch (_: Exception) {
+                // Older servers may not have the endpoint.
+            }
+        }
+    }
+
+    fun updateScrobbling(tokenValue: String) {
+        viewModelScope.launch {
+            actionError = null
+            try {
+                val body = buildJsonObject { put("listenBrainzToken", tokenValue.trim()) }.toString()
+                scrobblingConnected = authorized { token ->
+                    val text = api.raw("PUT", "/api/account/scrobbling", token, body)
+                    JestyJson.decodeFromString<ScrobblingSettings>(text).listenBrainzConnected
+                }
+                actionNotice = if (scrobblingConnected) "ListenBrainz connected." else "ListenBrainz disconnected."
+            } catch (error: Exception) {
+                actionError = friendlyError(error)
+            }
+        }
+    }
+
+    fun loadFriends() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            friendsLoading = true
+            friendsError = null
+            try {
+                val users = authorized { token -> api.get<List<ActivityUser>>("/api/server/activity", token) }
+                friends = users.sortedWith(
+                    compareByDescending<ActivityUser> { it.isOnline }.thenBy { it.username.lowercase() }
+                )
+                loadMessageThreads()
+            } catch (error: Exception) {
+                friendsError = friendlyError(error)
+            } finally {
+                friendsLoading = false
+            }
+        }
+    }
+
+    fun loadMessageThreads() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                val threads = authorized { token -> api.get<List<MessageThread>>("/api/messages/threads", token) }
+                messageThreads = threads
+                unreadMessages = threads.sumOf { it.unreadCount }
+            } catch (_: Exception) {
+                // Keep the current thread list.
+            }
+        }
+    }
+
+    suspend fun fetchConversation(userId: String): List<ChatMessage> {
+        val messages = authorized { token ->
+            api.get<List<ChatMessage>>("/api/messages?withUserId=${Uri.encode(userId)}", token)
+        }
+        try {
+            val body = buildJsonObject { put("withUserId", userId) }.toString()
+            authorized { token -> api.send("POST", "/api/messages/read", token, body) }
+            loadMessageThreads()
+        } catch (_: Exception) {
+            // Reading the conversation still works if marking read fails.
+        }
+        return messages
+    }
+
+    fun sendCardToFriends(
+        recipientIds: List<String>,
+        kind: String,
+        songId: String? = null,
+        playlistId: String? = null,
+        note: String? = null,
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        if (recipientIds.isEmpty()) return
+        viewModelScope.launch {
+            socialError = null
+            socialNotice = null
+            try {
+                for (recipientId in recipientIds) {
+                    val body = buildJsonObject {
+                        put("recipientUserId", recipientId)
+                        put("kind", kind)
+                        if (songId != null) put("songId", songId)
+                        if (playlistId != null) put("playlistId", playlistId)
+                        if (!note.isNullOrBlank()) put("text", note.trim())
+                    }.toString()
+                    authorized { token -> api.post<ChatMessage>("/api/messages", token, body) }
+                }
+                socialNotice = "Sent."
+                loadMessageThreads()
+                onDone(true)
+            } catch (error: Exception) {
+                socialError = friendlyError(error)
+                onDone(false)
+            }
+        }
+    }
+
+    suspend fun searchUsers(query: String): List<UserSearchResult> {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return emptyList()
+        return authorized { token ->
+            api.get<List<UserSearchResult>>("/api/users/search?q=${Uri.encode(trimmed)}", token)
+        }
+    }
+
+    suspend fun fetchMessagePlaylist(messageId: String): PlaylistDetails =
+        authorized { token -> api.get<PlaylistDetails>("/api/messages/$messageId/playlist", token) }
+
+    suspend fun copyMessagePlaylist(messageId: String): PlaylistSummary =
+        authorized { token -> api.post<PlaylistSummary>("/api/messages/$messageId/playlist/copy", token) }
+
+    fun loadSharedPlaylists() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                sharedPlaylists = authorized { token ->
+                    api.get<List<SharedPlaylistInfo>>("/api/sync/shared-playlists", token)
+                }
+            } catch (_: Exception) {
+                // Synced playlists are optional.
+            }
+        }
+    }
+
+    suspend fun fetchSharedPlaylistDetails(id: String): SharedPlaylistDetails =
+        authorized { token -> api.get<SharedPlaylistDetails>("/api/sync/shared-playlists/$id", token) }
+
+    fun importSharedPlaylist(id: String, onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            socialError = null
+            socialNotice = null
+            try {
+                val result = authorized { token ->
+                    api.post<SharedPlaylistImportResult>("/api/sync/shared-playlists/$id/import", token)
+                }
+                socialNotice = "Added ${result.name}."
+                loadPlaylists()
+                loadSharedPlaylists()
+                onDone(true)
+            } catch (error: Exception) {
+                socialError = friendlyError(error)
+                onDone(false)
+            }
+        }
+    }
+
+    fun dismissSharedPlaylist(id: String, dismissed: Boolean) {
+        viewModelScope.launch {
+            socialError = null
+            try {
+                authorized { token ->
+                    api.send(
+                        if (dismissed) "POST" else "DELETE",
+                        "/api/sync/shared-playlists/$id/dismiss",
+                        token,
+                        if (dismissed) "{}" else null,
+                    )
+                }
+                loadSharedPlaylists()
+            } catch (error: Exception) {
+                socialError = friendlyError(error)
+            }
+        }
+    }
+
+    fun loadReleases() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                releases = authorized { token ->
+                    api.get<List<ReleaseNotification>>("/api/notifications/releases", token)
+                }
+            } catch (_: Exception) {
+                // Releases are an optional informational feature.
+            }
+            try {
+                val state = authorized { token ->
+                    api.get<ReleaseSeenState>("/api/notifications/releases/seen", token)
+                }
+                val userId = tokens?.userId ?: "none"
+                val local = prefs.getString("releasesSeen.$userId", null)
+                releasesSeenDate = listOfNotNull(state.seenDate, local).maxOrNull()
+            } catch (_: Exception) {
+                // Ignore.
+            }
+        }
+    }
+
+    fun markReleasesSeen() {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        releasesSeenDate = today
+        tokens?.userId?.let { userId ->
+            prefs.edit().putString("releasesSeen.$userId", today).apply()
+        }
+        viewModelScope.launch {
+            try {
+                val body = buildJsonObject { put("date", today) }.toString()
+                authorized { token -> api.send("POST", "/api/notifications/releases/seen", token, body) }
+            } catch (_: Exception) {
+                // The local marker still cleared the badge.
+            }
+        }
+    }
+
+    fun unreadReleaseCount(): Int {
+        val seen = releasesSeenDate ?: ""
+        return releases.count { release ->
+            val date = release.releaseDate ?: return@count false
+            seen.isEmpty() || date > seen
+        }
+    }
+
+    suspend fun fetchLyrics(songId: String): SongLyrics? {
+        if (lyricsCache.containsKey(songId)) return lyricsCache[songId]
+        return try {
+            val result = authorized { token -> api.get<SongLyrics>("/api/songs/$songId/lyrics", token) }
+            lyricsCache[songId] = result
+            result
+        } catch (error: ApiException) {
+            if (error.status == 404) lyricsCache[songId] = null
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun offlineFile(songId: String): File? = offline.localFile(songId)
+
+    fun downloadPlaylist(playlist: PlaylistDetails) {
+        if (offline.downloadingPlaylistId != null) return
+        val generation = offline.currentGeneration()
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            offline.errorMessage = null
+            if (playlist.songs.isEmpty()) {
+                offline.errorMessage = "This playlist is empty."
+                return@launch
+            }
+            downloadingPlaylistId = playlist.id
+            offline.setDownloading(playlist.id, 0, playlist.songs.size)
+            val saved = mutableListOf<String>()
+            var failure: String? = null
+            for ((index, song) in playlist.songs.withIndex()) {
+                if (generation != offline.currentGeneration()) {
+                    failure = "The download was cancelled."
+                    break
+                }
+                if (offline.localFile(song.id) != null) {
+                    offline.setDownloading(playlist.id, index + 1, playlist.songs.size)
+                    continue
+                }
+                try {
+                    val ticket = playbackTicket(song.id)
+                    val url = streamUrl(ticket)
+                    val temporary = File(app.cacheDir, "offline-${song.id}.part")
+                    if (temporary.exists()) temporary.delete()
+                    api.downloadTo(url, temporary)
+                    val target = offline.targetFile(song.id)
+                    if (target.exists()) target.delete()
+                    if (!temporary.renameTo(target)) {
+                        temporary.copyTo(target, overwrite = true)
+                        temporary.delete()
+                    }
+                    offline.registerFile(song.id, target)
+                    saved.add(song.id)
+                } catch (error: Exception) {
+                    failure = "Could not download \"${song.title}\": ${friendlyError(error)}"
+                    break
+                }
+                offline.setDownloading(playlist.id, index + 1, playlist.songs.size)
+            }
+            if (generation == offline.currentGeneration()) {
+                if (failure != null) {
+                    for (songId in saved) offline.removeFile(songId)
+                    offline.errorMessage = failure
+                } else {
+                    offline.savePlaylist(
+                        OfflinePlaylistRecord(
+                            id = playlist.id,
+                            name = playlist.name,
+                            updatedAt = playlist.updatedAt,
+                            savedAt = Instant.now().toString(),
+                            hasCover = playlist.hasCover,
+                            ownerUsername = playlist.ownerUsername,
+                            songs = playlist.songs,
+                        )
+                    )
+                    actionNotice = "Downloaded ${playlist.name}."
+                }
+            }
+            offline.setDownloading(null, 0, 0)
+            downloadingPlaylistId = null
+        }
+    }
+
+    fun removeOfflinePlaylist(id: String) {
+        offline.removePlaylist(id)
+        actionNotice = "Removed the download."
+    }
+
+    fun loadServerUpdate() {
+        if (tokens?.role != "admin" || serverUpdateChecking) return
+        viewModelScope.launch {
+            serverUpdateChecking = true
+            serverUpdateError = null
+            try {
+                serverUpdateStatus = authorized { token ->
+                    api.get<ServerUpdateStatus>("/api/server/update", token)
+                }
+            } catch (error: Exception) {
+                serverUpdateError = friendlyError(error)
+            } finally {
+                serverUpdateChecking = false
+            }
+        }
+    }
+
+    fun startServerUpdate() {
+        if (serverUpdateBusy) return
+        viewModelScope.launch {
+            serverUpdateBusy = true
+            serverUpdateError = null
+            serverUpdateMessage = null
+            try {
+                val text = authorized { token -> api.raw("POST", "/api/server/update", token, "{}") }
+                val message = try {
+                    kotlinx.serialization.json.Json.parseToJsonElement(text)
+                        .let { element ->
+                            (element as? kotlinx.serialization.json.JsonObject)
+                                ?.get("message")
+                                ?.let { (it as? JsonPrimitive)?.content }
+                        }
+                } catch (_: Exception) {
+                    null
+                }
+                serverUpdateMessage = message ?: "Updating the server. It restarts on its own when ready."
+            } catch (error: Exception) {
+                serverUpdateError = friendlyError(error)
+            } finally {
+                serverUpdateBusy = false
+            }
+        }
+    }
+
+    fun loadServerConnect() {
+        if (tokens?.role != "admin") return
+        viewModelScope.launch {
+            try {
+                serverConnectInfo = authorized { token ->
+                    api.get<ServerConnectInfo>("/api/server/connect", token)
+                }
+            } catch (_: Exception) {
+                // Older servers may not have the endpoint.
+            }
+        }
+    }
+
     fun updateNormalizeLoudness(value: Boolean) {
         normalizeLoudness = value
         prefs.edit().putBoolean("normalizeLoudness", value).apply()
@@ -444,6 +1064,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun currentVersionName(): String = BuildConfig.VERSION_NAME
+
+    fun currentClientId(): String = clientId()
+
+    fun serverQrUrl(): String = api.baseUrl() + "/api/server/connect/qr.png"
 
     fun checkForUpdates() {
         if (updateChecking) return
@@ -530,6 +1154,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        stopBackgroundLoops()
+        party.release()
         player.release()
         super.onCleared()
     }

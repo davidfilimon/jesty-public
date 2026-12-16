@@ -22,6 +22,17 @@ with the queue, and the same API.
   logging, background audio and lock-screen / Bluetooth media controls.
 - ReplayGain-style loudness normalisation from the analysed `gainDb` and a
   crossfade fade-out/fade-in (0–12 seconds), both in Profile → Playback.
+- **Synced lyrics**, **offline playlist downloads** with an offline library
+  fallback, and **shared playlists** offered by a synced server.
+- **Friends and Messages**, including sending song and playlist cards to a
+  friend, plus **listening parties** with a shared queue and guest transport
+  controls.
+- **Presence and playback devices**: the account's devices move playback between
+  each other and pause the previous one; signed-in sessions can be revoked from
+  Profile.
+- **New releases bell**, ListenBrainz scrobbling from Profile, and QR pairing
+  (`jesty://connect`) with the camera scanner plus an admin connect card and
+  server update card.
 - **In-app updates** from GitHub Releases: Profile → Updates checks
   `releases/latest`, downloads the `.apk`, asks once for "Install unknown apps"
   and hands it to the system installer (1 tap to confirm). Obtainium can track
@@ -64,12 +75,19 @@ reaches the host machine. On a phone enter the server's LAN or tunnel address.
 
 ```
 app/src/main/java/com/jesty/android/
-  MainActivity.kt        Compose entry point
-  JestyViewModel.kt      Session, library, home, playlists, ratings and settings
+  MainActivity.kt        Compose entry point and `jesty://connect` deep link
+  JestyViewModel.kt      Session, library, home, playlists, social and settings
   PlayerController.kt    ExoPlayer queue, playback logging, loudness and crossfade
   PlaybackService.kt     MediaSessionService, media session and lock-screen controls
   PlaybackBridge.kt      Routes system next/previous to the queue owner
   Updates.kt             GitHub Releases check and in-app APK updater
+  OfflineStore.kt        Downloaded playlists and offline library storage
+  PartyController.kt     Listening parties: host publishing, guest follow, commands
+  Lyrics.kt              LRC parser and synced lyrics viewer
+  SocialScreens.kt       Friends, messages, send-to-friend, releases, parties,
+                         shared playlists
+  ProfileExtras.kt       Downloads, devices, sessions, scrobbling and admin cards
+  ParityModels.kt        Contracts for the iOS-parity features
   ApiClient.kt           OkHttp + kotlinx.serialization client with refresh on 401
   Models.kt              Serializable models matching the API contracts
   Screens.kt             Login, Home, Library, Playlists, Radio, Profile, Recap

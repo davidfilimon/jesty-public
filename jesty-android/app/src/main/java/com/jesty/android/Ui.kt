@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -230,6 +231,7 @@ fun SongRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
+    var showSend by remember { mutableStateOf(false) }
     val liked = song.id in viewModel.likedIds
     val rating = viewModel.ratings[song.id] ?: 0
 
@@ -349,6 +351,14 @@ fun SongRow(
                             )
                         },
                     )
+                    DropdownMenuItem(
+                        text = { Text("Send to a friend", color = JestyColors.Text) },
+                        onClick = {
+                            menuOpen = false
+                            showSend = true
+                        },
+                        leadingIcon = { Icon(Icons.Default.Send, null, tint = JestyColors.Secondary) },
+                    )
                     HorizontalDivider(color = JestyColors.Line)
                     for (stars in 1..5) {
                         DropdownMenuItem(
@@ -385,6 +395,15 @@ fun SongRow(
                 }
             }
         }
+    }
+    if (showSend) {
+        SendCardDialog(
+            viewModel = viewModel,
+            kind = "song",
+            title = song.title,
+            subtitle = song.artist ?: "Unknown artist",
+            songId = song.id,
+        ) { showSend = false }
     }
 }
 
@@ -491,6 +510,8 @@ fun PlayerBar(viewModel: JestyViewModel, onOpen: () -> Unit) {
 
 @Composable
 fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
+    val lyricSong = viewModel.player.currentSong
+    var showLyrics by remember(lyricSong?.id) { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -512,6 +533,9 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                 ) {
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.KeyboardArrowDown, "Close now playing", tint = JestyColors.Text)
+                    }
+                    if (song != null && !player.isRadio) {
+                        PillButton("Lyrics", onClick = { showLyrics = true }, secondary = true)
                     }
                     Spacer(Modifier.weight(1f))
                     if (song != null && !player.isRadio) {
@@ -697,6 +721,9 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+    if (showLyrics && lyricSong != null) {
+        LyricsDialog(viewModel, lyricSong) { showLyrics = false }
     }
 }
 

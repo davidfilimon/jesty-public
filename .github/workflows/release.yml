@@ -337,9 +337,16 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           BASE_ARGS: ${{ matrix.args }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           args="$BASE_ARGS"
+          # WiX refuses non-numeric pre-release identifiers such as -rc.1 in the
+          # MSI version; NSIS accepts the tag version, so pre-release Windows
+          # builds ship the NSIS installer only.
+          if [ "${PRERELEASE:-false}" = "true" ] && [[ "$args" == *"nsis,msi"* ]]; then
+            args="${args//nsis,msi/nsis}"
+          fi
           if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             echo "TAURI_SIGNING_PRIVATE_KEY is not set; building without updater artifacts."
             config="$GITHUB_WORKSPACE/tauri-release-no-updater.json"

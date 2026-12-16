@@ -68,6 +68,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     private var fadeOutStarted = false
     private var playGeneration = 0
     private var loadingTail = false
+    private var applyingPartyCommand = false
+    private var pendingTransferSeek: Double? = null
 
     private var sessionId = UUID.randomUUID().toString()
     private var lastPlayAt = 0L
@@ -224,6 +226,15 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     fun play(song: Song, list: List<Song>, index: Int, reason: String? = null) {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(
+                action = "playSong",
+                songId = song.id,
+                queue = list.map { it.id },
+                queueIndex = index,
+            )
+            return
+        }
         finishActivePlay()
         originalQueue = list
         shuffle = false
@@ -254,6 +265,15 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun playQueueIndex(index: Int) {
         if (!queue.indices.contains(index)) return
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(
+                action = "playSong",
+                songId = queue[index].id,
+                queue = queue.map { it.id },
+                queueIndex = index,
+            )
+            return
+        }
         finishActivePlay()
         queueIndex = index
         currentSong = queue[index]
@@ -267,8 +287,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     /// A MediaItem carrying the metadata shown on the lock screen, Bluetooth
     /// head units and Android Auto. The artwork URL uses the same song-scoped
     /// playback ticket as the stream, so it works without an Authorization header.
-    private fun songMediaItem(song: Song, url: String, ticket: PlaybackTicket): MediaItem {
-        val artworkUri = ticket.ticket?.takeIf { it.isNotBlank() }?.let { token ->
+    private fun songMediaItem(song: Song, url: String, ticket: PlaybackTicket?): MediaItem {
+        val artworkUri = ticket?.ticket?.takeIf { it.isNotBlank() }?.let { token ->
             Uri.parse(vm.artworkUrl(song.id, token))
         }
         val metadata = MediaMetadata.Builder()
@@ -301,40 +321,140 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             .build()
     }
 
-    private fun startSong(song: Song, reason: String?) {
+    private fun startSong(
+        song: Song,
+        reason: String?,
+        startPositionSeconds: Double? = null,
+        autoPlay: Boolean = true,
+    ) {
         val generation = ++playGeneration
         fadeJob?.cancel()
         fadeOutStarted = false
         scope.launch {
             try {
-                val ticket = vm.playbackTicket(song.id)
+                val local = vm.offlineFile(song.id)
+                val ticket = if (local == null) vm.playbackTicket(song.id) else null
                 if (generation != playGeneration) return@launch
-                val url = vm.streamUrl(ticket)
-                lastGainDb = ticket.gainDb
-                baseVolume = gainToVolume(ticket.gainDb)
+                val url = if (local != null) {
+                    Uri.fromFile(local).toString()
+                } else {
+                    vm.streamUrl(ticket!!)
+                }
+                lastGainDb = ticket?.gainDb
+                baseVolume = gainToVolume(ticket?.gainDb)
                 fadeJob?.cancel()
-                val startAtZero = vm.crossfadeSeconds > 0
+                val startAtZero = autoPlay && vm.crossfadeSeconds > 0
+                val startPosition = startPositionSeconds ?: pendingTransferSeek.also { pendingTransferSeek = null }
                 val item = songMediaItem(song, url, ticket)
                 withPlayer { player ->
                     player.volume = if (startAtZero) 0f else baseVolume
                     player.setMediaItem(item)
                     player.prepare()
-                    player.play()
+                    if (startPosition != null && startPosition > 0) {
+                        player.seekTo((startPosition * 1000).toLong())
+                    }
+                    if (autoPlay) player.play() else player.pause()
                 }
-                position = 0.0
+                position = startPosition ?: 0.0
+                lastPosition = position
                 duration = (song.durationSeconds ?: 0).toDouble()
-                lastPosition = 0.0
                 error = null
                 if (startAtZero) {
                     fadeVolume(baseVolume, min(0.5, vm.crossfadeSeconds * 0.25))
                 }
                 beginActivePlay(song, reason)
+                vm.onPlaybackChanged()
             } catch (failure: Exception) {
                 if (generation != playGeneration) return@launch
+                val local = vm.offlineFile(song.id)
+                if (local != null) {
+                    val item = songMediaItem(song, Uri.fromFile(local).toString(), null)
+                    withPlayer { player ->
+                        player.volume = 1f
+                        player.setMediaItem(item)
+                        player.prepare()
+                        if (startPositionSeconds != null && startPositionSeconds > 0) {
+                            player.seekTo((startPositionSeconds * 1000).toLong())
+                        }
+                        if (autoPlay) player.play() else player.pause()
+                    }
+                    error = null
+                    beginActivePlay(song, reason)
+                    vm.onPlaybackChanged()
+                    return@launch
+                }
                 error = failure.message ?: "Could not start playback."
                 isPlaying = false
             }
         }
+    }
+
+    fun playTransferred(song: Song, positionSeconds: Double?) {
+        pendingTransferSeek = positionSeconds
+        play(song, listOf(song), 0)
+    }
+
+    fun runPartyCommand(block: () -> Unit) {
+        val previous = applyingPartyCommand
+        applyingPartyCommand = true
+        try {
+            block()
+        } finally {
+            applyingPartyCommand = previous
+        }
+    }
+
+    fun followParty(
+        song: Song,
+        queue: List<Song>,
+        index: Int,
+        position: Double,
+        isPlaying: Boolean,
+        receivedAtMillis: Long,
+    ) {
+        if (vm.party.isHost) return
+        val elapsed = if (isPlaying) {
+            ((System.currentTimeMillis() - receivedAtMillis).coerceAtLeast(0L)) / 1000.0
+        } else {
+            0.0
+        }
+        val targetPosition = position + elapsed
+        val sameQueue = this.queue.map { it.id } == queue.map { it.id } &&
+            queueIndex == index && currentSong?.id == song.id
+        if (!sameQueue) {
+            finishActivePlay()
+            originalQueue = queue
+            shuffle = false
+            this.queue = queue
+            queueIndex = index
+            currentSong = song
+            isRadio = false
+            radioStation = null
+            error = null
+            syncMediaSession()
+            startSong(song, null, startPositionSeconds = targetPosition, autoPlay = isPlaying)
+            return
+        }
+        val limit = (song.durationSeconds ?: 0).toDouble()
+        val clamped = if (limit > 0) targetPosition.coerceIn(0.0, limit) else targetPosition.coerceAtLeast(0.0)
+        val connected = controller
+        if (connected != null) {
+            if (connected.isPlaying != isPlaying) {
+                if (isPlaying) connected.play() else connected.pause()
+            }
+        } else {
+            withPlayer { player ->
+                if (isPlaying) player.play() else player.pause()
+            }
+        }
+        if (kotlin.math.abs(clamped - position) > 1.0) {
+            seekInternal(clamped)
+        }
+    }
+
+    fun pauseForOtherDevice() {
+        if (!isPlaying || vm.party.isActive) return
+        withPlayer { player -> player.pause() }
     }
 
     fun playRadio(station: RadioStation) {
@@ -362,9 +482,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             player.prepare()
             player.play()
         }
+        vm.onPlaybackChanged()
     }
 
     fun togglePlayPause() {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = if (isPlaying) "pause" else "play")
+            return
+        }
         if (currentSong == null && !isRadio) return
         val connected = controller
         if (connected == null) {
@@ -408,9 +533,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 if (remaining > 0.05) fadeVolume(0f, remaining)
             }
         }
+        vm.onPlaybackChanged()
     }
 
     fun next() {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "next")
+            return
+        }
         if (isRadio) return
         val nextIndex = queueIndex + 1
         if (nextIndex in queue.indices) {
@@ -448,9 +578,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     fun previous() {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "previous")
+            return
+        }
         if (isRadio) return
         if (position > 5) {
-            seekTo(0.0)
+            seekInternal(0.0)
             return
         }
         val previousIndex = queueIndex - 1
@@ -463,6 +597,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     fun seekTo(seconds: Double) {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "seek", positionSeconds = seconds)
+            return
+        }
+        seekInternal(seconds)
+    }
+
+    private fun seekInternal(seconds: Double) {
         if (isRadio) return
         val limit = if (duration > 0) duration else seconds
         val clamped = seconds.coerceIn(0.0, limit)
@@ -474,6 +616,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         lastPosition = clamped
         fadeOutStarted = false
         fadeJob?.cancel()
+        vm.onPlaybackChanged()
     }
 
     fun toggleShuffle() {
@@ -495,20 +638,47 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun playNext(song: Song) {
         if (currentSong == null) return
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "queueNext", songId = song.id)
+            return
+        }
         val updated = queue.toMutableList()
         updated.removeAll { it.id == song.id }
         val currentIndex = updated.indexOfFirst { it.id == currentSong?.id }.coerceAtLeast(0)
         updated.add(min(currentIndex + 1, updated.size), song)
         queue = updated
         queueIndex = updated.indexOfFirst { it.id == currentSong?.id }.coerceAtLeast(0)
+        vm.onPlaybackChanged()
     }
 
     fun addToQueue(song: Song) {
         if (currentSong == null) return
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "queueEnd", songId = song.id)
+            return
+        }
         val updated = queue.filter { it.id != song.id } + song
         val currentId = currentSong?.id
         queue = updated
         queueIndex = updated.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+        vm.onPlaybackChanged()
+    }
+
+    fun moveQueueItem(songId: String, to: Int) {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "queueMove", songId = songId, queueIndex = to)
+            return
+        }
+        val currentId = currentSong?.id
+        val mutable = queue.toMutableList()
+        val from = mutable.indexOfFirst { it.id == songId }
+        if (from < 0) return
+        val item = mutable.removeAt(from)
+        val target = to.coerceIn(0, mutable.size)
+        mutable.add(target, item)
+        queue = mutable
+        queueIndex = mutable.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+        vm.onPlaybackChanged()
     }
 
     fun stop() {

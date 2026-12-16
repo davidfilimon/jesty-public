@@ -3,6 +3,7 @@ package com.jesty.android
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,8 +33,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -87,6 +91,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import kotlin.math.max
@@ -110,6 +116,41 @@ fun LoginScreen(viewModel: JestyViewModel) {
     var invite by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
 
+    LaunchedEffect(viewModel.pendingConnectUrl, viewModel.pendingConnectInvite) {
+        val url = viewModel.pendingConnectUrl
+        if (!url.isNullOrBlank()) {
+            server = url
+            val inviteCode = viewModel.pendingConnectInvite
+            if (!inviteCode.isNullOrBlank()) {
+                invite = inviteCode
+                creating = true
+            }
+            viewModel.consumeConnectUrl()
+        }
+    }
+
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (!contents.isNullOrBlank()) {
+            try {
+                val uri = Uri.parse(contents)
+                if (uri.scheme == "jesty" && uri.host == "connect") {
+                    val url = uri.getQueryParameter("url")
+                    val inviteCode = uri.getQueryParameter("invite")
+                    if (!url.isNullOrBlank()) {
+                        server = url
+                        if (!inviteCode.isNullOrBlank()) {
+                            invite = inviteCode
+                            creating = true
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore malformed QR contents.
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -130,6 +171,19 @@ fun LoginScreen(viewModel: JestyViewModel) {
             label = { Text("Server address") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+        )
+        Spacer(Modifier.height(8.dp))
+        PillButton(
+            text = "Scan QR code",
+            secondary = true,
+            onClick = {
+                val options = ScanOptions()
+                options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                options.setPrompt("Scan the Jesty connect QR")
+                options.setBeepEnabled(false)
+                options.setOrientationLocked(false)
+                scanner.launch(options)
+            },
         )
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
@@ -208,6 +262,7 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Library("Library", Icons.Default.LibraryMusic),
     Playlists("Playlists", Icons.Default.PlaylistPlay),
     Radio("Radio", Icons.Default.Radio),
+    Friends("Friends", Icons.Default.People),
     Profile("Profile", Icons.Default.Person),
 }
 
@@ -227,7 +282,26 @@ fun MainScreen(viewModel: JestyViewModel) {
                         NavigationBarItem(
                             selected = tab == item,
                             onClick = { tab = item },
-                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            icon = {
+                                if (item == MainTab.Friends && viewModel.unreadMessages > 0) {
+                                    Box {
+                                        Icon(item.icon, contentDescription = item.label)
+                                        Text(
+                                            text = if (viewModel.unreadMessages > 9) "9+" else viewModel.unreadMessages.toString(),
+                                            color = Color.White,
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .clip(CircleShape)
+                                                .background(JestyColors.Accent)
+                                                .padding(horizontal = 3.dp),
+                                        )
+                                    }
+                                } else {
+                                    Icon(item.icon, contentDescription = item.label)
+                                }
+                            },
                             label = { Text(item.label, fontSize = 10.sp) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = JestyColors.Accent,
@@ -252,6 +326,7 @@ fun MainScreen(viewModel: JestyViewModel) {
                 MainTab.Library -> LibraryScreen(viewModel)
                 MainTab.Playlists -> PlaylistsScreen(viewModel)
                 MainTab.Radio -> RadioScreen(viewModel)
+                MainTab.Friends -> FriendsScreen(viewModel)
                 MainTab.Profile -> ProfileScreen(viewModel) { showRecap = true }
             }
         }
@@ -276,8 +351,11 @@ private fun greetingFor(): String {
 
 @Composable
 fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
+    var showReleases by remember { mutableStateOf(false) }
+    var showParty by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (viewModel.home == null) viewModel.loadHome()
+        if (viewModel.releases.isEmpty()) viewModel.loadReleases()
     }
     val home = viewModel.home
     Column(
@@ -289,6 +367,35 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             title = greetingFor(),
             subtitle = viewModel.tokens?.username ?: "",
             actions = {
+                IconButton(onClick = {
+                    viewModel.markReleasesSeen()
+                    showReleases = true
+                }) {
+                    Box {
+                        Icon(Icons.Default.Notifications, "New releases", tint = JestyColors.Text)
+                        val unread = viewModel.unreadReleaseCount()
+                        if (unread > 0) {
+                            Text(
+                                text = if (unread > 9) "9+" else unread.toString(),
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(JestyColors.Accent)
+                                    .padding(horizontal = 3.dp),
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = { showParty = true }) {
+                    Icon(
+                        Icons.Default.Groups,
+                        "Listening party",
+                        tint = if (viewModel.party.isActive) JestyColors.Accent else JestyColors.Text,
+                    )
+                }
                 IconButton(onClick = { viewModel.loadHome() }) {
                     Icon(Icons.Default.Refresh, "Refresh picks", tint = JestyColors.Text)
                 }
@@ -359,6 +466,8 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
     }
+    if (showReleases) ReleasesDialog(viewModel) { showReleases = false }
+    if (showParty) PartyDialog(viewModel) { showParty = false }
 }
 
 @Composable
@@ -495,6 +604,7 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
         ErrorNote(viewModel.actionError)
         NoticeNote(viewModel.actionNotice)
         LazyColumn(Modifier.fillMaxSize()) {
+            item { SharedPlaylistsSection(viewModel) }
             if (viewModel.smartPlaylists.isNotEmpty()) {
                 item { SectionTitle("Smart playlists") }
                 items(viewModel.smartPlaylists, key = { "smart-${it.id}" }) { smart ->
@@ -626,6 +736,7 @@ fun PlaylistDetailScreen(
     var smartDetails by remember { mutableStateOf<SmartPlaylistDetails?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showSend by remember { mutableStateOf(false) }
 
     LaunchedEffect(summary?.id, smart?.id) {
         loading = true
@@ -681,9 +792,34 @@ fun PlaylistDetailScreen(
                     icon = Icons.Default.Shuffle,
                     secondary = true,
                 )
+                if (summary != null && details != null) {
+                    if (viewModel.offline.isDownloaded(summary.id)) {
+                        PillButton(
+                            text = "Remove download",
+                            onClick = { viewModel.removeOfflinePlaylist(summary.id) },
+                            secondary = true,
+                        )
+                    } else if (viewModel.offline.isDownloading(summary.id)) {
+                        Text(
+                            text = "Downloading ${viewModel.offline.progressDone}/${viewModel.offline.progressTotal}…",
+                            color = JestyColors.Secondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                    } else {
+                        PillButton(
+                            text = "Download",
+                            onClick = { details?.let { viewModel.downloadPlaylist(it) } },
+                            icon = Icons.Default.Download,
+                            secondary = true,
+                        )
+                    }
+                    PillButton(text = "Send", onClick = { showSend = true }, secondary = true)
+                }
             }
         }
         ErrorNote(error)
+        ErrorNote(viewModel.offline.errorMessage)
         NoticeNote(viewModel.actionNotice)
         ErrorNote(viewModel.actionError)
         if (loading && songs.isEmpty()) {
@@ -705,6 +841,15 @@ fun PlaylistDetailScreen(
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
+    }
+    if (showSend) {
+        SendCardDialog(
+            viewModel = viewModel,
+            kind = "playlist",
+            title = title,
+            subtitle = "${songs.size} songs",
+            playlistId = details?.id,
+        ) { showSend = false }
     }
 }
 
@@ -878,6 +1023,14 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
             }
         }
         Spacer(Modifier.height(14.dp))
+        DownloadsSection(viewModel)
+        Spacer(Modifier.height(14.dp))
+        DevicesSection(viewModel)
+        Spacer(Modifier.height(14.dp))
+        SessionsSection(viewModel)
+        Spacer(Modifier.height(14.dp))
+        ScrobblingSection(viewModel)
+        Spacer(Modifier.height(14.dp))
         SectionTitle("Year in review")
         Card(
             modifier = Modifier
@@ -967,6 +1120,8 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                 NoticeNote(viewModel.updateNotice)
             }
         }
+        Spacer(Modifier.height(14.dp))
+        AdminServerSections(viewModel)
         Spacer(Modifier.height(18.dp))
         PillButton(
             text = "Sign out",

@@ -17,3 +17,6 @@
 *.pfx
 *.p8
 *.key
+
+# Test/runtime local state (NuGet/XDG data) that must never be committed.
+.local/

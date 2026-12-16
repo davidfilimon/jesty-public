@@ -177,8 +177,11 @@ export function SharedPlaylistsDialog({
         aria-modal="true"
         aria-labelledby="shared-dialog-title"
       >
-        <header className="dialog__header">
-          <h2 id="shared-dialog-title">Playlists from your synced server</h2>
+        <header className="shared-dialog__header">
+          <div>
+            <h2 id="shared-dialog-title">Playlists from your synced server</h2>
+            <p>Listen before copying one into your library.</p>
+          </div>
           <button
             className="icon-button"
             type="button"
@@ -192,24 +195,37 @@ export function SharedPlaylistsDialog({
 
         {selectedId ? (
           <div className="shared-dialog__details">
-            <button
-              className="text-button"
-              type="button"
-              disabled={Boolean(busy)}
-              onClick={() => selectPlaylist(null)}
-            >
-              ‹ All playlists
-            </button>
+            <div className="shared-dialog__bar">
+              <button
+                className="shared-dialog__back"
+                type="button"
+                disabled={Boolean(busy)}
+                onClick={() => selectPlaylist(null)}
+              >
+                <Icon name="previous" size={14} />
+                <span>All playlists</span>
+              </button>
+              {details && (
+                <span className="shared-dialog__count">
+                  {details.songCount} {details.songCount === 1 ? 'song' : 'songs'}
+                </span>
+              )}
+            </div>
 
             {loadingDetails && <p className="dialog__note" role="status">Loading the playlist…</p>}
 
             {details && (
               <>
-                <div className="shared-dialog__head">
-                  <strong>{details.name}</strong>
-                  <span>
-                    {details.peerName} · {details.availableSongCount} of {details.songCount} songs copied
+                <div className="shared-dialog__hero">
+                  <span className="shared-dialog__art" aria-hidden="true">
+                    <Icon name="music" size={22} />
                   </span>
+                  <div className="shared-dialog__hero-text">
+                    <strong>{details.name}</strong>
+                    <span>
+                      {details.peerName} · {details.availableSongCount} of {details.songCount} songs copied
+                    </span>
+                  </div>
                 </div>
 
                 <div className="shared-dialog__actions">

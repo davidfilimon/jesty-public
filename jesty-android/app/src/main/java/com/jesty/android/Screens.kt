@@ -425,7 +425,7 @@ fun MainScreen(viewModel: JestyViewModel) {
                     MainTab.Library -> LibraryScreen(viewModel)
                     MainTab.Playlists -> PlaylistsScreen(viewModel)
                     MainTab.Radio -> RadioScreen(viewModel)
-                    MainTab.Friends -> FriendsScreen(viewModel)
+                    MainTab.Friends -> FriendsScreen(viewModel) { tab = MainTab.Profile }
                     MainTab.Profile -> ProfileScreen(viewModel) { showRecap = true }
                 }
             }
@@ -468,7 +468,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     var showParty by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
     var selectedAlbum by remember { mutableStateOf<AlbumRecommendation?>(null) }
-    var selectedProfileUserId by remember { mutableStateOf<String?>(null) }
+    var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
     var query by remember { mutableStateOf("") }
     var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
     var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -576,19 +576,13 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                     Icon(Icons.Default.Refresh, "Refresh picks", tint = JestyColors.Text)
                 }
                 IconButton(onClick = onOpenProfile) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(JestyColors.SurfaceElevated),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = (viewModel.tokens?.username ?: "?").take(1).uppercase(),
-                            color = JestyColors.Text,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    UserAvatar(
+                        viewModel = viewModel,
+                        userId = viewModel.tokens?.userId,
+                        hasAvatar = viewModel.accountProfile?.hasAvatar == true,
+                        size = 36.dp,
+                        contentDescription = "Open profile",
+                    )
                 }
             },
         )
@@ -852,23 +846,25 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedProfileUserId = user.userId }
+                            .clickable { selectedProfile = user }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(JestyColors.SurfaceElevated),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(user.username.take(1).uppercase(), color = JestyColors.Text, fontWeight = FontWeight.Bold)
-                        }
+                        UserAvatar(
+                            viewModel = viewModel,
+                            userId = user.userId,
+                            hasAvatar = user.hasAvatar,
+                            size = 40.dp,
+                            isOnline = user.isOnline,
+                            contentDescription = user.username,
+                        )
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(user.username, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(if (user.isOnline) "Online" else "Offline", color = JestyColors.Secondary, fontSize = 11.sp)
+                            Text(if (user.role == "admin") "Administrator" else "Account", color = JestyColors.Secondary, fontSize = 11.sp)
+                        }
+                        if (user.isOnline) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(JestyColors.Accent))
                         }
                     }
                 }
@@ -896,8 +892,15 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
         )
     }
     selectedAlbum?.let { album -> AlbumDetailDialog(viewModel, album) { selectedAlbum = null } }
-    selectedProfileUserId?.let { userId ->
-        PublicProfileDialog(viewModel, userId) { selectedProfileUserId = null }
+    selectedProfile?.let { user ->
+        PublicProfileDialog(
+            viewModel = viewModel,
+            userId = user.userId,
+            username = user.username,
+            role = user.role,
+            hasAvatar = user.hasAvatar,
+            isOnline = user.isOnline,
+        ) { selectedProfile = null }
     }
 }
 
@@ -974,7 +977,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
     var sortAscending by remember { mutableStateOf(true) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
-    var selectedProfileUserId by remember { mutableStateOf<String?>(null) }
+    var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
     var pendingDelete by remember { mutableStateOf<Song?>(null) }
     val isAdmin = viewModel.tokens?.role == "admin"
 
@@ -1096,24 +1099,26 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                                 .fillMaxWidth()
                                 .clickable {
                                     query = ""
-                                    selectedProfileUserId = user.userId
+                                    selectedProfile = user
                                 }
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(JestyColors.SurfaceElevated),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(user.username.take(1).uppercase(), color = JestyColors.Text, fontWeight = FontWeight.Bold)
-                            }
+                            UserAvatar(
+                                viewModel = viewModel,
+                                userId = user.userId,
+                                hasAvatar = user.hasAvatar,
+                                size = 40.dp,
+                                isOnline = user.isOnline,
+                                contentDescription = user.username,
+                            )
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(user.username, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(if (user.isOnline) "Online" else "Offline", color = JestyColors.Secondary, fontSize = 11.sp)
+                                Text(if (user.role == "admin") "Administrator" else "Account", color = JestyColors.Secondary, fontSize = 11.sp)
+                            }
+                            if (user.isOnline) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(JestyColors.Accent))
                             }
                         }
                     }
@@ -1150,8 +1155,15 @@ fun LibraryScreen(viewModel: JestyViewModel) {
         }
     }
     }
-    selectedProfileUserId?.let { userId ->
-        PublicProfileDialog(viewModel, userId) { selectedProfileUserId = null }
+    selectedProfile?.let { user ->
+        PublicProfileDialog(
+            viewModel = viewModel,
+            userId = user.userId,
+            username = user.username,
+            role = user.role,
+            hasAvatar = user.hasAvatar,
+            isOnline = user.isOnline,
+        ) { selectedProfile = null }
     }
     pendingDelete?.let { song ->
         AlertDialog(
@@ -2044,35 +2056,13 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(JestyColors.SurfaceElevated),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val userId = profile?.userId ?: tokens?.userId
-                        val accessToken = tokens?.accessToken
-                        if (profile?.hasAvatar == true && userId != null && accessToken != null) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(viewModel.avatarUrl(userId))
-                                    .addHeader("Authorization", "Bearer $accessToken")
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = "Profile photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Text(
-                                text = (tokens?.username ?: "?").take(1).uppercase(),
-                                color = JestyColors.Text,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 20.sp,
-                            )
-                        }
-                    }
+                    UserAvatar(
+                        viewModel = viewModel,
+                        userId = profile?.userId ?: tokens?.userId,
+                        hasAvatar = profile?.hasAvatar == true,
+                        size = 52.dp,
+                        contentDescription = "Profile photo",
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(tokens?.username ?: "", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 17.sp)

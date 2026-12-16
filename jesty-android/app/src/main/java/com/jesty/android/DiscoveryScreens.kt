@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,12 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,11 +121,24 @@ fun albumFromLibrary(song: Song, songs: List<Song>): AlbumRecommendation? {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PublicProfileDialog(viewModel: JestyViewModel, userId: String, onDismiss: () -> Unit) {
+fun PublicProfileDialog(
+    viewModel: JestyViewModel,
+    userId: String,
+    username: String = "",
+    role: String = "",
+    hasAvatar: Boolean = false,
+    isOnline: Boolean = false,
+    onDismiss: () -> Unit,
+) {
     var profile by remember(userId) { mutableStateOf<PublicUserProfile?>(null) }
     var loading by remember(userId) { mutableStateOf(true) }
     var error by remember(userId) { mutableStateOf<String?>(null) }
+    var notice by remember(userId) { mutableStateOf<String?>(null) }
+    var copyError by remember(userId) { mutableStateOf<String?>(null) }
+    var artistTarget by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(userId) {
         loading = true
@@ -134,68 +152,281 @@ fun PublicProfileDialog(viewModel: JestyViewModel, userId: String, onDismiss: ()
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(Modifier.fillMaxSize(), color = JestyColors.Background) {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, "Close", tint = JestyColors.Text)
+    val shownName = profile?.username?.takeIf { it.isNotBlank() } ?: username.ifBlank { "Profile" }
+    val shownRole = profile?.role?.takeIf { it.isNotBlank() } ?: role
+    val shownAvatar = profile?.hasAvatar ?: hasAvatar
+    // Match the iOS sheet: the activity state comes from the row that opened
+    // the profile, so a listener with no current song stays "Idle".
+
+    JestySheet(onDismiss = onDismiss, heightFraction = 0.92f) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Profile", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    if (username.isNotBlank() || profile?.username != null) {
+                        Text(shownName, color = JestyColors.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(profile?.username ?: "Profile", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        if (profile != null) {
+                }
+                CircleIconButton(Icons.Default.Close, "Close", onClick = onDismiss)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    UserAvatar(
+                        viewModel = viewModel,
+                        userId = userId,
+                        hasAvatar = shownAvatar,
+                        size = 68.dp,
+                        isOnline = isOnline,
+                        contentDescription = shownName,
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            shownName,
+                            color = JestyColors.Text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) JestyColors.Accent else JestyColors.Muted),
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                listOfNotNull(
-                                    profile?.role,
-                                    if (profile?.isOnline == true) "Online" else "Offline",
-                                    profile?.currentSong?.let { "Playing ${it.title}" } ?: profile?.radioName,
-                                ).joinToString(" · "),
+                                if (isOnline) "Listening now" else "Idle",
                                 color = JestyColors.Secondary,
                                 fontSize = 12.sp,
                             )
                         }
-                    }
-                }
-                ErrorNote(error)
-                if (loading && profile == null) {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        androidx.compose.material3.CircularProgressIndicator(color = JestyColors.Accent)
-                    }
-                }
-                profile?.let { data ->
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProfileStat("${data.playlistCount}", "playlists", Modifier.weight(1f))
-                        ProfileStat("${data.likedSongCount}", "liked", Modifier.weight(1f))
-                        ProfileStat("${data.playCount}", "plays", Modifier.weight(1f))
-                    }
-                    if (data.playlists.isNotEmpty()) {
-                        SectionTitle("Playlists")
-                        data.playlists.forEach { playlist ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                                Text(playlist.name, color = JestyColors.Text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                Text("${playlist.songCount} songs", color = JestyColors.Secondary, fontSize = 11.sp)
-                            }
+                        if (shownRole.isNotBlank()) {
+                            Text(
+                                shownRole.replaceFirstChar { it.uppercase() },
+                                color = JestyColors.Muted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
-                    if (data.favoriteArtists.isNotEmpty()) {
-                        SectionTitle("Favourite artists")
-                        data.favoriteArtists.forEach { artist ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    onDismiss()
-                                }.padding(vertical = 4.dp),
-                            ) {
-                                Text(primaryArtistName(artist.name), color = JestyColors.Text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                Text("${artist.playCount} plays", color = JestyColors.Secondary, fontSize = 11.sp)
+                    Spacer(Modifier.weight(1f))
+                }
+                if (loading && profile == null) {
+                    Box(Modifier.fillMaxWidth().padding(top = 24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = JestyColors.Accent)
+                    }
+                } else if (profile == null) {
+                    error?.let { message ->
+                        Text(
+                            message,
+                            color = JestyColors.Accent,
+                            fontSize = 12.sp,
+                            modifier = Modifier.fillMaxWidth().padding(top = 24.dp),
+                        )
+                    }
+                } else {
+                    profile?.let { data ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ProfileStat(data.playCount.toString(), "Plays", Modifier.weight(1f))
+                            ProfileStat(data.likedSongCount.toString(), "Liked", Modifier.weight(1f))
+                            ProfileStat(data.playlistCount.toString(), "Playlists", Modifier.weight(1f))
+                        }
+                        notice?.let { message ->
+                            Text(message, color = JestyColors.Success, fontSize = 12.sp)
+                        }
+                        copyError?.let { message ->
+                            Text(message, color = JestyColors.Accent, fontSize = 12.sp)
+                        }
+                        data.currentSong?.let { song ->
+                            ProfileSection("Listening now") {
+                                ProfileSongRow(viewModel, song)
                             }
+                        }
+                        if (data.playlists.isNotEmpty()) {
+                            ProfileSection("Playlists") {
+                                Column {
+                                    data.playlists.forEach { playlist ->
+                                        val canCopy = playlist.isOwner != true && userId != viewModel.tokens?.userId
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                playlist.name,
+                                                color = JestyColors.Text,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                playlist.songCount.toString(),
+                                                color = JestyColors.Muted,
+                                                fontSize = 12.sp,
+                                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                            )
+                                            if (canCopy) {
+                                                Spacer(Modifier.width(10.dp))
+                                                IconButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            copyError = null
+                                                            notice = null
+                                                            try {
+                                                                val copy = viewModel.copyPublicPlaylist(userId, playlist.id)
+                                                                notice = "Added ${copy.name}."
+                                                                viewModel.refreshLibrary()
+                                                            } catch (failure: Exception) {
+                                                                copyError = failure.message ?: "Could not copy that playlist."
+                                                            }
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(28.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.AddCircleOutline,
+                                                        contentDescription = "Save to my library",
+                                                        tint = JestyColors.Accent,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (data.recentPlays.isNotEmpty()) {
+                            ProfileSection("Recently played") {
+                                Column {
+                                    data.recentPlays.take(10).forEach { play ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Artwork(play.song, viewModel, 36.dp)
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                            ) {
+                                                Text(
+                                                    play.song.title,
+                                                    color = JestyColors.Text,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    play.song.artist ?: "Unknown artist",
+                                                    color = JestyColors.Secondary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (data.favoriteArtists.isNotEmpty()) {
+                            ProfileSection("Top artists") {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    data.favoriteArtists.forEach { artist ->
+                                        val name = primaryArtistName(artist.name)
+                                        Text(
+                                            text = name,
+                                            color = JestyColors.Secondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(JestyColors.SurfaceElevated)
+                                                .clickable { artistTarget = name }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        error?.let { message ->
+                            Text(message, color = JestyColors.Accent, fontSize = 12.sp)
                         }
                     }
                 }
             }
+        }
+    }
+    artistTarget?.let { name ->
+        ArtistDialog(viewModel, name) { artistTarget = null }
+    }
+}
+
+@Composable
+private fun ProfileSection(title: String, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+        content()
+    }
+}
+
+@Composable
+private fun ProfileSongRow(viewModel: JestyViewModel, song: Song) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { viewModel.player.play(song, listOf(song), 0) }
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(song, viewModel, 48.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                song.title,
+                color = JestyColors.Text,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                song.artist ?: "Unknown artist",
+                color = JestyColors.Secondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        song.durationSeconds?.let { seconds ->
+            Spacer(Modifier.width(8.dp))
+            Text(
+                formatDuration(seconds.toDouble()),
+                color = JestyColors.Muted,
+                fontSize = 12.sp,
+                style = TextStyle(fontFeatureSettings = "tnum"),
+            )
         }
     }
 }
@@ -205,9 +436,17 @@ private fun ProfileStat(value: String, label: String, modifier: Modifier = Modif
     Column(
         modifier = modifier.clip(RoundedCornerShape(12.dp)).background(JestyColors.Surface).padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(value, color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        Text(label, color = JestyColors.Secondary, fontSize = 10.sp)
+        Text(
+            value,
+            color = JestyColors.Text,
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+            style = TextStyle(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+        )
+        Text(label, color = JestyColors.Muted, fontSize = 10.sp)
     }
 }
 

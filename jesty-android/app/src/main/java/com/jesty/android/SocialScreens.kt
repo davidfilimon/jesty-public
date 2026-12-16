@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,13 +26,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,9 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,13 +73,16 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FriendsScreen(viewModel: JestyViewModel) {
+fun FriendsScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     var refreshing by remember { mutableStateOf(false) }
     val refreshScope = rememberCoroutineScope()
     var showMessages by remember { mutableStateOf(false) }
     var selectedPerson by remember { mutableStateOf<MessagePerson?>(null) }
+    var selectedProfile by remember { mutableStateOf<ActivityUser?>(null) }
+    val selfId = viewModel.tokens?.userId
 
     LaunchedEffect(Unit) {
+        if (viewModel.accountProfile == null) viewModel.loadAccountProfile()
         while (isActive) {
             viewModel.loadFriends()
             delay(15_000)
@@ -88,134 +100,209 @@ fun FriendsScreen(viewModel: JestyViewModel) {
         },
         modifier = Modifier.fillMaxSize(),
     ) {
-    Column(Modifier.fillMaxSize()) {
-        JestyTopBar(
-            title = "Friends",
-            subtitle = if (viewModel.friends.isEmpty()) "Nobody else is online" else
-                "${viewModel.friends.size} listener${if (viewModel.friends.size == 1) "" else "s"} online",
-            actions = {
-                IconButton(onClick = { showMessages = true }) {
+        Column(Modifier.fillMaxSize()) {
+            val listenerCount = viewModel.friends.size
+            JestyTopBar(
+                title = "Friends",
+                subtitle = if (listenerCount == 1) "1 listener online" else "$listenerCount listeners online",
+                actions = {
                     Box {
-                        Icon(
-                            Icons.Default.Send,
+                        CircleIconButton(
+                            icon = Icons.Default.Forum,
                             contentDescription = "Messages",
-                            tint = JestyColors.Text,
+                            onClick = { showMessages = true },
                         )
                         if (viewModel.unreadMessages > 0) {
                             Text(
-                                text = viewModel.unreadMessages.toString(),
+                                text = if (viewModel.unreadMessages > 99) "99+" else viewModel.unreadMessages.toString(),
                                 color = Color.White,
-                                fontSize = 8.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .clip(CircleShape)
+                                    .offset(x = 4.dp, y = (-4).dp)
+                                    .clip(RoundedCornerShape(50))
                                     .background(JestyColors.Accent)
-                                    .padding(horizontal = 4.dp),
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                         }
                     }
-                }
-                IconButton(onClick = { viewModel.loadFriends() }) {
-                    Icon(Icons.Default.Refresh, "Refresh", tint = JestyColors.Text)
-                }
-            },
-        )
-        ErrorNote(viewModel.friendsError)
-        ErrorNote(viewModel.socialError)
-        NoticeNote(viewModel.socialNotice)
-        if (viewModel.friendsLoading && viewModel.friends.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = JestyColors.Accent)
-            }
-        } else if (viewModel.friends.isEmpty()) {
-            Text(
-                text = "When you open Jesty on another device, everyone listening shows up here.",
-                color = JestyColors.Secondary,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(16.dp),
+                    Spacer(Modifier.width(8.dp))
+                    CircleIconButton(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "Refresh",
+                        onClick = { viewModel.loadFriends() },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    UserAvatar(
+                        viewModel = viewModel,
+                        userId = selfId,
+                        hasAvatar = viewModel.accountProfile?.hasAvatar == true,
+                        size = 36.dp,
+                        contentDescription = "Open profile",
+                        modifier = Modifier.clickable(onClick = onOpenProfile),
+                    )
+                },
             )
-        } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(viewModel.friends, key = { it.userId }) { user ->
-                    val unread = viewModel.messageThreads.firstOrNull { it.person.userId == user.userId }?.unreadCount ?: 0
-                    val isSelf = user.userId == viewModel.tokens?.userId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !isSelf) {
-                                selectedPerson = MessagePerson(
-                                    userId = user.userId,
-                                    username = user.username,
-                                    hasAvatar = user.hasAvatar,
-                                    isOnline = user.isOnline,
-                                )
-                            }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(contentAlignment = Alignment.BottomEnd) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(JestyColors.SurfaceElevated),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = user.username.take(1).uppercase().ifEmpty { "?" },
-                                    color = JestyColors.Text,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            if (user.isOnline) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(11.dp)
-                                        .clip(CircleShape)
-                                        .background(JestyColors.Success),
-                                )
-                            }
+            if (!viewModel.friendsError.isNullOrBlank() && viewModel.friends.isNotEmpty()) {
+                ErrorNote(viewModel.friendsError)
+            }
+            ErrorNote(viewModel.socialError)
+            NoticeNote(viewModel.socialNotice)
+            if (viewModel.friendsLoading && viewModel.friends.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = JestyColors.Accent)
+                }
+            } else if (viewModel.friends.isEmpty()) {
+                if (!viewModel.friendsError.isNullOrBlank()) {
+                    FriendsEmptyState(
+                        icon = Icons.Default.WifiOff,
+                        title = "Could not load your friends",
+                        message = viewModel.friendsError ?: "",
+                    )
+                } else {
+                    FriendsEmptyState(
+                        icon = Icons.Default.People,
+                        title = "Nobody else is online",
+                        message = "When you open Jesty on another device, everyone listening shows up here.",
+                    )
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(viewModel.friends, key = { it.userId }) { user ->
+                        val unread = viewModel.messageThreads.firstOrNull { it.person.userId == user.userId }?.unreadCount ?: 0
+                        val isSelf = user.userId == selfId
+                        val listening = user.songTitle != null
+                        val statusText = when {
+                            !listening -> "Idle"
+                            user.songArtist.isNullOrEmpty() -> user.songTitle ?: "Idle"
+                            else -> "${user.songTitle} · ${user.songArtist}"
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = if (isSelf) "${user.username} (you)" else user.username,
-                                    color = JestyColors.Text,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (unread > 0) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = unread.toString(),
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(JestyColors.Accent)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            if (isSelf) {
+                                                selectedProfile = user
+                                            } else {
+                                                selectedPerson = MessagePerson(
+                                                    userId = user.userId,
+                                                    username = user.username,
+                                                    hasAvatar = user.hasAvatar,
+                                                    isOnline = listening,
+                                                )
+                                            }
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    UserAvatar(
+                                        viewModel = viewModel,
+                                        userId = user.userId,
+                                        hasAvatar = user.hasAvatar,
+                                        size = 44.dp,
+                                        isOnline = listening,
+                                        contentDescription = user.username,
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = user.username,
+                                                color = JestyColors.Text,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 15.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (isSelf) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "You",
+                                                    color = JestyColors.Secondary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(JestyColors.SurfaceElevated)
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                            if (unread > 0) {
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = unread.toString(),
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(JestyColors.Accent)
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (listening) JestyColors.Accent else JestyColors.Muted),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = statusText,
+                                                color = if (listening) JestyColors.Secondary else JestyColors.Muted,
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = JestyColors.Muted,
+                                        modifier = Modifier.size(14.dp),
                                     )
                                 }
+                                if (!isSelf) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 34.dp, height = 44.dp)
+                                            .clickable { selectedProfile = user },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.AccountCircle,
+                                            contentDescription = "View ${user.username}'s profile",
+                                            tint = JestyColors.Secondary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
                             }
-                            val detail = when {
-                                user.songTitle != null && user.songArtist != null -> "${user.songTitle} · ${user.songArtist}"
-                                user.songTitle != null -> user.songTitle ?: ""
-                                user.isOnline -> "Online"
-                                else -> "Offline"
-                            }
-                            Text(detail, color = JestyColors.Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 72.dp),
+                                thickness = 0.5.dp,
+                                color = JestyColors.Line,
+                            )
                         }
                     }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
             }
         }
-    }
     }
 
     if (showMessages) {
@@ -226,6 +313,33 @@ fun FriendsScreen(viewModel: JestyViewModel) {
     }
     selectedPerson?.let { person ->
         ConversationDialog(viewModel, person) { selectedPerson = null }
+    }
+    selectedProfile?.let { user ->
+        PublicProfileDialog(
+            viewModel = viewModel,
+            userId = user.userId,
+            username = user.username,
+            role = user.role,
+            hasAvatar = user.hasAvatar,
+            isOnline = user.songTitle != null,
+        ) { selectedProfile = null }
+    }
+}
+
+@Composable
+private fun FriendsEmptyState(icon: ImageVector, title: String, message: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = JestyColors.Muted, modifier = Modifier.size(34.dp))
+        Spacer(Modifier.height(10.dp))
+        Text(title, color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(message, color = JestyColors.Secondary, fontSize = 12.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -272,15 +386,14 @@ private fun ThreadsDialog(
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(JestyColors.SurfaceElevated),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(thread.person.username.take(1).uppercase(), color = JestyColors.Text, fontWeight = FontWeight.Bold)
-                                }
+                                UserAvatar(
+                                    viewModel = viewModel,
+                                    userId = thread.person.userId,
+                                    hasAvatar = thread.person.hasAvatar,
+                                    size = 46.dp,
+                                    isOnline = thread.person.isOnline,
+                                    contentDescription = thread.person.username,
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(thread.person.username, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -607,6 +720,15 @@ fun SendCardDialog(
                                 selected = if (value) selected + user.userId else selected - user.userId
                             },
                         )
+                        UserAvatar(
+                            viewModel = viewModel,
+                            userId = user.userId,
+                            hasAvatar = user.hasAvatar,
+                            size = 34.dp,
+                            isOnline = user.isOnline,
+                            contentDescription = user.username,
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(user.username, color = JestyColors.Text, fontSize = 14.sp, modifier = Modifier.weight(1f))
                         if (user.isOnline) Text("Online", color = JestyColors.Success, fontSize = 11.sp)
                     }

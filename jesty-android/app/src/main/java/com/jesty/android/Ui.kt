@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -137,6 +138,81 @@ fun JestyLogo(size: Dp = 32.dp) {
             color = JestyColors.Accent,
             fontSize = (size.value * 0.52f).sp,
             fontWeight = FontWeight.Black,
+        )
+    }
+}
+
+@Composable
+fun UserAvatar(
+    viewModel: JestyViewModel,
+    userId: String?,
+    hasAvatar: Boolean,
+    size: Dp = 44.dp,
+    isOnline: Boolean = false,
+    contentDescription: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val token = viewModel.tokens?.accessToken
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(JestyColors.SurfaceElevated),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Default.Person,
+            contentDescription = null,
+            tint = JestyColors.Muted,
+            modifier = Modifier.size(size * 0.4f),
+        )
+        if (hasAvatar && !userId.isNullOrBlank() && token != null) {
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(viewModel.avatarUrl(userId))
+                    .addHeader("Authorization", "Bearer $token")
+                    .crossfade(true)
+                    .build(),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .border(
+                    width = if (isOnline) 2.dp else 0.5.dp,
+                    color = if (isOnline) JestyColors.Accent else JestyColors.Line,
+                    shape = CircleShape,
+                ),
+        )
+    }
+}
+
+@Composable
+fun CircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = JestyColors.Text,
+    iconSize: Dp = 17.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(JestyColors.Surface)
+            .border(0.5.dp, JestyColors.Line, CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize),
         )
     }
 }

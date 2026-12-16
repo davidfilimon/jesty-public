@@ -1791,18 +1791,18 @@ private struct RecapSheet: View {
         ZStack {
             Theme.background.ignoresSafeArea()
             VStack(spacing: 0) {
-                JestySheetHeader(title: "\(year) wrapped", subtitle: "Year in review") {
+                JestySheetHeader(title: String(year) + " wrapped", subtitle: "Year in review") {
                     dismiss()
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         HStack(spacing: 8) {
-                            JestyPillButton(title: "\(year - 1)", kind: .secondary) {
+                            JestyPillButton(title: String(year - 1), kind: .secondary) {
                                 year -= 1
                                 Task { await load() }
                             }
                             if year < Calendar.current.component(.year, from: Date()) {
-                                JestyPillButton(title: "\(year + 1)", kind: .secondary) {
+                                JestyPillButton(title: String(year + 1), kind: .secondary) {
                                     year += 1
                                     Task { await load() }
                                 }
@@ -1899,14 +1899,16 @@ private struct RecapSheet: View {
     private func topSongs(_ recap: YearRecap) -> some View {
         JestySection("Top songs") {
             if recap.topSongs.isEmpty {
-                Text("No plays in \(recap.year).")
+                // Keep the year literal: Text's localized interpolation would
+                // group digits (2025 -> 2.025) in locales such as Romanian.
+                Text(verbatim: "No plays in \(recap.year).")
                     .font(.caption)
                     .foregroundStyle(Theme.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(recap.topSongs.enumerated()), id: \.element.id) { index, item in
                         HStack(spacing: 10) {
-                            Text("\(index + 1)")
+                            Text(verbatim: "\(index + 1)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(Theme.muted)
                                 .frame(width: 16, alignment: .trailing)
@@ -1941,7 +1943,7 @@ private struct RecapSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(recap.topArtists.enumerated()), id: \.element.id) { index, artist in
                         HStack(spacing: 10) {
-                            Text("\(index + 1)")
+                            Text(verbatim: "\(index + 1)")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(Theme.muted)
                                 .frame(width: 16, alignment: .trailing)

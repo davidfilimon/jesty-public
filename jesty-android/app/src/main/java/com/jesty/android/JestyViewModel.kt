@@ -1415,6 +1415,11 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun fetchPublicProfile(userId: String): PublicUserProfile =
         authorized { token -> api.get<PublicUserProfile>("/api/users/$userId/profile", token) }
 
+    suspend fun copyPublicPlaylist(ownerUserId: String, playlistId: String): PlaylistSummary =
+        authorized { token ->
+            api.post<PlaylistSummary>("/api/users/$ownerUserId/playlists/$playlistId/copy", token)
+        }
+
     suspend fun addSongToPlaylistOnce(playlistId: String, songId: String) {
         authorized { token ->
             api.send("PUT", "/api/playlists/$playlistId/songs/$songId", token)

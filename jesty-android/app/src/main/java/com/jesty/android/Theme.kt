@@ -18,6 +18,8 @@ object JestyColors {
     val Muted = Color(0xFF6E6E77)
     val Line = Color.White.copy(alpha = 0.08f)
     val Star = Color(0xFFF5B642)
+    val SwipeQueue = Color(0xFF35C759)
+    val SwipeNext = Color(0xFF7B61FF)
 }
 
 @Composable

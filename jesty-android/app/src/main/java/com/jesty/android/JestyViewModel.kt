@@ -421,93 +421,105 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun loadAll() {
         if (tokens == null) return
         activateOffline()
-        viewModelScope.launch {
-            loadingLibrary = true
-            libraryError = null
-            try {
-                val loadedSongs = authorized { token -> api.get<List<Song>>("/api/songs", token) }
-                val liked = authorized { token -> api.get<List<Song>>("/api/songs/liked", token) }
-                val loadedPlaylists = authorized { token -> api.get<List<PlaylistSummary>>("/api/playlists", token) }
-                val ratingList = try {
-                    authorized { token -> api.get<List<SongRatingInfo>>("/api/ratings", token) }
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                val smart = try {
-                    authorized { token -> api.get<List<SmartPlaylistSummary>>("/api/smart-playlists", token) }
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                songs = loadedSongs.sortedBy { it.title.lowercase() }
-                likedIds = liked.map { it.id }.toSet()
-                playlists = loadedPlaylists
-                ratings = ratingList.associate { it.songId to it.rating }
-                smartPlaylists = smart
-                offline.applyOfflineMode(false)
-                libraryError = null
-            } catch (error: Exception) {
-                if (offline.playlists.isNotEmpty()) {
-                    songs = offline.allSongs()
-                    playlists = offline.playlists.map { offline.summary(it) }
-                    smartPlaylists = emptyList()
-                    offline.applyOfflineMode(true)
-                    libraryError = "Offline — showing downloaded music."
-                } else {
-                    libraryError = friendlyError(error)
-                }
-            } finally {
-                loadingLibrary = false
+        viewModelScope.launch { loadAllSuspend() }
+    }
+
+    suspend fun loadAllSuspend() {
+        if (tokens == null) return
+        loadingLibrary = true
+        libraryError = null
+        try {
+            val loadedSongs = authorized { token -> api.get<List<Song>>("/api/songs", token) }
+            val liked = authorized { token -> api.get<List<Song>>("/api/songs/liked", token) }
+            val loadedPlaylists = authorized { token -> api.get<List<PlaylistSummary>>("/api/playlists", token) }
+            val ratingList = try {
+                authorized { token -> api.get<List<SongRatingInfo>>("/api/ratings", token) }
+            } catch (_: Exception) {
+                emptyList()
             }
-            loadHome()
-            loadAccountProfile()
-            loadSharedPlaylists()
-            loadReleases()
-            party.restore()
-            flushPendingPlays()
-            syncDownloadedPlaylists()
+            val smart = try {
+                authorized { token -> api.get<List<SmartPlaylistSummary>>("/api/smart-playlists", token) }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            songs = loadedSongs.sortedBy { it.title.lowercase() }
+            likedIds = liked.map { it.id }.toSet()
+            playlists = loadedPlaylists
+            ratings = ratingList.associate { it.songId to it.rating }
+            smartPlaylists = smart
+            offline.applyOfflineMode(false)
+            libraryError = null
+        } catch (error: Exception) {
+            if (offline.playlists.isNotEmpty()) {
+                songs = offline.allSongs()
+                playlists = offline.playlists.map { offline.summary(it) }
+                smartPlaylists = emptyList()
+                offline.applyOfflineMode(true)
+                libraryError = "Offline — showing downloaded music."
+            } else {
+                libraryError = friendlyError(error)
+            }
+        } finally {
+            loadingLibrary = false
         }
+        kotlinx.coroutines.coroutineScope {
+            launch { loadHomeSuspend() }
+            launch { loadReleasesSuspend() }
+            launch { flushPendingPlays() }
+            launch { syncDownloadedPlaylists() }
+        }
+        loadAccountProfile()
+        loadSharedPlaylists()
+        party.restore()
     }
 
     fun loadHome(fresh: Boolean = false) {
         if (tokens == null) return
+        viewModelScope.launch { loadHomeSuspend(fresh) }
+    }
+
+    suspend fun loadHomeSuspend(fresh: Boolean = false) {
+        if (tokens == null) return
         if (fresh) homeRefreshNonce = UUID.randomUUID().toString()
-        viewModelScope.launch {
-            homeLoading = true
-            homeError = null
-            try {
-                val params = mutableListOf<String>()
-                val filters = homeFilters
-                if (filters.preset != HomePreset.ForYou) {
-                    params.add("preset=${Uri.encode(filters.preset.id)}")
-                }
-                if (abs(filters.familiarity - 0.5) > 0.001) {
-                    params.add("familiarity=${String.format(Locale.US, "%.2f", filters.familiarity)}")
-                }
-                if (filters.hideRecent) params.add("hideRecent=true")
-                if (filters.likedArtistsOnly) params.add("likedArtistsOnly=true")
-                filters.genre?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    params.add("genre=${Uri.encode(it)}")
-                }
-                filters.yearFrom?.let { params.add("yearFrom=$it") }
-                filters.yearTo?.let { params.add("yearTo=$it") }
-                filters.energy?.let {
-                    params.add("energy=${String.format(Locale.US, "%.2f", it)}")
-                }
-                filters.valence?.let {
-                    params.add("valence=${String.format(Locale.US, "%.2f", it)}")
-                }
-                homeRefreshNonce?.takeIf { it.isNotBlank() }?.let {
-                    params.add("refresh=${Uri.encode(it)}")
-                }
-                val path = "/api/home" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
-                home = authorized { token -> api.get<HomeData>(path, token) }
-            } catch (error: Exception) {
-                homeError = friendlyError(error)
-            } finally {
-                homeLoading = false
+        homeLoading = true
+        homeError = null
+        try {
+            val params = mutableListOf<String>()
+            val filters = homeFilters
+            if (filters.preset != HomePreset.ForYou) {
+                params.add("preset=${Uri.encode(filters.preset.id)}")
             }
+            if (abs(filters.familiarity - 0.5) > 0.001) {
+                params.add("familiarity=${String.format(Locale.US, "%.2f", filters.familiarity)}")
+            }
+            if (filters.hideRecent) params.add("hideRecent=true")
+            if (filters.likedArtistsOnly) params.add("likedArtistsOnly=true")
+            filters.genre?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                params.add("genre=${Uri.encode(it)}")
+            }
+            filters.yearFrom?.let { params.add("yearFrom=$it") }
+            filters.yearTo?.let { params.add("yearTo=$it") }
+            filters.energy?.let {
+                params.add("energy=${String.format(Locale.US, "%.2f", it)}")
+            }
+            filters.valence?.let {
+                params.add("valence=${String.format(Locale.US, "%.2f", it)}")
+            }
+            homeRefreshNonce?.takeIf { it.isNotBlank() }?.let {
+                params.add("refresh=${Uri.encode(it)}")
+            }
+            val path = "/api/home" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
+            home = authorized { token -> api.get<HomeData>(path, token) }
+        } catch (error: Exception) {
+            homeError = friendlyError(error)
+        } finally {
+            homeLoading = false
         }
     }
+
+    suspend fun refreshHomeNow() = loadHomeSuspend(true)
+
+    suspend fun refreshLibraryNow() = loadAllSuspend()
 
     fun updateHomeFilters(next: HomeFilters) {
         if (next == homeFilters) return
@@ -936,22 +948,27 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadFriends() {
         if (tokens == null) return
-        viewModelScope.launch {
-            friendsLoading = true
-            friendsError = null
-            try {
-                val users = authorized { token -> api.get<List<ActivityUser>>("/api/server/activity", token) }
-                friends = users.sortedWith(
-                    compareByDescending<ActivityUser> { it.isOnline }.thenBy { it.username.lowercase() }
-                )
-                loadMessageThreads()
-            } catch (error: Exception) {
-                friendsError = friendlyError(error)
-            } finally {
-                friendsLoading = false
-            }
+        viewModelScope.launch { loadFriendsSuspend() }
+    }
+
+    suspend fun loadFriendsSuspend() {
+        if (tokens == null) return
+        friendsLoading = true
+        friendsError = null
+        try {
+            val users = authorized { token -> api.get<List<ActivityUser>>("/api/server/activity", token) }
+            friends = users.sortedWith(
+                compareByDescending<ActivityUser> { it.isOnline }.thenBy { it.username.lowercase() }
+            )
+            loadMessageThreads()
+        } catch (error: Exception) {
+            friendsError = friendlyError(error)
+        } finally {
+            friendsLoading = false
         }
     }
+
+    suspend fun refreshFriendsNow() = loadFriendsSuspend()
 
     fun loadMessageThreads() {
         if (tokens == null) return
@@ -1093,24 +1110,27 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadReleases() {
         if (tokens == null) return
-        viewModelScope.launch {
-            try {
-                releases = authorized { token ->
-                    api.get<List<ReleaseNotification>>("/api/notifications/releases", token)
-                }
-            } catch (_: Exception) {
-                // Releases are an optional informational feature.
+        viewModelScope.launch { loadReleasesSuspend() }
+    }
+
+    suspend fun loadReleasesSuspend() {
+        if (tokens == null) return
+        try {
+            releases = authorized { token ->
+                api.get<List<ReleaseNotification>>("/api/notifications/releases", token)
             }
-            try {
-                val state = authorized { token ->
-                    api.get<ReleaseSeenState>("/api/notifications/releases/seen", token)
-                }
-                val userId = tokens?.userId ?: "none"
-                val local = prefs.getString("releasesSeen.$userId", null)
-                releasesSeenDate = listOfNotNull(state.seenDate, local).maxOrNull()
-            } catch (_: Exception) {
-                // Ignore.
+        } catch (_: Exception) {
+            // Releases are an optional informational feature.
+        }
+        try {
+            val state = authorized { token ->
+                api.get<ReleaseSeenState>("/api/notifications/releases/seen", token)
             }
+            val userId = tokens?.userId ?: "none"
+            val local = prefs.getString("releasesSeen.$userId", null)
+            releasesSeenDate = listOfNotNull(state.seenDate, local).maxOrNull()
+        } catch (_: Exception) {
+            // Ignore.
         }
     }
 
@@ -1394,6 +1414,28 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { loadPlaylists() }
     }
 
+    suspend fun refreshPlaylistsNow() {
+        loadPlaylistsNow()
+        try {
+            sharedPlaylists = authorized { token -> api.get<List<SharedPlaylistInfo>>("/api/sync/shared-playlists", token) }
+        } catch (_: Exception) {
+            // Shared playlists are optional.
+        }
+    }
+
+    private suspend fun loadPlaylistsNow() {
+        try {
+            playlists = authorized { token -> api.get<List<PlaylistSummary>>("/api/playlists", token) }
+            smartPlaylists = try {
+                authorized { token -> api.get<List<SmartPlaylistSummary>>("/api/smart-playlists", token) }
+            } catch (_: Exception) {
+                smartPlaylists
+            }
+        } catch (_: Exception) {
+            // Keep the current list when a refresh fails.
+        }
+    }
+
     fun avatarUrl(userId: String): String =
         api.baseUrl() + "/api/account/avatar/$userId?v=$avatarVersion"
 
@@ -1489,6 +1531,34 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 importError = friendlyError(error)
             } finally {
                 importingSongs = false
+            }
+        }
+    }
+
+    fun sharePlaylistFile(details: PlaylistDetails, onReady: (File?) -> Unit) {
+        viewModelScope.launch {
+            actionError = null
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    val dir = File(getApplication<Application>().cacheDir, "exports").apply { mkdirs() }
+                    val safeName = details.name
+                        .replace(Regex("[^A-Za-z0-9 -]+"), "")
+                        .trim()
+                        .ifBlank { "playlist" }
+                    val target = File(dir, "$safeName.jesty-playlist.json")
+                    val payload = PlaylistExportFile(
+                        name = details.name,
+                        songs = details.songs.map {
+                            PlaylistExportEntry(title = it.title, artist = it.artist, album = it.album)
+                        },
+                    )
+                    target.writeText(JestyJson.encodeToString(payload))
+                    target
+                }
+                onReady(file)
+            } catch (error: Exception) {
+                actionError = friendlyError(error)
+                onReady(null)
             }
         }
     }

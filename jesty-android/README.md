@@ -13,7 +13,9 @@ with the queue, and the same API.
   mood), album shelf, community picks and recently played songs.
 - Library search across songs and accounts, liked-only view, sorting by title,
   artist, album or date added, cover art, like, 1–5 star rating, play next, add
-  to queue and admin song deletion.
+  to queue and admin song deletion. Song rows support long-press actions, swipe
+  for play next / add to queue with haptic feedback, and pull-to-refresh on the
+  main screens.
 - Artist pages, album sheets, similar-song lists and More like this / Not for me
   feedback; playlists with members, visibility, cover upload, add/remove songs,
   plus import/export of M3U, PLS, CSV, JSON and plain-text playlist files.
@@ -43,6 +45,10 @@ with the queue, and the same API.
   and QR pairing (`jesty://connect`) with the camera scanner plus admin cards for
   server updates, library folder, metadata lookup, audio analysis, invites,
   accounts and required invite codes.
+- **iOS-like sheets, gestures and sharing**: Now Playing, Lyrics, Artist and
+  Album open as drag-dismissible bottom sheets; the queue can be reordered by
+  dragging its handle; songs, artists, albums and playlists use the Android share
+  sheet (playlists travel as portable playlist files).
 - **In-app updates** from GitHub Releases: Profile → Updates checks
   `releases/latest`, downloads the `.apk`, asks once for "Install unknown apps"
   and hands it to the system installer (1 tap to confirm). Obtainium can track

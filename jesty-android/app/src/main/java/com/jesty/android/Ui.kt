@@ -1,15 +1,24 @@
 package com.jesty.android
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +36,7 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -42,46 +52,59 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.launch
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 fun formatDuration(seconds: Double): String {
     if (!seconds.isFinite() || seconds < 0) return "0:00"
@@ -228,6 +251,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SongRow(
     song: Song,
@@ -253,11 +277,110 @@ fun SongRow(
     val albumForSong = remember(song.id, song.album, viewModel.songs) {
         albumFromLibrary(song, viewModel.songs)
     }
+    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val triggerPx = remember(density) { with(density) { 76.dp.toPx() } }
+    val limitPx = remember(density) { with(density) { 136.dp.toPx() } }
+    var dragOffset by remember(song.id) { mutableFloatStateOf(0f) }
+    val canQueue = onAddToQueue != null
+    val canNext = onPlayNext != null
 
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(song.id, canQueue, canNext) {
+                var armed = 0
+                fun settle() {
+                    val from = dragOffset
+                    if (from == 0f) return
+                    scope.launch {
+                        animate(
+                            initialValue = from,
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                stiffness = Spring.StiffnessMediumLow,
+                                dampingRatio = 0.8f,
+                            ),
+                        ) { value, _ -> dragOffset = value }
+                    }
+                }
+                detectHorizontalDragGestures(
+                    onDragStart = { armed = 0 },
+                    onDragEnd = {
+                        if (armed == 1 && canQueue) {
+                            onAddToQueue?.invoke()
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        } else if (armed == -1 && canNext) {
+                            onPlayNext?.invoke()
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        armed = 0
+                        settle()
+                    },
+                    onDragCancel = {
+                        armed = 0
+                        settle()
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (!canQueue && !canNext) return@detectHorizontalDragGestures
+                        change.consume()
+                        val min = if (canNext) -limitPx else 0f
+                        val max = if (canQueue) limitPx else 0f
+                        val next = (dragOffset + dragAmount).coerceIn(min, max)
+                        dragOffset = next
+                        val side = when {
+                            next >= triggerPx -> 1
+                            next <= -triggerPx -> -1
+                            else -> 0
+                        }
+                        if (side != 0 && armed == 0) {
+                            armed = side
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        } else if (side == 0) {
+                            armed = 0
+                        }
+                    },
+                )
+            },
+    ) {
+        if (canQueue) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = (dragOffset / triggerPx).coerceIn(0f, 1f) }
+                    .background(JestyColors.SwipeQueue)
+                    .padding(start = 22.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Icon(Icons.Default.PlaylistAdd, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+        if (canNext) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer { alpha = (-dragOffset / triggerPx).coerceIn(0f, 1f) }
+                    .background(JestyColors.SwipeNext)
+                    .padding(end = 22.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Icon(Icons.Default.PlaylistPlay, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onPlay)
+            .graphicsLayer { translationX = dragOffset }
+            .background(JestyColors.Background)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuOpen = true
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -415,6 +538,15 @@ fun SongRow(
                         },
                         leadingIcon = { Icon(Icons.Default.Send, null, tint = JestyColors.Secondary) },
                     )
+                    DropdownMenuItem(
+                        text = { Text("Share", color = JestyColors.Text) },
+                        onClick = {
+                            menuOpen = false
+                            val text = listOfNotNull(song.title, song.artist, song.album).joinToString(" — ")
+                            shareText(context, song.title, text)
+                        },
+                        leadingIcon = { Icon(Icons.Default.Share, null, tint = JestyColors.Secondary) },
+                    )
                     if (onFeedback != null) {
                         DropdownMenuItem(
                             text = { Text("More like this", color = JestyColors.Text) },
@@ -489,6 +621,7 @@ fun SongRow(
                 }
             }
         }
+    }
     }
     if (showSend) {
         SendCardDialog(
@@ -611,6 +744,30 @@ fun PlayerBar(viewModel: JestyViewModel, onOpen: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun JestySheet(
+    onDismiss: () -> Unit,
+    heightFraction: Float = 0.9f,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = JestyColors.Background,
+        contentColor = JestyColors.Text,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = JestyColors.Muted) },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(heightFraction),
+            content = content,
+        )
+    }
+}
+
 @Composable
 fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
     val lyricSong = viewModel.player.currentSong
@@ -621,19 +778,15 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
     val albumForSong = remember(lyricSong?.id, lyricSong?.album, viewModel.songs) {
         lyricSong?.let { albumFromLibrary(it, viewModel.songs) }
     }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = JestyColors.Background) {
-            val player = viewModel.player
-            val song = player.currentSong
-            val station = player.radioStation
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 16.dp),
-            ) {
+    JestySheet(onDismiss = onDismiss, heightFraction = 0.9f) {
+        val player = viewModel.player
+        val song = player.currentSong
+        val station = player.radioStation
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 16.dp),
+        ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -805,6 +958,9 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                         }
                         if (!player.isRadio && player.queue.isNotEmpty()) {
                             Spacer(Modifier.height(16.dp))
+                            val queueRowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
+                            var draggingId by remember { mutableStateOf<String?>(null) }
+                            var dragTranslation by remember { mutableFloatStateOf(0f) }
                             Column(Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("Queue", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -822,6 +978,10 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .zIndex(if (draggingId == queued.id) 1f else 0f)
+                                            .graphicsLayer {
+                                                translationY = if (draggingId == queued.id) dragTranslation else 0f
+                                            }
                                             .clickable { player.playQueueIndex(index) }
                                             .padding(vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -897,6 +1057,43 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                                 }
                                             }
                                         }
+                                        if (!viewModel.party.isFollowing) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .pointerInput(queued.id, index, player.queue.size) {
+                                                        detectVerticalDragGestures(
+                                                            onDragStart = {
+                                                                draggingId = queued.id
+                                                                dragTranslation = 0f
+                                                            },
+                                                            onVerticalDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragTranslation += dragAmount
+                                                            },
+                                                            onDragEnd = {
+                                                                val shift = (dragTranslation / queueRowHeightPx).roundToInt()
+                                                                val target = (index + shift).coerceIn(0, player.queue.size - 1)
+                                                                if (target != index) player.moveQueueItem(queued.id, target)
+                                                                draggingId = null
+                                                                dragTranslation = 0f
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingId = null
+                                                                dragTranslation = 0f
+                                                            },
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.DragHandle,
+                                                    contentDescription = "Reorder ${queued.title}",
+                                                    tint = JestyColors.Muted,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -906,7 +1103,6 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                 }
             }
         }
-    }
     if (showLyrics && lyricSong != null) {
         LyricsDialog(viewModel, lyricSong) { showLyrics = false }
     }

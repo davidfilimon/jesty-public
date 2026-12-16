@@ -241,11 +241,13 @@ label {
 }
 
 .icon-button {
+  position: relative;
   display: inline-grid;
   width: 32px;
   height: 32px;
   flex: none;
   place-items: center;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -747,6 +749,7 @@ label {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 0 6px 6px 10px;
 }
 
@@ -757,33 +760,26 @@ label {
   letter-spacing: 0.01em;
 }
 
+.sidebar-section__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
 .sidebar-section__action {
   width: 26px;
   height: 26px;
   border-radius: 6px;
 }
 
-.sidebar-playlist-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 2px 4px 8px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
+.create-playlist-dialog {
+  width: min(100%, 400px);
 }
 
-.sidebar-playlist-form input {
-  height: 32px;
-  padding: 0 9px;
-  font-size: 13px;
-}
-
-.sidebar-playlist-form__submit {
-  width: 100%;
-  height: 30px;
-  font-size: 12.5px;
+.create-playlist-dialog__footer {
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .sidebar-playlists {
@@ -6789,11 +6785,14 @@ button,
   padding: 0 0 6px;
 }
 
-/* Naming a new playlist needs room, so the rail widens for as long as the form
-   is open and overlays the content instead of squeezing the input into 56px. */
-:root[data-desktop='true'][data-sidebar='rail'] .sidebar[data-creating-playlist='true'] {
-  width: 244px;
-  box-shadow: var(--shadow-dialog);
+:root[data-desktop='true'][data-sidebar='rail'] .sidebar-section__actions {
+  gap: 4px;
+}
+
+:root[data-desktop='true'][data-sidebar='rail'] .sidebar-section__action {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
 }
 
 :root[data-desktop='true'][data-sidebar='rail'] .mobile-signout {

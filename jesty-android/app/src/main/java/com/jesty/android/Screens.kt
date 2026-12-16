@@ -6,6 +6,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +24,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +67,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,6 +85,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -438,8 +445,11 @@ private fun greetingFor(): String {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
+    var refreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var showReleases by remember { mutableStateOf(false) }
     var showParty by remember { mutableStateOf(false) }
     var showFilters by remember { mutableStateOf(false) }
@@ -463,6 +473,17 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
         }
     }
     val home = viewModel.home
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            scope.launch {
+                viewModel.refreshHomeNow()
+                refreshing = false
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -726,6 +747,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
     }
+    }
     if (showReleases) ReleasesDialog(viewModel) { showReleases = false }
     if (showParty) PartyDialog(viewModel) { showParty = false }
     if (showFilters) {
@@ -804,8 +826,11 @@ private enum class LibrarySortField(val label: String) {
     Added("Added"),
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(viewModel: JestyViewModel) {
+    var refreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var showLikedOnly by remember { mutableStateOf(false) }
     var sortField by remember { mutableStateOf(LibrarySortField.Title) }
@@ -852,6 +877,17 @@ fun LibraryScreen(viewModel: JestyViewModel) {
         }
         matches.sortedWith(comparator)
     }
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            scope.launch {
+                viewModel.refreshLibraryNow()
+                refreshing = false
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Column(Modifier.fillMaxSize()) {
         JestyTopBar(title = "Library", subtitle = "${filtered.size} song${if (filtered.size == 1) "" else "s"}") {
             IconButton(onClick = { showLikedOnly = !showLikedOnly }) {
@@ -976,6 +1012,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             }
         }
     }
+    }
     selectedProfileUserId?.let { userId ->
         PublicProfileDialog(viewModel, userId) { selectedProfileUserId = null }
     }
@@ -1008,8 +1045,11 @@ fun LibraryScreen(viewModel: JestyViewModel) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlaylistsScreen(viewModel: JestyViewModel) {
+    var refreshing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
     var showCreate by remember { mutableStateOf(false) }
@@ -1029,6 +1069,17 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
         return
     }
 
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            scope.launch {
+                viewModel.refreshPlaylistsNow()
+                refreshing = false
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Column(Modifier.fillMaxSize()) {
         JestyTopBar(title = "Playlists", subtitle = "${viewModel.playlists.size} playlists") {
             IconButton(
@@ -1130,6 +1181,7 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
+    }
 
     if (showCreate) {
         AlertDialog(
@@ -1184,6 +1236,7 @@ fun PlaylistDetailScreen(
     var visibilityBusy by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val id = details?.id ?: summary?.id
@@ -1356,7 +1409,9 @@ fun PlaylistDetailScreen(
         }
         if (allSongs.isNotEmpty()) {
             Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 PillButton("Play", onClick = { viewModel.player.play(allSongs[0], allSongs, 0) }, icon = Icons.Default.PlayArrow)
@@ -1392,6 +1447,19 @@ fun PlaylistDetailScreen(
                         )
                     }
                     PillButton(text = "Send", onClick = { showSend = true }, secondary = true)
+                    details?.let { current ->
+                        PillButton(
+                            text = "Share",
+                            secondary = true,
+                            onClick = {
+                                viewModel.sharePlaylistFile(current) { file ->
+                                    if (file != null) {
+                                        shareFile(context, file, "application/json", "Share playlist")
+                                    }
+                                }
+                            },
+                        )
+                    }
                     if (details != null) {
                         PillButton(
                             text = "Export",
@@ -1571,8 +1639,10 @@ private val radioGenres = listOf(
     "latin", "soul", "funk", "house", "techno", "oldies", "top 40",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RadioScreen(viewModel: JestyViewModel) {
+    var refreshing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var country by remember { mutableStateOf("") }
     var tag by remember { mutableStateOf("") }
@@ -1611,6 +1681,23 @@ fun RadioScreen(viewModel: JestyViewModel) {
         search()
     }
 
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            refreshing = true
+            scope.launch {
+                error = null
+                try {
+                    stations = viewModel.fetchRadio(query, country, tag)
+                } catch (failure: Exception) {
+                    error = failure.message ?: "Could not reach the radio directory."
+                } finally {
+                    refreshing = false
+                }
+            }
+        },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     Column(Modifier.fillMaxSize()) {
         JestyTopBar(title = "Radio", subtitle = "Internet radio")
         Row(
@@ -1695,31 +1782,40 @@ fun RadioScreen(viewModel: JestyViewModel) {
                 modifier = Modifier.padding(16.dp),
             )
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                if (loading) {
-                    item {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = JestyColors.Accent,
-                            trackColor = JestyColors.Line,
-                        )
-                    }
-                }
-                item { Spacer(Modifier.height(8.dp)) }
-                itemsIndexed(stations, key = { index, station -> "$index-${station.id}" }) { _, station ->
+            if (loading) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = JestyColors.Accent,
+                    trackColor = JestyColors.Line,
+                )
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                gridItemsIndexed(stations, key = { index, station -> "$index-${station.id}" }) { _, station ->
                     val playing = viewModel.player.isRadio && viewModel.player.radioStation?.id == station.id
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { viewModel.player.playRadio(station) }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .clickable { viewModel.player.playRadio(station) },
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(JestyColors.SurfaceElevated),
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(JestyColors.SurfaceElevated)
+                                .then(
+                                    if (playing) {
+                                        Modifier.border(2.dp, JestyColors.Accent, RoundedCornerShape(12.dp))
+                                    } else {
+                                        Modifier.border(0.5.dp, JestyColors.Line, RoundedCornerShape(12.dp))
+                                    },
+                                ),
                             contentAlignment = Alignment.Center,
                         ) {
                             val favicon = station.favicon?.takeIf { it.isNotBlank() }
@@ -1731,24 +1827,50 @@ fun RadioScreen(viewModel: JestyViewModel) {
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             } else {
-                                Icon(Icons.Default.Radio, contentDescription = null, tint = if (playing) JestyColors.Accent else JestyColors.Muted)
+                                Icon(
+                                    Icons.Default.Radio,
+                                    contentDescription = null,
+                                    tint = if (playing) JestyColors.Accent else JestyColors.Muted,
+                                    modifier = Modifier.size(30.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(if (playing) JestyColors.Accent else JestyColors.Accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (playing) {
+                                    Text("LIVE", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 7.sp)
+                                } else {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = "Play station", tint = Color.White, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(station.name, color = if (playing) JestyColors.Accent else JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(station.metaLine(), color = JestyColors.Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (playing) {
-                            Text("LIVE", color = JestyColors.Accent, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                        } else {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Play station", tint = JestyColors.Text)
-                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            station.name,
+                            color = if (playing) JestyColors.Accent else JestyColors.Text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            station.metaLine(),
+                            color = JestyColors.Secondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
             }
         }
+    }
     }
 }
 

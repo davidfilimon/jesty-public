@@ -3412,7 +3412,6 @@ function LibraryScreen({
     <div className={showActivity ? 'app-layout' : 'app-layout app-layout--no-activity'}>
       <aside
         className="sidebar"
-        data-creating-playlist={showPlaylistForm ? 'true' : undefined}
         {...(desktopShell ? { 'data-tauri-drag-region': 'deep' } : {})}
         onMouseDown={startWindowDrag}
       >
@@ -3505,56 +3504,36 @@ function LibraryScreen({
           <div className="sidebar-section">
             <div className="sidebar-section__head">
               <span className="sidebar-section__label">Playlists</span>
-              <label
-                className="icon-button sidebar-section__action"
-                title="Import a playlist file"
-              >
-                <Icon name="upload" size={15} />
-                <span className="sr-only">Import a playlist file</span>
-                <input
-                  accept=".json,.txt,.csv,.m3u,.m3u8,.pls,application/json,text/plain,text/csv,audio/x-mpegurl,audio/mpegurl,application/pls+xml"
-                  aria-label="Import a playlist file"
-                  className="sr-only"
-                  onChange={(event) => {
-                    const file = event.target.files?.[0]
-                    event.target.value = ''
-                    if (file) void onImportPlaylist(file)
-                  }}
-                  type="file"
-                />
-              </label>
-              <button
-                className="icon-button sidebar-section__action"
-                type="button"
-                aria-label="New playlist"
-                title="New playlist"
-                onClick={() => setShowPlaylistForm((shown) => !shown)}
-              >
-                <Icon name="plus" size={15} />
-              </button>
-            </div>
-            {showPlaylistForm && (
-              <form className="sidebar-playlist-form" onSubmit={(event) => void submitPlaylist(event)}>
-                <label className="sr-only" htmlFor="playlist-name">Playlist name</label>
-                <input
-                  autoFocus
-                  id="playlist-name"
-                  maxLength={100}
-                  onChange={(event) => setNewPlaylistName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape') {
-                      setShowPlaylistForm(false)
-                      setNewPlaylistName('')
-                    }
-                  }}
-                  placeholder="Playlist name"
-                  value={newPlaylistName}
-                />
-                <button className="primary-button sidebar-playlist-form__submit" disabled={!newPlaylistName.trim()} type="submit">
-                  Create playlist
+              <div className="sidebar-section__actions">
+                <label
+                  className="icon-button sidebar-section__action"
+                  title="Import a playlist file"
+                >
+                  <Icon name="upload" size={15} />
+                  <span className="sr-only">Import a playlist file</span>
+                  <input
+                    accept=".json,.txt,.csv,.m3u,.m3u8,.pls,application/json,text/plain,text/csv,audio/x-mpegurl,audio/mpegurl,application/pls+xml"
+                    aria-label="Import a playlist file"
+                    className="sr-only"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0]
+                      event.target.value = ''
+                      if (file) void onImportPlaylist(file)
+                    }}
+                    type="file"
+                  />
+                </label>
+                <button
+                  className="icon-button sidebar-section__action"
+                  type="button"
+                  aria-label="New playlist"
+                  title="New playlist"
+                  onClick={() => setShowPlaylistForm(true)}
+                >
+                  <Icon name="plus" size={15} />
                 </button>
-              </form>
-            )}
+              </div>
+            </div>
             <div className="sidebar-playlists" role="group" aria-label="Playlists">
               {playlists.map((playlist) => (
                 <button
@@ -3590,7 +3569,7 @@ function LibraryScreen({
                   <span className="nav-count">{playlist.songCount}</span>
                 </button>
               ))}
-              {playlists.length === 0 && !showPlaylistForm && (
+              {playlists.length === 0 && (
                 <p className="sidebar-playlists__empty">No playlists yet</p>
               )}
             </div>
@@ -5752,6 +5731,75 @@ function LibraryScreen({
                 ))}
               </ul>
             )}
+          </section>
+        </div>
+      )}
+      {showPlaylistForm && (
+        <div
+          className="dialog-scrim"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              setShowPlaylistForm(false)
+              setNewPlaylistName('')
+            }
+          }}
+        >
+          <section
+            className="dialog create-playlist-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-playlist-title"
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                setShowPlaylistForm(false)
+                setNewPlaylistName('')
+              }
+            }}
+          >
+            <header className="dialog__header">
+              <h2 id="create-playlist-title">New playlist</h2>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={() => {
+                  setShowPlaylistForm(false)
+                  setNewPlaylistName('')
+                }}
+                aria-label="Close"
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </header>
+            <form onSubmit={(event) => void submitPlaylist(event)}>
+              <label htmlFor="playlist-name">Playlist name</label>
+              <input
+                autoFocus
+                id="playlist-name"
+                maxLength={100}
+                onChange={(event) => setNewPlaylistName(event.target.value)}
+                placeholder="Playlist name"
+                value={newPlaylistName}
+              />
+              <footer className="dialog__footer create-playlist-dialog__footer">
+                <button
+                  className="dialog-secondary"
+                  type="button"
+                  onClick={() => {
+                    setShowPlaylistForm(false)
+                    setNewPlaylistName('')
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="primary-button"
+                  disabled={!newPlaylistName.trim()}
+                  type="submit"
+                >
+                  Create playlist
+                </button>
+              </footer>
+            </form>
           </section>
         </div>
       )}

@@ -149,9 +149,6 @@ export function ServerActivity({
                               : 'Idle'}
                         </span>
                       </div>
-                      <span className="friend-row__chevron" aria-hidden="true">
-                        <Icon name="message" size={14} />
-                      </span>
                     </button>
                     <button
                       className="icon-button friend-row__profile"

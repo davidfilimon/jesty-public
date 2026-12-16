@@ -251,11 +251,7 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
         loading = false
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(Modifier.fillMaxSize(), color = JestyColors.Background) {
+    JestySheet(onDismiss = onDismiss, heightFraction = 0.92f) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) {
@@ -322,7 +318,10 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (artistSongs.isNotEmpty()) {
@@ -345,6 +344,11 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                             text = "Send",
                             secondary = true,
                             onClick = { showSend = true },
+                        )
+                        PillButton(
+                            text = "Share",
+                            secondary = true,
+                            onClick = { shareText(context, artist, artist) },
                         )
                         PillButton(
                             text = if (blocked) "Show in recommendations" else "Hide from recommendations",
@@ -466,7 +470,6 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                 }
             }
         }
-    }
     selectedAlbum?.let { album ->
         AlbumDetailDialog(viewModel, album) { selectedAlbum = null }
     }
@@ -483,13 +486,10 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
 
 @Composable
 fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var showArtist by remember(album.album, album.artist) { mutableStateOf(false) }
     var showSend by remember(album.album, album.artist) { mutableStateOf(false) }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(Modifier.fillMaxSize(), color = JestyColors.Background) {
+    JestySheet(onDismiss = onDismiss, heightFraction = 0.92f) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onDismiss) {
@@ -531,7 +531,10 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                                 Text(album.reason, color = JestyColors.Muted, fontSize = 11.sp)
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 if (album.songs.isNotEmpty()) {
                                     PillButton(
                                         text = "Play",
@@ -553,6 +556,14 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                                     secondary = true,
                                     onClick = { showSend = true },
                                 )
+                                PillButton(
+                                    text = "Share",
+                                    secondary = true,
+                                    onClick = {
+                                        val text = listOfNotNull(album.album.ifBlank { null }, album.artist).joinToString(" — ")
+                                        shareText(context, album.album.ifBlank { "Album" }, text)
+                                    },
+                                )
                             }
                             Spacer(Modifier.height(10.dp))
                         }
@@ -570,7 +581,6 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                 }
             }
         }
-    }
     if (showArtist) {
         album.artist?.takeIf { it.isNotBlank() }?.let { artist ->
             ArtistDialog(viewModel, artist) { showArtist = false }

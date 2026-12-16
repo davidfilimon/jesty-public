@@ -107,6 +107,7 @@ desktop updater.
 flowchart TB
     Desktop["Desktop app (Tauri, macOS, Windows, Linux)"]
     Mobile["iOS app (SwiftUI)"]
+    Android["Android app (Compose)"]
     Web["Browser"]
     API["Jesty server (ASP.NET Core)"]
     Runner["Optional job runner (user-configured CLI)"]
@@ -117,6 +118,7 @@ flowchart TB
 
     Desktop --> API
     Mobile --> API
+    Android --> API
     Web --> API
     API --> DB
     API --> Logs
@@ -130,7 +132,8 @@ flowchart TB
 - **UI** — React 19 + TypeScript + Vite, shared by the browser and the desktop shell.
 - **Desktop** — Tauri 2 (Rust) serving the UI over a loopback port, with a native window
   and the Tauri updater.
-- **iOS** — SwiftUI, iOS 17+, background audio, disk-backed artwork cache.
+- **iOS** — SwiftUI, iOS 17+, background audio, AirPlay and CarPlay, disk-backed artwork cache.
+- **Android** — Kotlin + Jetpack Compose, Media3 ExoPlayer, mirrored dark theme and core flows.
 - **Databases** — both run from [`jesty-server/docker-compose.yml`](jesty-server/docker-compose.yml).
 
 ### 2.2 Product Functions
@@ -148,11 +151,11 @@ flowchart TB
 - Artist-level recommendation blocking.
 - A listening log rich enough to evaluate the deployed recommender offline.
 - Administration: stats, live logs, console, settings, one-click server update, network/tunnel setup.
-- Three clients: the same React UI in a browser, a Tauri desktop app, and a SwiftUI iPhone app.
+- Four clients: the same React UI in a browser, a Tauri desktop app, a SwiftUI iPhone app and an Android Compose app.
 
 ### 2.3 Product Constraints
 - **Server runtime**: .NET 10, PostgreSQL 16 and MongoDB 7; databases run through Docker Compose.
-- **Clients**: Tauri 2 with Node 22+; SwiftUI targeting iOS 17+ and built with XcodeGen.
+- **Clients**: Tauri 2 with Node 22+; SwiftUI targeting iOS 17+ and built with XcodeGen; Android with Kotlin 2 and JDK 17.
 - **Storage**: audio lives in a single folder on the server's disk; there is no object store.
 - **Network**: the server is a single node reachable over a LAN, Tailscale or a Cloudflare tunnel.
 - **Catalogue**: no third-party music catalogue or cloud account; metadata enrichment uses free
@@ -193,6 +196,7 @@ flowchart TB
 | Browser and desktop UI | `jesty-ui` | `jesty-desktop` | Current |
 | Desktop window, tray, updater, packaging | `jesty-desktop` | `.github/workflows` | Current |
 | iPhone client | `jesty-ios` | — | Current |
+| Android client | `jesty-android` | — | Current |
 | Installation, updates and service hardening | `jesty-server/scripts` | — | Current |
 | Offline and online evaluation | `tools/evaluate` | — | Current |
 | Track-level benchmark, code signing, App Store | — | — | Planned |
@@ -847,6 +851,7 @@ jesty-server/             API, domain, EF migrations, installer and update scrip
 jesty-ui/                 React UI shared by the browser and the desktop shell
 jesty-desktop/            Tauri shell, window setup, updater, release packaging
 jesty-ios/                SwiftUI client, generated with XcodeGen
+jesty-android/            Kotlin + Jetpack Compose Android client
 tools/evaluate/           offline and online evaluation for the recommender
 .github/workflows/        CI (tests and builds) and release pipelines
 ```
@@ -908,6 +913,7 @@ cd jesty-desktop && npm run dev      # builds the UI bundle and opens the app
 cd jesty-desktop && npm run build    # produces the installers
 cd jesty-ios && xcodegen generate    # after adding or moving Swift files
 open jesty-ios/Jesty.xcodeproj       # then run on a device or simulator
+cd jesty-android && ./gradlew assembleDebug   # produces the debug APK
 ```
 
 ### B. API at a Glance
@@ -1113,6 +1119,7 @@ The all-platform release builds and packages:
 | Web UI | Static React bundle (`tar.gz` and `zip`) |
 | Desktop | macOS `.dmg` (Apple Silicon + Intel), Windows NSIS/MSI, Linux `.deb` and `.AppImage` |
 | iOS | Unsigned device `.ipa` and a Simulator `.app` zip |
+| Android | Debug-signed `.apk` |
 
 ```bash
 git tag v1.0.0

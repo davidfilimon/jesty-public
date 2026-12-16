@@ -96,3 +96,14 @@ team.
   next to Play, Shuffle and Share.
 - Shared playlists from a synced server, release/message push notifications, and
   QR pairing (`jesty://connect`) with the camera scanner.
+- **AirPlay**: the now-playing sheet has the system route picker
+  (`AVRoutePickerView`), so playback can be sent to AirPlay speakers or an Apple
+  TV. The audio session already uses the `.playback` category, which allows
+  AirPlay while keeping background audio.
+- **CarPlay**: the app declares the CarPlay audio scene in `Support/Info.plist`
+  and `CarPlaySceneDelegate` serves Library and Playlists tabs, with selecting
+  songs and playlist entries driving the same `PlayerModel` and the system
+  Now Playing screen. The `com.apple.developer.carplay-audio` entitlement in
+  `Support/Jesty.entitlements` must be approved for your Apple Developer team
+  before a CarPlay build runs on a real device; the Simulator build works with
+  `CODE_SIGNING_ALLOWED=NO`.

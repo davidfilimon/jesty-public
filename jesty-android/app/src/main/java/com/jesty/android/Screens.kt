@@ -1,0 +1,1079 @@
+package com.jesty.android
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.launch
+import java.util.Calendar
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+@Composable
+fun JestyRoot(viewModel: JestyViewModel) {
+    if (viewModel.tokens == null) {
+        LoginScreen(viewModel)
+    } else {
+        MainScreen(viewModel)
+    }
+}
+
+@Composable
+fun LoginScreen(viewModel: JestyViewModel) {
+    var server by remember { mutableStateOf(viewModel.serverUrl) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var invite by remember { mutableStateOf("") }
+    var creating by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(JestyColors.Background)
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(48.dp))
+        JestyLogo(64.dp)
+        Spacer(Modifier.height(12.dp))
+        Text("Jesty", color = JestyColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Black)
+        Text("Your music, on your server.", color = JestyColors.Secondary, fontSize = 13.sp)
+        Spacer(Modifier.height(28.dp))
+        OutlinedTextField(
+            value = server,
+            onValueChange = { server = it },
+            label = { Text("Server address") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = username,
+            onValueChange = { username = it },
+            label = { Text("Username") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+        )
+        if (creating) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("Email (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = invite,
+                onValueChange = { invite = it },
+                label = { Text("Invite code (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password") },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        viewModel.authError?.let { message ->
+            Spacer(Modifier.height(10.dp))
+            Text(message, color = JestyColors.Accent, fontSize = 12.sp, textAlign = TextAlign.Center)
+        }
+        Spacer(Modifier.height(18.dp))
+        if (viewModel.signingIn) {
+            CircularProgressIndicator(color = JestyColors.Accent)
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(JestyColors.Accent)
+                    .clickable {
+                        viewModel.updateServerUrl(server)
+                        if (creating) {
+                            viewModel.register(username, email, password, invite)
+                        } else {
+                            viewModel.login(username, password)
+                        }
+                    }
+                    .padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (creating) "Create account" else "Sign in", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = if (creating) "I already have an account" else "Create an account",
+            color = JestyColors.Secondary,
+            fontSize = 13.sp,
+            modifier = Modifier.clickable { creating = !creating },
+        )
+    }
+}
+
+private enum class MainTab(val label: String, val icon: ImageVector) {
+    Home("Home", Icons.Default.Home),
+    Library("Library", Icons.Default.LibraryMusic),
+    Playlists("Playlists", Icons.Default.PlaylistPlay),
+    Radio("Radio", Icons.Default.Radio),
+    Profile("Profile", Icons.Default.Person),
+}
+
+@Composable
+fun MainScreen(viewModel: JestyViewModel) {
+    var tab by remember { mutableStateOf(MainTab.Home) }
+    var showNowPlaying by remember { mutableStateOf(false) }
+    var showRecap by remember { mutableStateOf(false) }
+
+    Scaffold(
+        containerColor = JestyColors.Background,
+        bottomBar = {
+            Column {
+                PlayerBar(viewModel) { showNowPlaying = true }
+                NavigationBar(containerColor = JestyColors.Surface, tonalElevation = 0.dp) {
+                    MainTab.entries.forEach { item ->
+                        NavigationBarItem(
+                            selected = tab == item,
+                            onClick = { tab = item },
+                            icon = { Icon(item.icon, contentDescription = item.label) },
+                            label = { Text(item.label, fontSize = 10.sp) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = JestyColors.Accent,
+                                selectedTextColor = JestyColors.Accent,
+                                indicatorColor = JestyColors.Accent.copy(alpha = 0.14f),
+                                unselectedIconColor = JestyColors.Secondary,
+                                unselectedTextColor = JestyColors.Secondary,
+                            ),
+                        )
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            when (tab) {
+                MainTab.Home -> HomeScreen(viewModel) { tab = MainTab.Profile }
+                MainTab.Library -> LibraryScreen(viewModel)
+                MainTab.Playlists -> PlaylistsScreen(viewModel)
+                MainTab.Radio -> RadioScreen(viewModel)
+                MainTab.Profile -> ProfileScreen(viewModel) { showRecap = true }
+            }
+        }
+    }
+    if (showNowPlaying) {
+        NowPlayingDialog(viewModel) { showNowPlaying = false }
+    }
+    if (showRecap) {
+        RecapDialog(viewModel) { showRecap = false }
+    }
+}
+
+private fun greetingFor(): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when {
+        hour < 5 -> "Good night"
+        hour < 12 -> "Good morning"
+        hour < 18 -> "Good afternoon"
+        else -> "Good evening"
+    }
+}
+
+@Composable
+fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
+    LaunchedEffect(Unit) {
+        if (viewModel.home == null) viewModel.loadHome()
+    }
+    val home = viewModel.home
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        JestyTopBar(
+            title = greetingFor(),
+            subtitle = viewModel.tokens?.username ?: "",
+            actions = {
+                IconButton(onClick = { viewModel.loadHome() }) {
+                    Icon(Icons.Default.Refresh, "Refresh picks", tint = JestyColors.Text)
+                }
+                IconButton(onClick = onOpenProfile) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(JestyColors.SurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = (viewModel.tokens?.username ?: "?").take(1).uppercase(),
+                            color = JestyColors.Text,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            },
+        )
+        ErrorNote(viewModel.homeError)
+        if (viewModel.homeLoading && home == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = JestyColors.Accent)
+            }
+        }
+        if (home != null) {
+            if (home.recommended.isNotEmpty()) {
+                SectionTitle("Recommended for you")
+                val queue = home.recommended.map { it.song }
+                home.recommended.forEachIndexed { index, recommendation ->
+                    RecommendationRow(
+                        recommendation = recommendation,
+                        viewModel = viewModel,
+                        isCurrent = viewModel.player.currentSong?.id == recommendation.song.id,
+                    ) {
+                        viewModel.player.play(recommendation.song, queue, index, recommendation.reason)
+                    }
+                }
+            }
+            if (home.recentlyPlayed.isNotEmpty()) {
+                SectionTitle("Recently played")
+                val recent = home.recentlyPlayed
+                recent.forEachIndexed { index, song ->
+                    SongRow(
+                        song = song,
+                        viewModel = viewModel,
+                        isCurrent = viewModel.player.currentSong?.id == song.id,
+                        onPlay = { viewModel.player.play(song, recent, index) },
+                        onPlayNext = { viewModel.player.playNext(song) },
+                        onAddToQueue = { viewModel.player.addToQueue(song) },
+                    )
+                }
+            }
+            if (home.recommended.isEmpty() && home.recentlyPlayed.isEmpty()) {
+                Text(
+                    text = "Nothing to recommend yet. Play or like a few songs first.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun RecommendationRow(
+    recommendation: Recommendation,
+    viewModel: JestyViewModel,
+    isCurrent: Boolean,
+    onPlay: () -> Unit,
+) {
+    val song = recommendation.song
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPlay)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(song, viewModel, 52.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                color = if (isCurrent) JestyColors.Accent else JestyColors.Text,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = song.artist ?: "Unknown artist",
+                color = JestyColors.Secondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (recommendation.reason.isNotBlank()) {
+                Text(
+                    text = recommendation.reason,
+                    color = JestyColors.Muted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(onClick = { viewModel.toggleLike(song) }) {
+            val liked = song.id in viewModel.likedIds
+            Icon(
+                imageVector = if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = "Like",
+                tint = if (liked) JestyColors.Accent else JestyColors.Secondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun LibraryScreen(viewModel: JestyViewModel) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(viewModel.songs, query) {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) {
+            viewModel.songs
+        } else {
+            viewModel.songs.filter { song ->
+                listOfNotNull(song.title, song.artist, song.album, song.genre)
+                    .any { value -> value.lowercase().contains(needle) }
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        JestyTopBar(title = "Library", subtitle = "${viewModel.songs.size} songs")
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            placeholder = { Text("Search your library") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true,
+        )
+        ErrorNote(viewModel.libraryError)
+        NoticeNote(viewModel.actionNotice)
+        ErrorNote(viewModel.actionError)
+        if (viewModel.loadingLibrary && viewModel.songs.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = JestyColors.Accent)
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                item { Spacer(Modifier.height(8.dp)) }
+                itemsIndexed(filtered, key = { index, song -> "$index-${song.id}" }) { index, song ->
+                    SongRow(
+                        song = song,
+                        viewModel = viewModel,
+                        isCurrent = viewModel.player.currentSong?.id == song.id,
+                        onPlay = { viewModel.player.play(song, filtered, index) },
+                        onPlayNext = { viewModel.player.playNext(song) },
+                        onAddToQueue = { viewModel.player.addToQueue(song) },
+                    )
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun PlaylistsScreen(viewModel: JestyViewModel) {
+    var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
+    var showCreate by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+
+    val openPlaylist = openedPlaylist
+    val openSmart = openedSmart
+    if (openPlaylist != null) {
+        PlaylistDetailScreen(viewModel, summary = openPlaylist, smart = null) { openedPlaylist = null }
+        return
+    }
+    if (openSmart != null) {
+        PlaylistDetailScreen(viewModel, summary = null, smart = openSmart) { openedSmart = null }
+        return
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        JestyTopBar(title = "Playlists", subtitle = "${viewModel.playlists.size} playlists") {
+            IconButton(onClick = { showCreate = true }) {
+                Icon(Icons.Default.Add, "New playlist", tint = JestyColors.Text)
+            }
+        }
+        ErrorNote(viewModel.actionError)
+        NoticeNote(viewModel.actionNotice)
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (viewModel.smartPlaylists.isNotEmpty()) {
+                item { SectionTitle("Smart playlists") }
+                items(viewModel.smartPlaylists, key = { "smart-${it.id}" }) { smart ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openedSmart = smart }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JestyColors.SurfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = JestyColors.Accent)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(smart.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${smart.songCount} songs", color = JestyColors.Secondary, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
+                    }
+                }
+            }
+            item { SectionTitle("Your playlists") }
+            if (viewModel.playlists.isEmpty()) {
+                item {
+                    Text(
+                        text = "No playlists yet. Tap + to create one.",
+                        color = JestyColors.Secondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+            items(viewModel.playlists, key = { it.id }) { playlist ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { openedPlaylist = playlist }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(JestyColors.SurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val token = viewModel.tokens?.accessToken
+                        if (token != null && playlist.hasCover) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(viewModel.playlistCoverUrl(playlist.id))
+                                    .addHeader("Authorization", "Bearer $token")
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = playlist.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(Icons.Default.QueueMusic, contentDescription = null, tint = JestyColors.Muted)
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(playlist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (playlist.isShared == true) "Shared by ${playlist.ownerUsername ?: "another user"}" else "${playlist.songCount} songs",
+                            color = if (playlist.isShared == true) JestyColors.Accent else JestyColors.Secondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
+                }
+            }
+            item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+
+    if (showCreate) {
+        AlertDialog(
+            onDismissRequest = { showCreate = false },
+            containerColor = JestyColors.Surface,
+            title = { Text("New playlist", color = JestyColors.Text) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("Name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = newName
+                    viewModel.createPlaylist(name) { created ->
+                        showCreate = false
+                        newName = ""
+                        if (created != null) openedPlaylist = created
+                    }
+                }) {
+                    Text("Create", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreate = false }) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun PlaylistDetailScreen(
+    viewModel: JestyViewModel,
+    summary: PlaylistSummary?,
+    smart: SmartPlaylistSummary?,
+    onBack: () -> Unit,
+) {
+    var details by remember { mutableStateOf<PlaylistDetails?>(null) }
+    var smartDetails by remember { mutableStateOf<SmartPlaylistDetails?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(summary?.id, smart?.id) {
+        loading = true
+        error = null
+        try {
+            if (summary != null) details = viewModel.fetchPlaylist(summary.id)
+            if (smart != null) smartDetails = viewModel.fetchSmartPlaylist(smart.id)
+        } catch (failure: Exception) {
+            error = failure.message ?: "Could not load this playlist."
+        }
+        loading = false
+    }
+
+    val songs = details?.songs ?: smartDetails?.songs ?: emptyList()
+    val title = details?.name ?: smartDetails?.name ?: summary?.name ?: smart?.name ?: "Playlist"
+    val description = smartDetails?.description ?: smart?.description
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = JestyColors.Text)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${songs.size} songs", color = JestyColors.Secondary, fontSize = 12.sp)
+            }
+        }
+        if (!description.isNullOrBlank()) {
+            Text(
+                text = description,
+                color = JestyColors.Secondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        if (songs.isNotEmpty()) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillButton("Play", onClick = { viewModel.player.play(songs[0], songs, 0) }, icon = Icons.Default.PlayArrow)
+                PillButton(
+                    text = "Shuffle",
+                    onClick = {
+                        val shuffled = songs.shuffled()
+                        viewModel.player.play(shuffled[0], shuffled, 0)
+                    },
+                    icon = Icons.Default.Shuffle,
+                    secondary = true,
+                )
+            }
+        }
+        ErrorNote(error)
+        NoticeNote(viewModel.actionNotice)
+        ErrorNote(viewModel.actionError)
+        if (loading && songs.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = JestyColors.Accent)
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(songs, key = { index, song -> "$index-${song.id}" }) { index, song ->
+                    SongRow(
+                        song = song,
+                        viewModel = viewModel,
+                        isCurrent = viewModel.player.currentSong?.id == song.id,
+                        onPlay = { viewModel.player.play(song, songs, index) },
+                        onPlayNext = { viewModel.player.playNext(song) },
+                        onAddToQueue = { viewModel.player.addToQueue(song) },
+                    )
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun RadioScreen(viewModel: JestyViewModel) {
+    var query by remember { mutableStateOf("") }
+    var stations by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun search() {
+        loading = true
+        error = null
+        scope.launch {
+            try {
+                stations = viewModel.fetchRadio(query)
+            } catch (failure: Exception) {
+                error = failure.message ?: "Could not reach the radio directory."
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { search() }
+
+    Column(Modifier.fillMaxSize()) {
+        JestyTopBar(title = "Radio", subtitle = "Internet radio")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Search stations") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+            )
+            IconButton(onClick = { search() }) {
+                Icon(Icons.Default.Search, contentDescription = "Search radio", tint = JestyColors.Text)
+            }
+        }
+        ErrorNote(error)
+        if (loading && stations.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = JestyColors.Accent)
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                item { Spacer(Modifier.height(8.dp)) }
+                itemsIndexed(stations, key = { index, station -> "$index-${station.id}" }) { _, station ->
+                    val playing = viewModel.player.isRadio && viewModel.player.radioStation?.id == station.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.player.playRadio(station) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JestyColors.SurfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Default.Radio, contentDescription = null, tint = if (playing) JestyColors.Accent else JestyColors.Muted)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(station.name, color = if (playing) JestyColors.Accent else JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(station.metaLine(), color = JestyColors.Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Play station", tint = JestyColors.Text)
+                    }
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
+    val tokens = viewModel.tokens
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+    ) {
+        JestyTopBar(title = "Profile", subtitle = tokens?.username ?: "")
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(JestyColors.SurfaceElevated),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = (tokens?.username ?: "?").take(1).uppercase(),
+                            color = JestyColors.Text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(tokens?.username ?: "", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            text = if (tokens?.role == "admin") "Administrator" else "User",
+                            color = JestyColors.Secondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+                Text("Server: ${viewModel.serverUrl}", color = JestyColors.Secondary, fontSize = 12.sp)
+            }
+        }
+        SectionTitle("Playback")
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Normalise loudness (ReplayGain)", color = JestyColors.Text, fontSize = 14.sp)
+                        Text("Use each track's analysed loudness.", color = JestyColors.Secondary, fontSize = 11.sp)
+                    }
+                    Switch(
+                        checked = viewModel.normalizeLoudness,
+                        onCheckedChange = { viewModel.updateNormalizeLoudness(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = JestyColors.Accent,
+                        ),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Crossfade: ${if (viewModel.crossfadeSeconds == 0) "Off" else "${viewModel.crossfadeSeconds} s"}",
+                    color = JestyColors.Text,
+                    fontSize = 14.sp,
+                )
+                Slider(
+                    value = viewModel.crossfadeSeconds.toFloat(),
+                    onValueChange = { viewModel.updateCrossfadeSeconds(it.roundToInt()) },
+                    valueRange = 0f..12f,
+                    steps = 11,
+                    colors = SliderDefaults.colors(
+                        thumbColor = JestyColors.Text,
+                        activeTrackColor = JestyColors.Accent,
+                        inactiveTrackColor = JestyColors.Line,
+                    ),
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SectionTitle("Year in review")
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenRecap)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Open year in review", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("Your most played songs, artists and genres.", color = JestyColors.Secondary, fontSize = 12.sp)
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        PillButton(
+            text = "Sign out",
+            onClick = { viewModel.signOut() },
+            secondary = true,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(JestyColors.Surface)
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(value, color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
+        Text(label, color = JestyColors.Secondary, fontSize = 10.sp)
+    }
+}
+
+private fun listeningText(seconds: Int): String {
+    val hours = seconds / 3600
+    val minutes = (seconds % 3600) / 60
+    return if (hours > 0) "$hours h $minutes m" else "$minutes min"
+}
+
+@Composable
+fun RecapDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
+    var year by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.YEAR)) }
+    var recap by remember { mutableStateOf<YearRecap?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(year) {
+        loading = true
+        error = null
+        try {
+            recap = viewModel.fetchRecap(year)
+        } catch (failure: Exception) {
+            error = failure.message ?: "Could not load your recap."
+        }
+        loading = false
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = JestyColors.Background) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, "Close", tint = JestyColors.Text)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("$year wrapped", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                        Text("Year in review", color = JestyColors.Secondary, fontSize = 12.sp)
+                    }
+                    PillButton("${year - 1}", onClick = { year -= 1 }, secondary = true)
+                    Spacer(Modifier.width(6.dp))
+                    if (year < Calendar.getInstance().get(Calendar.YEAR)) {
+                        PillButton("${year + 1}", onClick = { year += 1 }, secondary = true)
+                    }
+                }
+                ErrorNote(error)
+                if (loading && recap == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = JestyColors.Accent)
+                    }
+                }
+                recap?.let { data ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatTile("${data.totalPlays}", "plays", Modifier.weight(1f))
+                        StatTile(listeningText(data.listeningSeconds), "listened", Modifier.weight(1f))
+                        StatTile("${data.uniqueSongs}", "songs", Modifier.weight(1f))
+                        StatTile("${data.uniqueArtists}", "artists", Modifier.weight(1f))
+                    }
+                    Text("By month", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    val months = List(12) { index -> data.monthlyPlays.getOrNull(index) ?: 0 }
+                    val maxCount = max(1, months.maxOrNull() ?: 1)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp)
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        months.forEachIndexed { index, count ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((max(2, count * 80 / maxCount)).dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(if (count > 0) JestyColors.Accent else JestyColors.Line),
+                                )
+                                Text(
+                                    text = listOf("J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D")[index],
+                                    color = JestyColors.Muted,
+                                    fontSize = 9.sp,
+                                )
+                            }
+                        }
+                    }
+                    SectionTitle("Top songs")
+                    if (data.topSongs.isEmpty()) {
+                        Text("No plays in ${data.year}.", color = JestyColors.Secondary, fontSize = 12.sp)
+                    }
+                    data.topSongs.forEach { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.song.title, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(item.song.artist ?: "Unknown artist", color = JestyColors.Secondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("${item.playCount} plays", color = JestyColors.Secondary, fontSize = 11.sp)
+                        }
+                    }
+                    SectionTitle("Top artists")
+                    if (data.topArtists.isEmpty()) {
+                        Text("No artists yet.", color = JestyColors.Secondary, fontSize = 12.sp)
+                    }
+                    data.topArtists.forEach { artist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${artist.playCount} plays", color = JestyColors.Secondary, fontSize = 11.sp)
+                        }
+                    }
+                    SectionTitle("Top genres")
+                    if (data.topGenres.isEmpty()) {
+                        Text("No genre tags on the songs played this year.", color = JestyColors.Secondary, fontSize = 12.sp)
+                    }
+                    data.topGenres.forEach { genre ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(genre.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            Text("${genre.playCount} plays", color = JestyColors.Secondary, fontSize = 11.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+    }
+}

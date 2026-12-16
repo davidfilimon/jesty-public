@@ -1,17 +1,20 @@
 import SwiftUI
 
+@MainActor
 struct RootView: View {
-    @StateObject private var session = Session()
-    @StateObject private var library = LibraryStore()
-    @StateObject private var player = PlayerModel()
-    @StateObject private var home = HomeStore()
-    @StateObject private var metadata = MetadataStore()
-    @StateObject private var offline = OfflineStore()
-    @StateObject private var pendingPlays = PendingPlayStore()
-    @StateObject private var party = PartyStore()
-    @StateObject private var similar = SimilarStore()
-    @StateObject private var messages = MessagesStore()
-    @StateObject private var share = ShareCoordinator()
+    // The same store instances the CarPlay scene drives, so both surfaces
+    // share one signed-in account and one audio player.
+    @StateObject private var session = AppEnvironment.shared.session
+    @StateObject private var library = AppEnvironment.shared.library
+    @StateObject private var player = AppEnvironment.shared.player
+    @StateObject private var home = AppEnvironment.shared.home
+    @StateObject private var metadata = AppEnvironment.shared.metadata
+    @StateObject private var offline = AppEnvironment.shared.offline
+    @StateObject private var pendingPlays = AppEnvironment.shared.pendingPlays
+    @StateObject private var party = AppEnvironment.shared.party
+    @StateObject private var similar = AppEnvironment.shared.similar
+    @StateObject private var messages = AppEnvironment.shared.messages
+    @StateObject private var share = AppEnvironment.shared.share
 
     /// A cold start opens on the mark (like Spotify) instead of a half-built screen.
     @State private var isBooting = true

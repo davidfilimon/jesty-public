@@ -120,18 +120,23 @@ struct NowPlayingView: View {
 
             Spacer()
 
-            if let song = player.currentSong, !player.isRadio {
-                Button {
-                    Task { await library.toggleLike(song, session: session) }
-                } label: {
-                    Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(library.isLiked(song) ? Theme.accent : Theme.text)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Theme.surface))
+            HStack(spacing: 8) {
+                AirPlayRoutePicker()
+                    .frame(width: 36, height: 36)
+                    .accessibilityLabel("AirPlay")
+                if let song = player.currentSong, !player.isRadio {
+                    Button {
+                        Task { await library.toggleLike(song, session: session) }
+                    } label: {
+                        Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(library.isLiked(song) ? Theme.accent : Theme.text)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Theme.surface))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(library.isLiked(song) ? "Remove from liked" : "Like")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(library.isLiked(song) ? "Remove from liked" : "Like")
             }
         }
         .padding(.horizontal, 20)

@@ -361,6 +361,52 @@ jobs:
           uploadUpdaterJson: false
           args: ${{ steps.tauri-args.outputs.args }}
 
+  android:
+    needs: [prepare, create-release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build the APK
+        working-directory: jesty-android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Package the APK
+        working-directory: jesty-android
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/jesty-android-${VERSION}.apk"
+
+      - name: Upload the APK
+        working-directory: jesty-android
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --clobber
+
   ios:
     needs: [prepare, create-release]
     runs-on: macos-latest

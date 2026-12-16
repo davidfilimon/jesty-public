@@ -144,20 +144,20 @@ builder.Services.AddHttpClient<LyricsService>(client =>
 {
     client.BaseAddress = new Uri("https://lrclib.net");
     client.Timeout = TimeSpan.FromSeconds(8);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty)");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 builder.Services.AddHttpClient("deezer", client =>
 {
     client.BaseAddress = new Uri("https://api.deezer.com");
     client.Timeout = TimeSpan.FromSeconds(10);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty)");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 
 // Peers are arbitrary URLs, so the address is supplied per request.
 builder.Services.AddHttpClient(nameof(ServerSyncService), client =>
 {
     client.Timeout = TimeSpan.FromMinutes(10);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty)");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 builder.Services.AddHttpClient("apns", client =>
 {
@@ -171,7 +171,7 @@ builder.Services.AddHttpClient<RadioService>(client =>
     // The all.* host is the directory's DNS round-robin over its mirrors.
     client.BaseAddress = new Uri("https://all.api.radio-browser.info");
     client.Timeout = TimeSpan.FromSeconds(12);
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty)");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 var knownProxies = ForwardedHeaderPolicy.ResolveKnownProxies(
     builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>(),

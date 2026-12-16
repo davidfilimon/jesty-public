@@ -6,3 +6,14 @@
 
 # Music mounted into the Docker all-in-one compose file.
 /music/
+
+# Environment files and signing credentials (never commit).
+.env
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.p8
+*.key

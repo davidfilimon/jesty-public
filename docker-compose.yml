@@ -6,7 +6,9 @@
 #
 # Put audio files in ./music (mounted at /music inside the server). Override
 # POSTGRES_PASSWORD, JWT_SIGNING_KEY and JESTY_PORT from the environment or a
-# .env file next to this compose file.
+# .env file next to this compose file. The default POSTGRES_PASSWORD is only for
+# a quick localhost start: set your own password and JWT_SIGNING_KEY in .env for
+# any server deployment.
 services:
   app:
     image: ghcr.io/davidfilimon/jesty-public:latest

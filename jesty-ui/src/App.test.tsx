@@ -2830,6 +2830,11 @@ describe('Jesty UI', () => {
     await waitFor(() => expect(getPlaylist).toHaveBeenCalledWith(authTokens.accessToken, playlist.id))
     fireEvent.click(await screen.findByRole('button', { name: 'Play First Train' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
+    // Wait for the ticket to reach the active deck: reading the audio element
+    // before the load effect swapped decks fires timeupdate on the idle one.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Audio player').getAttribute('src')).toBe('/api/songs/song-1/stream')
+    })
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
 

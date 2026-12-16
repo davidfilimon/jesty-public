@@ -10,9 +10,23 @@ import {
 } from './serverUrl'
 
 describe('normalizeServerUrl', () => {
-  it('adds http:// and strips paths and trailing slashes', () => {
+  it('adds http:// for local addresses and strips paths and trailing slashes', () => {
     expect(normalizeServerUrl('localhost:5080')).toBe('http://localhost:5080')
+    expect(normalizeServerUrl('192.168.1.10:5080')).toBe('http://192.168.1.10:5080')
+    expect(normalizeServerUrl('studio.local:5080')).toBe('http://studio.local:5080')
     expect(normalizeServerUrl(' https://music.example.com/app/ ')).toBe('https://music.example.com')
+  })
+
+  it('uses https for public domains without an explicit port, even if http was typed', () => {
+    expect(normalizeServerUrl('music.example.com')).toBe('https://music.example.com')
+    expect(normalizeServerUrl('http://music.example.com')).toBe('https://music.example.com')
+    expect(normalizeServerUrl('http://raspberrypi.tail8846d5.ts.net')).toBe('https://raspberrypi.tail8846d5.ts.net')
+  })
+
+  it('keeps an explicit port or local host on http', () => {
+    expect(normalizeServerUrl('http://music.example.com:5080')).toBe('http://music.example.com:5080')
+    expect(normalizeServerUrl('http://localhost')).toBe('http://localhost')
+    expect(normalizeServerUrl('http://10.0.0.5')).toBe('http://10.0.0.5')
   })
 
   it('treats an empty value as "same origin"', () => {

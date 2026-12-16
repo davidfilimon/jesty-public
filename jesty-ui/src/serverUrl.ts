@@ -24,19 +24,61 @@ function readStoredBase(): string {
   }
 }
 
+function isLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host) return true
+  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (host.endsWith('.local') || host.endsWith('.lan') || host.endsWith('.home') || host.endsWith('.internal')) {
+    return true
+  }
+  // A single-label name like `raspberrypi` lives on the local network.
+  if (!host.includes('.') && !host.includes(':')) return true
+
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4) {
+    const first = Number(ipv4[1])
+    const second = Number(ipv4[2])
+    return first === 0
+      || first === 10
+      || first === 127
+      || (first === 169 && second === 254)
+      || (first === 172 && second >= 16 && second <= 31)
+      || (first === 192 && second === 168)
+      || (first === 100 && second >= 64 && second <= 127)
+  }
+  if (host.includes(':')) {
+    const normalized = host.replace(/^\[|\]$/g, '')
+    if (normalized === '::1' || normalized === '::' || normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
+      return true
+    }
+  }
+  return false
+}
+
 /**
  * Accepts things like `localhost:5080` or `http://192.168.1.10:5080/` and returns
  * a clean origin, or `null` when the value is not a usable http(s) address.
+ * Public domains without an explicit port default to https://, even if http://
+ * was typed by mistake (http://music.example.com -> https://music.example.com).
  */
 export function normalizeServerUrl(value: string): string | null {
   const trimmed = value.trim()
   if (!trimmed) return ''
 
-  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+  const authority = trimmed
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .split(/[/?#]/, 1)[0]
+    .split('@')
+    .pop() ?? ''
+  const hasExplicitPort = /:\d+$/.test(authority)
   try {
-    const url = new URL(withScheme)
+    const url = new URL(hasScheme ? trimmed : `http://${trimmed}`)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
     if (!url.hostname) return null
+    if (url.protocol === 'http:' && !hasExplicitPort && !isLocalHost(url.hostname)) {
+      return new URL(`https://${url.host}`).origin
+    }
     return url.origin
   } catch {
     return null

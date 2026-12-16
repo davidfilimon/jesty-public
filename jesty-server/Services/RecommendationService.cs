@@ -54,10 +54,6 @@ public sealed class RecommendationService(
     /// <summary>A play counts once this many seconds or half the track were heard, whichever is shorter.</summary>
     private const int CompletionSeconds = 30;
     private const int MaxListenedSeconds = 86_400;
-    /// <summary>Separators between credited artists on one track ("A, B", "A & B", "A feat. B").</summary>
-    private static readonly Regex ArtistCreditSeparator = new(
-        @"\s*(?:,|&|/|;|\b(?:feat(?:uring)?|ft)\b\.?)\s*",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public async Task<bool> RecordPlayAsync(
         Guid userId,
@@ -781,31 +777,6 @@ public sealed class RecommendationService(
         return trimmed.Length > 200 ? trimmed[..200] : trimmed;
     }
 
-    /// <summary>True when a track's artist, or one of its credited artists, is blocked.</summary>
-    private static bool IsBlockedArtist(string? artist, HashSet<string>? blocked)
-    {
-        if (blocked is null || blocked.Count == 0 || string.IsNullOrWhiteSpace(artist))
-        {
-            return false;
-        }
-
-        var trimmed = artist.Trim();
-        if (blocked.Contains(trimmed))
-        {
-            return true;
-        }
-
-        foreach (var part in ArtistCreditSeparator.Split(trimmed))
-        {
-            var credit = part.Trim();
-            if (credit.Length > 0 && blocked.Contains(credit))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
 
     private static RecommendationFilters NormalizeFilters(RecommendationFilters? filters)
     {
@@ -864,17 +835,10 @@ public sealed class RecommendationService(
         // Artists the listener blocked never become candidates on the Home shelf or
         // the radio. Removing their tracks here keeps the recommender from filling
         // a slot that would only be filtered later.
-        var blockedArtists = await database.BlockedArtists
-            .AsNoTracking()
-            .Where(row => row.UserId == userId)
-            .Select(row => row.ArtistName)
-            .ToListAsync(cancellationToken);
-        var blocked = blockedArtists.Count == 0
-            ? null
-            : new HashSet<string>(blockedArtists, StringComparer.OrdinalIgnoreCase);
+        var blocked = await BlockedArtistFilter.LoadAsync(database, userId, cancellationToken);
 
         var recommendationSongs = songs
-            .Where(song => !IsBlockedArtist(song.Artist, blocked))
+            .Where(song => !BlockedArtistFilter.IsBlocked(song.Artist, blocked))
             .Select(song => new RecommendationSong(
                 song.Id,
                 song.Title,

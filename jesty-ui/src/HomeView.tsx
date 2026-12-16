@@ -8,6 +8,7 @@ import type {
   SmartPlaylistSummary,
   Song,
 } from './api'
+import { AlbumContextMenu } from './AlbumContextMenu'
 import { AlbumDialog, type AlbumView } from './AlbumDialog'
 import { CoverArt } from './CoverArt'
 import { Icon } from './Icon'
@@ -134,19 +135,27 @@ function AlbumCard({
   disabled,
   onOpen,
   onOpenArtist,
+  onShowMenu,
 }: {
   album: AlbumRecommendation
   accessToken: string
   disabled: boolean
   onOpen: () => void
   onOpenArtist: (artist: string) => void
+  onShowMenu: (album: AlbumRecommendation, x: number, y: number) => void
 }) {
   const cover = album.songs[0]
   if (!cover) return null
   const count = album.songs.length
 
   return (
-    <div className="song-card">
+    <div
+      className="song-card"
+      onContextMenu={(event) => {
+        event.preventDefault()
+        onShowMenu(album, event.clientX, event.clientY)
+      }}
+    >
       <button
         className="song-card__main"
         type="button"
@@ -315,6 +324,7 @@ export function HomeView({
   onRecommendationFeedback,
   onRefreshPicks,
   onShareSong,
+  onShareAlbum,
   onPlaySong,
   onShufflePlay,
   onPlayNextInQueue,
@@ -348,6 +358,7 @@ export function HomeView({
   /** Re-rolls the Home shelf now instead of waiting for the rotation window. */
   onRefreshPicks?: () => void
   onShareSong?: (song: Song) => void
+  onShareAlbum?: (album: AlbumView) => void
   onPlaySong: (song: Song, queue: Song[], queueName: string, queueIndex: number) => void
   onShufflePlay: (queue: Song[], queueName: string) => void
   onPlayNextInQueue: (song: Song) => void
@@ -366,6 +377,7 @@ export function HomeView({
 }) {
   const [openAlbum, setOpenAlbum] = useState<AlbumRecommendation | null>(null)
   const [songMenu, setSongMenu] = useState<{ song: Song; x: number; y: number } | null>(null)
+  const [albumMenu, setAlbumMenu] = useState<{ album: AlbumRecommendation; x: number; y: number } | null>(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [familiarity, setFamiliarity] = useState(filters.familiarity)
   const [energy, setEnergy] = useState(filters.energy ?? 0.5)
@@ -821,6 +833,7 @@ export function HomeView({
                   disabled={playbackBusy}
                   onOpen={() => setOpenAlbum(album)}
                   onOpenArtist={onOpenArtist}
+                  onShowMenu={(menuAlbum, x, y) => setAlbumMenu({ album: menuAlbum, x, y })}
                 />
               ))}
             </Shelf>
@@ -903,7 +916,21 @@ export function HomeView({
             setOpenAlbum(null)
             onOpenArtist(artist)
           }}
+          onShare={onShareAlbum}
           onClose={() => setOpenAlbum(null)}
+        />
+      )}
+
+      {albumMenu && (
+        <AlbumContextMenu
+          album={{ album: albumMenu.album.album, artist: albumMenu.album.artist }}
+          x={albumMenu.x}
+          y={albumMenu.y}
+          onClose={() => setAlbumMenu(null)}
+          onOpen={() => setOpenAlbum(albumMenu.album)}
+          onShare={onShareAlbum
+            ? () => onShareAlbum(albumView(albumMenu.album))
+            : undefined}
         />
       )}
 

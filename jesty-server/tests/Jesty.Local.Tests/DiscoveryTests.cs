@@ -120,6 +120,100 @@ public sealed class DiscoveryTests
     }
 
     [Fact]
+    public async Task SmartPlaylists_ExcludeBlockedArtists()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        database.Users.Add(
+            new UserAccount { Id = userId, Username = "owner", PasswordHash = "hash" });
+        var now = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+        var blockedSong = Song("Blocked", "City Lights", "Pop", 1);
+        var creditedSong = Song("Guest", "My Artist feat. City Lights", "Pop", 2);
+        var keptSong = Song("Kept", "Other Artist", "Pop", 3);
+        var oldBlocked = Song("Old blocked", "City Lights", "Pop", 4);
+        var oldKept = Song("Old kept", "Other Artist", "Pop", 5);
+        var unplayedBlocked = Song("Unplayed blocked", "City Lights", "Pop", 6);
+        var unplayedKept = Song("Unplayed kept", "Other Artist", "Pop", 7);
+        database.Songs.AddRange(
+            blockedSong,
+            creditedSong,
+            keptSong,
+            oldBlocked,
+            oldKept,
+            unplayedBlocked,
+            unplayedKept);
+        database.BlockedArtists.Add(new BlockedArtist
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            ArtistName = "city lights",
+            CreatedAt = now
+        });
+        database.PlayEvents.AddRange(
+            new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = blockedSong.Id,
+                PlayedAt = now.AddDays(-1),
+                ListenedSeconds = 120,
+                Completed = true
+            },
+            new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = creditedSong.Id,
+                PlayedAt = now.AddDays(-2),
+                ListenedSeconds = 120,
+                Completed = true
+            },
+            new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = keptSong.Id,
+                PlayedAt = now.AddDays(-3),
+                ListenedSeconds = 120,
+                Completed = true
+            });
+        database.LikedSongs.AddRange(
+            new LikedSong { UserId = userId, SongId = oldBlocked.Id, LikedAt = now.AddDays(-100) },
+            new LikedSong { UserId = userId, SongId = oldKept.Id, LikedAt = now.AddDays(-100) });
+        database.SongRatings.AddRange(
+            new SongRating { UserId = userId, SongId = blockedSong.Id, Rating = 5, RatedAt = now.AddDays(-4) },
+            new SongRating { UserId = userId, SongId = keptSong.Id, Rating = 5, RatedAt = now.AddDays(-5) });
+        await database.SaveChangesAsync();
+        var service = new SmartPlaylistService(database);
+
+        var recentlyAdded = await service.GetAsync(userId, SmartPlaylists.RecentlyAdded, now);
+        Assert.Equal(
+            [unplayedKept.Id, oldKept.Id, keptSong.Id],
+            recentlyAdded!.Songs.Select(song => song.Id).ToArray());
+
+        var recentlyPlayed = await service.GetAsync(userId, SmartPlaylists.RecentlyPlayed, now);
+        Assert.Equal([keptSong.Id], recentlyPlayed!.Songs.Select(song => song.Id).ToArray());
+
+        var onRepeat = await service.GetAsync(userId, SmartPlaylists.OnRepeat, now);
+        Assert.Equal([keptSong.Id], onRepeat!.Songs.Select(song => song.Id).ToArray());
+
+        var forgotten = await service.GetAsync(userId, SmartPlaylists.ForgottenFavourites, now);
+        Assert.Equal([oldKept.Id], forgotten!.Songs.Select(song => song.Id).ToArray());
+
+        var topRated = await service.GetAsync(userId, SmartPlaylists.TopRated, now);
+        Assert.Equal([keptSong.Id], topRated!.Songs.Select(song => song.Id).ToArray());
+
+        var neverPlayed = await service.GetAsync(userId, SmartPlaylists.NeverPlayed, now);
+        Assert.Equal(
+            [unplayedKept.Id, oldKept.Id],
+            neverPlayed!.Songs.Select(song => song.Id).ToArray());
+
+        var summaries = await service.GetSummariesAsync(userId, now);
+        Assert.Equal(1, summaries.Single(item => item.Id == SmartPlaylists.OnRepeat).SongCount);
+        Assert.Equal(2, summaries.Single(item => item.Id == SmartPlaylists.NeverPlayed).SongCount);
+    }
+
+    [Fact]
     public async Task Recap_AggregatesOneYearOfListening()
     {
         await using var database = CreateDatabase();

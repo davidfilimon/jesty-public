@@ -1697,8 +1697,12 @@ final class PlayerModel: ObservableObject {
     }
 
     private func handleTick(_ time: CMTime) {
+        // Nothing loaded (e.g. signed out on the login screen): skip the whole
+        // tick so the periodic observer costs no main-thread work.
+        guard player.currentItem != nil || isPlaying || isRadio else { return }
+
         let seconds = time.seconds
-        if seconds.isFinite {
+        if seconds.isFinite, clock.position != seconds {
             clock.position = seconds
         }
         // The first tick after the audio really starts is when the lock screen may
@@ -1726,15 +1730,15 @@ final class PlayerModel: ObservableObject {
         }
         // Crossfade: ramp the current track down over its final seconds. Seeking
         // back out of the window restores the normal level.
-        let crossfade = PlaybackPreferences.crossfadeSeconds
-        if isPlaying, !isRadio, crossfade > 0, clock.duration > 0, seconds.isFinite {
+        if isPlaying, !isRadio, clock.duration > 0, seconds.isFinite {
+            let crossfade = PlaybackPreferences.crossfadeSeconds
             let remaining = clock.duration - seconds
-            if remaining > 0.05, remaining <= crossfade {
+            if crossfade > 0, remaining > 0.05, remaining <= crossfade {
                 if !fadeOutStarted {
                     fadeOutStarted = true
                     fadePlayerVolume(to: 0, over: remaining)
                 }
-            } else if remaining > crossfade, fadeOutStarted {
+            } else if crossfade > 0, remaining > crossfade, fadeOutStarted {
                 fadeOutStarted = false
                 fadePlayerVolume(to: baseVolume, over: 0.25)
             }

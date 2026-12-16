@@ -4710,6 +4710,14 @@ function LibraryScreen({
                   onAddToQueue={(song) => changePartyQueue(song, 'end')}
                   onSimilarSongs={(song) => setSimilarSeed(song)}
                   onShareSong={(song) => setShareTarget({ kind: 'song', song })}
+                  onShareAlbum={(album) => setShareTarget({
+                    kind: 'album',
+                    album: album.album,
+                    artist: album.artist,
+                    cover: album.cover ?? album.songs[0] ?? null,
+                    coverUrl: null,
+                    deezerUrl: null,
+                  })}
                   likedSongIds={new Set(likedSongs.map((song) => song.id))}
                   onToggleLike={onToggleLike}
                   ratings={ratings}

@@ -4496,6 +4496,31 @@ describe('Jesty UI', () => {
     expect(screen.queryByRole('dialog', { name: 'Weekend Synth' })).toBeNull()
   })
 
+  it('shares an album from its Home shelf context menu', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getHome).mockResolvedValue({
+      recommended: [],
+      recentlyPlayed: [],
+      recommendedAlbums: [{
+        album: 'Weekend Synth',
+        artist: 'City Lights',
+        coverSongId: 'song-1',
+        reason: 'Because you like synths',
+        songs,
+      }],
+    })
+    render(<App />)
+
+    const shelf = await screen.findByRole('region', { name: 'Albums for you' })
+    fireEvent.contextMenu(within(shelf).getByRole('button', { name: 'Open album Weekend Synth' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Send to a friend' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Send to a friend' })
+    expect(within(dialog).getByText('Weekend Synth')).toBeTruthy()
+    expect(within(dialog).getByText('City Lights')).toBeTruthy()
+  })
+
   it('opens the artist from an album card on Home', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)

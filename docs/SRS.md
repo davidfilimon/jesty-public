@@ -699,8 +699,8 @@ flowchart TB
   Docker image to GHCR.
 - **DR-BUILD-03** The pipeline shall create the release before building and shall write the
   updater manifest once at the end from all published desktop assets.
-- **DR-BUILD-04** CI actions shall be pinned by commit SHA where they can reach signing
-  secrets.
+- **DR-BUILD-04** CI actions shall be pinned by commit SHA and kept current with grouped
+  Dependabot updates.
 
 #### 3.5.3 Distribution
 - **DR-DIST-01** The server shall be packaged as a published directory plus a `systemd` unit and
@@ -843,7 +843,7 @@ flowchart TB
 | CR-01 – CR-05 | Review | README and deployment policy | Verified | Stated in this document and the server README |
 | DR-INST-01 – DR-INST-06 | Manual | `install.sh`; client build commands; Docker Compose | Verified | Installer used on the Pi; Docker image built and started; clients built locally |
 | DR-BUILD-01 – DR-BUILD-03 | CI + manual | `.github/workflows/release.yml` | Verified | Release workflow exercised |
-| DR-BUILD-04 | Review | Workflow files | Planned | CI actions move to commit pins |
+| DR-BUILD-04 | Review | Workflow files; Dependabot config | Verified | Actions pinned by commit SHA and kept current by Dependabot |
 | DR-DIST-01 – DR-DIST-02 | Review | Release workflow; Dockerfile | Verified | Public source, binaries and Docker image |
 | DR-MAINT-01 – DR-MAINT-04 | Review | Repository layout; test suites | Verified | Section 4 suites |
 | DR-REUSE-01 – DR-REUSE-03 | Review | Shared projects | Verified | Runner calls `RecommendationCore` |
@@ -1135,7 +1135,7 @@ tombstones, so the historical catalogue is reconstructed from the songs still pr
 | Tag | Workflow | What it publishes |
 | --- | --- | --- |
 | `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Every platform, plus `latest.json` (desktop updater) and `altstore-source.json` (iOS), as assets on a release in this repository |
-| `v*` / `main` | [`.github/workflows/docker.yml`](../.github/workflows/docker.yml) | All-in-one Docker image `ghcr.io/davidfilimon/jesty-public` (`vX.Y.Z` on tags; `latest` follows `main`) |
+| `v*` / `main` | [`.github/workflows/docker.yml`](../.github/workflows/docker.yml) | All-in-one Docker image `ghcr.io/davidfilimon/jesty-public` (`vX.Y.Z` on tags; `latest` follows stable `v*` releases, `main` follows `main`) |
 
 The all-platform release builds and packages:
 

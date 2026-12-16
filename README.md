@@ -47,9 +47,10 @@ docker compose up -d
 Open **http://localhost:5080** and create the first account (it becomes the
 administrator). The same page serves the admin panel at `/admin/`.
 
-- The image is published to **`ghcr.io/davidfilimon/jesty-public`** on every
-  `main` push and `v*` tag. `docker compose up -d` pulls it, or builds it locally
-  with `docker compose up -d --build` if it is not available yet.
+- The image is published to **`ghcr.io/davidfilimon/jesty-public`**: `latest`
+  follows stable `v*` releases and `main` follows the main branch. `docker compose up -d`
+  pulls `latest`, or builds it locally with `docker compose up -d --build` if it is not
+  available yet.
 - Music lives in `./music` on the host, mounted at `/music` in the container.
 - Useful environment variables (put them in a `.env` next to `docker-compose.yml`):
 
@@ -140,6 +141,7 @@ flowchart LR
 | Document | Contents |
 | --- | --- |
 | [`docs/SRS.md`](docs/SRS.md) | Software Requirements Specification (requirements, interfaces, verification) |
+| [`SECURITY.md`](SECURITY.md) | How to report a vulnerability privately |
 | [`jesty-server/README.md`](jesty-server/README.md) | Installer, Docker dev services, HTTPS/tunnels, API reference, backups, admin panel |
 | [`jesty-desktop/README.md`](jesty-desktop/README.md) | Desktop build, tray and update channel |
 | [`jesty-ios/README.md`](jesty-ios/README.md) | XcodeGen project, simulator/device build, AirPlay/CarPlay, SideStore source |

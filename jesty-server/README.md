@@ -13,7 +13,8 @@ with PostgreSQL and MongoDB, with the Web UI built in and served at
 `http://localhost:5080` (admin panel at `/admin/`). Put audio in `./music`, then
 open the page and create the first account. The image is published as
 `ghcr.io/davidfilimon/jesty-public` by
-[`.github/workflows/docker.yml`](../.github/workflows/docker.yml); the root
+[`.github/workflows/docker.yml`](../.github/workflows/docker.yml), where `latest`
+follows stable `v*` releases and `main` follows the main branch; the root
 [`README.md`](../README.md) has the short version.
 
 ## Run locally

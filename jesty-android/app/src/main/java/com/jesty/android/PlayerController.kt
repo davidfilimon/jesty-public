@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
 /// UI-side controller for the player living in PlaybackService. A MediaController
 /// keeps playback in the foreground service (background audio, lock screen and
 /// Bluetooth controls), while the ViewModel still owns the queue and play log.
-class PlayerController(private val vm: JestyViewModel, context: Context) {
+class PlayerController(private val vm: JestyViewModel, context: Context) : PlaybackBridgeController {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var controller: MediaController? = null
@@ -233,7 +233,23 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         isRadio = false
         radioStation = null
         error = null
+        syncMediaSession()
         startSong(song, reason)
+    }
+
+    /// Keeps the system media controls' Next/Previous in step with whether the
+    /// queue can be controlled (music playing, not a live radio stream).
+    private fun syncMediaSession() {
+        val controllable = currentSong != null && !isRadio
+        PlaybackBridge.update(this, next = controllable, previous = controllable)
+    }
+
+    override fun skipToNext() {
+        next()
+    }
+
+    override fun skipToPrevious() {
+        previous()
     }
 
     fun playQueueIndex(index: Int) {
@@ -244,6 +260,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         isRadio = false
         radioStation = null
         error = null
+        syncMediaSession()
         startSong(queue[index], null)
     }
 
@@ -337,6 +354,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         baseVolume = 1f
         position = 0.0
         duration = 0.0
+        syncMediaSession()
         val item = radioMediaItem(station)
         withPlayer { player ->
             player.volume = 1f
@@ -517,9 +535,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) {
         duration = 0.0
         lastGainDb = null
         baseVolume = 1f
+        syncMediaSession()
     }
 
     fun release() {
+        PlaybackBridge.detach(this)
         finishActivePlay()
         scope.launch {
             // Give the result a moment to leave before the controller goes away.

@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -14,6 +15,7 @@ import androidx.media3.session.MediaSessionService
 /// publishes the media notification plus lock-screen / Bluetooth controls.
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var exoPlayer: ExoPlayer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -27,6 +29,7 @@ class PlaybackService : MediaSessionService() {
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        exoPlayer = player
         val sessionActivity = PendingIntent.getActivity(
             this,
             0,
@@ -35,7 +38,7 @@ class PlaybackService : MediaSessionService() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, JestyForwardingPlayer(player))
             .setSessionActivity(sessionActivity)
             .build()
     }
@@ -56,11 +59,66 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        mediaSession?.let { session ->
-            session.player.release()
-            session.release()
-        }
+        mediaSession?.release()
         mediaSession = null
+        exoPlayer?.release()
+        exoPlayer = null
         super.onDestroy()
+    }
+}
+
+/// ExoPlayer only holds the current MediaItem, while the queue lives in the UI
+/// PlayerController. This forwarding player exposes Next/Previous to the media
+/// session (lock screen, Bluetooth headsets, Android Auto) and routes them to
+/// the real queue owner through PlaybackBridge.
+private class JestyForwardingPlayer(player: Player) : ForwardingPlayer(player) {
+    private val nextCommands = intArrayOf(
+        Player.COMMAND_SEEK_TO_NEXT,
+        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+    )
+    private val previousCommands = intArrayOf(
+        Player.COMMAND_SEEK_TO_PREVIOUS,
+        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+    )
+
+    override fun getAvailableCommands(): Player.Commands {
+        val builder = super.getAvailableCommands().buildUpon()
+        for (command in nextCommands) {
+            if (PlaybackBridge.canSkipNext) {
+                builder.add(command)
+            } else {
+                builder.remove(command)
+            }
+        }
+        for (command in previousCommands) {
+            if (PlaybackBridge.canSkipPrevious) {
+                builder.add(command)
+            } else {
+                builder.remove(command)
+            }
+        }
+        return builder.build()
+    }
+
+    override fun hasNextMediaItem(): Boolean =
+        PlaybackBridge.canSkipNext || super.hasNextMediaItem()
+
+    override fun hasPreviousMediaItem(): Boolean =
+        PlaybackBridge.canSkipPrevious || super.hasPreviousMediaItem()
+
+    override fun seekToNext() {
+        if (PlaybackBridge.canSkipNext) PlaybackBridge.next() else super.seekToNext()
+    }
+
+    override fun seekToNextMediaItem() {
+        if (PlaybackBridge.canSkipNext) PlaybackBridge.next() else super.seekToNextMediaItem()
+    }
+
+    override fun seekToPrevious() {
+        if (PlaybackBridge.canSkipPrevious) PlaybackBridge.previous() else super.seekToPrevious()
+    }
+
+    override fun seekToPreviousMediaItem() {
+        if (PlaybackBridge.canSkipPrevious) PlaybackBridge.previous() else super.seekToPreviousMediaItem()
     }
 }

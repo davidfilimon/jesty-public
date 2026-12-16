@@ -107,7 +107,7 @@ jobs:
                      osx-x64, osx-arm64, win-x64)
           - web:     static React UI bundle (tar.gz and zip)
           - desktop: macOS .dmg (Apple Silicon + Intel), Windows NSIS/MSI,
-                     Linux .deb and .AppImage
+                     Linux .deb and .AppImage (x64 + arm64)
           - android: signed release .apk
           - ios:     unsigned .ipa for sideloading and a Simulator .app zip
           - docker:  all-in-one image ghcr.io/davidfilimon/jesty-public
@@ -235,6 +235,8 @@ jobs:
             args: --bundles nsis,msi
           - platform: ubuntu-22.04
             args: --bundles deb,appimage
+          - platform: ubuntu-22.04-arm
+            args: --bundles deb,appimage
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Check out
@@ -276,10 +278,10 @@ jobs:
           workspaces: jesty-desktop/src-tauri -> target
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: startsWith(matrix.platform, 'ubuntu-')
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
 
       - name: Export code signing secrets
         shell: bash

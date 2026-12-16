@@ -33,6 +33,9 @@ PLATFORMS = [
     ("linux-x86_64", "Jesty_{v}_amd64.AppImage"),
     ("linux-x86_64-appimage", "Jesty_{v}_amd64.AppImage"),
     ("linux-x86_64-deb", "Jesty_{v}_amd64.deb"),
+    ("linux-aarch64", "Jesty_{v}_aarch64.AppImage"),
+    ("linux-aarch64-appimage", "Jesty_{v}_aarch64.AppImage"),
+    ("linux-aarch64-deb", "Jesty_{v}_arm64.deb"),
 ]
 
 

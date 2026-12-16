@@ -55,6 +55,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.jesty.ios
+        # Replace with your own team when building on another Mac.
+        DEVELOPMENT_TEAM: SND825VSLZ
         INFOPLIST_FILE: Support/Info.plist
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "2"

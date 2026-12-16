@@ -103,7 +103,7 @@ struct FriendsView: View {
                 hasAvatar: false,
                 isOnline: false
             )
-        push.consumeChat()
+        _ = push.consumeChat()
         chatRoute = .person(person)
     }
 

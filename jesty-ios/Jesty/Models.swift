@@ -235,6 +235,28 @@ struct SmartPlaylistSummary: Codable, Identifiable, Hashable {
     let songCount: Int
 }
 
+/// Distinct SF Symbol per computed smart playlist so Home and Playlists stay
+/// readable at a glance. Kept in an existing target file so the checked-in
+/// Xcode project picks it up without regenerating.
+func smartPlaylistSymbol(_ id: String) -> String {
+    switch id {
+    case "recently-added":
+        return "sparkles"
+    case "recently-played":
+        return "clock"
+    case "on-repeat":
+        return "repeat"
+    case "forgotten-favourites":
+        return "heart"
+    case "top-rated":
+        return "star.fill"
+    case "never-played":
+        return "eye.slash"
+    default:
+        return "music.note.list"
+    }
+}
+
 struct SmartPlaylistDetails: Codable, Identifiable {
     let id: String
     let name: String

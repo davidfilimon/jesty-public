@@ -81,7 +81,7 @@
 		3D45809AE843EE723BC2F73A /* AlbumDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailView.swift; sourceTree = "<group>"; };
 		3EC27AA3BB30D01DB1D39061 /* SharedPlaylistsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedPlaylistsView.swift; sourceTree = "<group>"; };
 		430138EB27BD224FA399C829 /* ArtistMatching.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistMatching.swift; sourceTree = "<group>"; };
-		5478CB33E582F58E710FD41D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		5478CB33E582F58E710FD41D /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		5916A26CA1857FD63A743EBB /* JestyLogo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JestyLogo.swift; sourceTree = "<group>"; };
 		5A47652D2AADF7236F2859C7 /* PlaylistFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistFile.swift; sourceTree = "<group>"; };
 		5C5785D78B9D5102E0A6AEFE /* PartyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PartyView.swift; sourceTree = "<group>"; };
@@ -100,7 +100,7 @@
 		78DB22A2EA5398B334C49E8F /* FriendsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FriendsView.swift; sourceTree = "<group>"; };
 		7D3EADC33634A90B7E7A5CBD /* JestyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JestyApp.swift; sourceTree = "<group>"; };
 		7F89A95BEEB85BC5F66D6884 /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
-		7FCC0C1198314D2ACA36570E /* Jesty.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Jesty.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7FCC0C1198314D2ACA36570E /* Jesty.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jesty.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		80F1684E36EBF84CBAB3F451 /* MessagesSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessagesSheet.swift; sourceTree = "<group>"; };
 		8552D020224337B0D4C4240C /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		857D849FD8CF6CB53EE14E58 /* JestyControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JestyControls.swift; sourceTree = "<group>"; };
@@ -531,6 +531,7 @@
 				CODE_SIGN_ENTITLEMENTS = Support/Jesty.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = SND825VSLZ;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Support/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -554,6 +555,7 @@
 				CODE_SIGN_ENTITLEMENTS = Support/Jesty.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = SND825VSLZ;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Support/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

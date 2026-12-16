@@ -512,6 +512,7 @@ button:disabled {
 
 .error {
   padding: 10px 12px;
+  border: 1px solid rgba(250, 36, 60, 0.24);
   border-radius: 10px;
   background: var(--accent-soft);
   color: #ff8a97;
@@ -520,12 +521,38 @@ button:disabled {
 }
 
 .notice {
-  padding: 10px 12px;
-  border-radius: 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 13px;
+  border: 1px solid rgba(52, 199, 89, 0.26);
+  border-radius: 12px;
   background: rgba(52, 199, 89, 0.1);
-  color: var(--success);
-  font-size: 12.5px;
+  color: #8be29a;
+  font-size: 13px;
   line-height: 1.45;
+}
+
+.notice::before {
+  content: "✓";
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  place-items: center;
+  margin-top: 1px;
+  border-radius: 50%;
+  background: rgba(52, 199, 89, 0.2);
+  color: var(--success);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.panel > .notice,
+.panel > .error,
+.stack + .notice,
+.stack + .error {
+  margin-top: 14px;
 }
 
 .hint {

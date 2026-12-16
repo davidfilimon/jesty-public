@@ -1197,7 +1197,7 @@ qs('#sync-pair-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({ code })
     });
     qs('#sync-pair-code').value = '';
-    syncNotice('#sync-pair-notice', `${peer.name} connected. Press Sync now to copy its library.`);
+    syncNotice('#sync-pair-notice', `Connected to ${peer.name}. Press Sync now to copy its library.`);
     await loadSyncPlan(peer.id);
     await pollSync();
   } catch (caught) {

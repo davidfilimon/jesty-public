@@ -69,8 +69,8 @@ API, starts PostgreSQL/MongoDB and registers a `jesty.service` systemd unit
 (dedicated `jesty` user, `Restart=always`).
 
 ```bash
-git clone git@github.com:davidfilimon/jesty.git
-cd jesty/jesty-server
+git clone https://github.com/davidfilimon/jesty-public.git
+cd jesty-public/jesty-server
 sudo ./scripts/install.sh --music-from /path/to/music
 ```
 

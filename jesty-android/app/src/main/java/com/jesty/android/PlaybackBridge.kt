@@ -17,6 +17,7 @@ interface PlaybackBridgeController {
 object PlaybackBridge {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var controller: WeakReference<PlaybackBridgeController>? = null
+    private var onCommandsChanged: (() -> Unit)? = null
 
     @Volatile
     var canSkipNext: Boolean = false
@@ -26,18 +27,33 @@ object PlaybackBridge {
     var canSkipPrevious: Boolean = false
         private set
 
+    fun setOnCommandsChanged(listener: (() -> Unit)?) {
+        onCommandsChanged = listener
+    }
+
     fun update(owner: PlaybackBridgeController, next: Boolean, previous: Boolean) {
+        val changed = canSkipNext != next || canSkipPrevious != previous
         controller = WeakReference(owner)
         canSkipNext = next
         canSkipPrevious = previous
+        if (changed) notifyCommandsChanged()
     }
 
     fun detach(owner: PlaybackBridgeController) {
         if (controller?.get() === owner) {
+            val changed = canSkipNext || canSkipPrevious
             controller = null
             canSkipNext = false
             canSkipPrevious = false
+            if (changed) notifyCommandsChanged()
         }
+    }
+
+    /// MediaSession caches the commands of the wrapped player, so it has to be
+    /// told when the queue ownership changes even if ExoPlayer itself emits
+    /// nothing (its single MediaItem never changes).
+    private fun notifyCommandsChanged() {
+        mainHandler.post { onCommandsChanged?.invoke() }
     }
 
     fun next() {

@@ -38,7 +38,9 @@ class PlaybackService : MediaSessionService() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        mediaSession = MediaSession.Builder(this, JestyForwardingPlayer(player))
+        val forwardingPlayer = JestyForwardingPlayer(player)
+        PlaybackBridge.setOnCommandsChanged { forwardingPlayer.notifyCommandsChanged() }
+        mediaSession = MediaSession.Builder(this, forwardingPlayer)
             .setSessionActivity(sessionActivity)
             .build()
     }
@@ -59,6 +61,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        PlaybackBridge.setOnCommandsChanged(null)
         mediaSession?.release()
         mediaSession = null
         exoPlayer?.release()
@@ -80,6 +83,35 @@ private class JestyForwardingPlayer(player: Player) : ForwardingPlayer(player) {
         Player.COMMAND_SEEK_TO_PREVIOUS,
         Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
     )
+    private val listenerProxies = mutableMapOf<Player.Listener, Player.Listener>()
+
+    override fun addListener(listener: Player.Listener) {
+        val proxy = object : Player.Listener by listener {
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                listener.onAvailableCommandsChanged(this@JestyForwardingPlayer.availableCommands)
+            }
+        }
+        synchronized(listenerProxies) { listenerProxies[listener] = proxy }
+        super.addListener(proxy)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        val proxy = synchronized(listenerProxies) { listenerProxies.remove(listener) }
+        if (proxy != null) super.removeListener(proxy)
+    }
+
+    /// ForwardingPlayer relays onAvailableCommandsChanged with ExoPlayer's
+    /// single-item commands, so MediaSession is told about our overrides instead.
+    fun notifyCommandsChanged() {
+        val commands = availableCommands
+        val snapshot = synchronized(listenerProxies) { listenerProxies.values.toList() }
+        for (proxy in snapshot) {
+            proxy.onAvailableCommandsChanged(commands)
+        }
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean =
+        availableCommands.contains(command)
 
     override fun getAvailableCommands(): Player.Commands {
         val builder = super.getAvailableCommands().buildUpon()

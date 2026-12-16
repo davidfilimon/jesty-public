@@ -7,18 +7,21 @@ name: Release all platforms
 #            (Intel/Apple Silicon) and Windows
 #   web      the static React UI bundle
 #   desktop  Tauri installers for macOS (Apple Silicon + Intel), Windows and
-#            Linux (deb + AppImage)
+#            Linux (deb + AppImage) plus the updater manifest latest.json
+#   android  signed release .apk
 #   ios      an unsigned device .ipa and a Simulator build
 #
 # Usage:
 #   git tag v1.0.0
 #   git push origin v1.0.0
 #
-# The in-app desktop updater keeps using the separate desktop-v* channel
-# (desktop-release.yml) and the public jesty-releases repository. This workflow
-# only publishes manual downloads. Signing is optional: the desktop bundles are
-# signed when the Apple/Windows secrets exist, and the iOS builds are always
-# unsigned (sideload them with your own certificate, e.g. AltStore/Sideloadly).
+# The desktop app updates from latest.json attached to the latest release in
+# this repository (the endpoint in jesty-desktop/src-tauri/tauri.conf.json). The
+# updater bundles are signed when TAURI_SIGNING_PRIVATE_KEY exists; otherwise the
+# installers are built without updater artifacts and no manifest is written.
+# Signing is optional: the desktop bundles are signed when the Apple/Windows
+# secrets exist, and the iOS builds are always unsigned (sideload them with your
+# own certificate, e.g. AltStore/Sideloadly).
 
 on:
   push:
@@ -356,10 +359,33 @@ jobs:
             Download the installer for your platform.
           releaseDraft: false
           prerelease: false
-          # latest.json is owned by the desktop-v* updater channel, not this
-          # manual-download release.
+          # latest.json is written once for every platform by the
+          # updater-manifest job below.
           uploadUpdaterJson: false
           args: ${{ steps.tauri-args.outputs.args }}
+
+  # tauri-action regenerates latest.json inside every matrix job, and each job
+  # only sees its own platform. Build the manifest once from the assets already
+  # uploaded to the release instead.
+  updater-manifest:
+    needs: [prepare, desktop]
+    # Runs even when a platform fails, so a partial release stays installable.
+    if: always() && !cancelled() && needs.desktop.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Build latest.json from the published assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python3 jesty-desktop/scripts/latest-json.py
 
   android:
     needs: [prepare, create-release]

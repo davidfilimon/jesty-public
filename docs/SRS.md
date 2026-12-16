@@ -100,8 +100,8 @@ material: repository layout, API summary, scoring details, evaluation results an
 ### 2.1 Product Perspective
 Jesty is a new, self-contained product rather than a replacement for an existing system.
 It is a single server that any number of clients talk to over HTTP, with an optional job
-runner for operator-configured imports and a public releases repository used only by the
-desktop updater.
+runner for operator-configured imports; all clients and the server are released from the
+same public repository.
 
 ```mermaid
 flowchart TB
@@ -114,7 +114,7 @@ flowchart TB
     DB[("PostgreSQL 16 library, users, plays")]
     Logs[("MongoDB 7 request logs")]
     Files["Music folder"]
-    Releases[("Public releases repo: installers + latest.json")]
+    Releases[("GitHub Releases: installers + latest.json")]
 
     Desktop --> API
     Mobile --> API
@@ -264,8 +264,9 @@ flowchart TB
 - **SI-06** The server shall integrate with `systemd` for start/restart and with the
   root-owned `jesty-update` helper for self-update; it shall support LAN, Tailscale and
   Cloudflare tunnel modes.
-- **SI-07** The desktop app shall read its update manifest (`latest.json`) from the public
-  releases repository and shall verify the minisign signature before installing an update.
+- **SI-07** The desktop app shall read its update manifest (`latest.json`) from the latest
+  GitHub release in this repository and shall verify the minisign signature before
+  installing an update.
 
 ### 3.2 Functions
 
@@ -673,11 +674,11 @@ flowchart TB
 
 #### 3.5.2 Build and Delivery
 - **DR-BUILD-01** The server shall build with `dotnet publish` in Release configuration.
-- **DR-BUILD-02** The desktop release pipeline shall be triggered by `desktop-v*` tags, build
-  macOS (Apple Silicon and Intel), Windows (NSIS and MSI) and Linux (deb and AppImage), and
-  publish the installers plus `latest.json` to the public releases repository.
-- **DR-BUILD-03** The pipeline shall create the release before building, so a bad token fails
-  in seconds, and shall write the updater manifest once at the end.
+- **DR-BUILD-02** The release pipeline shall be triggered by `v*` tags, build every
+  platform (server, web, desktop, Android and iOS), and publish the installers plus
+  `latest.json` to the GitHub release in this repository.
+- **DR-BUILD-03** The pipeline shall create the release before building and shall write the
+  updater manifest once at the end from all published desktop assets.
 - **DR-BUILD-04** CI actions shall be pinned by commit SHA where they can reach signing
   secrets.
 
@@ -685,8 +686,8 @@ flowchart TB
 - **DR-DIST-01** The server shall be packaged as a published directory plus a `systemd` unit and
   its Docker Compose databases; clients shall be distributed as a web bundle, a Tauri installer
   and an Xcode-built iOS app.
-- **DR-DIST-02** Only binaries shall be public in the releases repository; the source stays
-  private.
+- **DR-DIST-02** Source and binaries shall be public; the desktop updater manifest
+  (`latest.json`) shall be published alongside the release binaries.
 
 #### 3.5.4 Maintainability
 - **DR-MAINT-01** The repository shall be split into `jesty-server`, `jesty-ui`,
@@ -729,7 +730,7 @@ flowchart TB
 #### 3.5.10 Change Management
 - **DR-CHANGE-01** Changes shall land on `main` through reviewed commits; schema changes carry
   a migration, behaviour changes carry a test, and user-visible changes update the READMEs.
-- **DR-CHANGE-02** Releases shall be tagged (`desktop-v*`) so the updater manifest and the
+- **DR-CHANGE-02** Releases shall be tagged (`v*`) so the updater manifest and the
   published binaries stay traceable.
 
 ### 3.6 AI/ML
@@ -819,9 +820,9 @@ flowchart TB
 | QR-OBS-01 – QR-OBS-03 | Manual | Admin console and logs | Verified | Live logs and diagnostics used |
 | CR-01 – CR-05 | Review | README and deployment policy | Verified | Stated in this document and the server README |
 | DR-INST-01 – DR-INST-05 | Manual | `install.sh`; client build commands | Verified | Installer used on the Pi; clients built locally |
-| DR-BUILD-01 – DR-BUILD-03 | CI + manual | `.github/workflows/desktop-release.yml` | Verified | Release workflow exercised |
+| DR-BUILD-01 – DR-BUILD-03 | CI + manual | `.github/workflows/release.yml` | Verified | Release workflow exercised |
 | DR-BUILD-04 | Review | Workflow files | Planned | CI actions move to commit pins |
-| DR-DIST-01 – DR-DIST-02 | Review | Release repository | Verified | Public binaries, private source |
+| DR-DIST-01 – DR-DIST-02 | Review | Release workflow | Verified | Public source and binaries |
 | DR-MAINT-01 – DR-MAINT-04 | Review | Repository layout; test suites | Verified | Section 4 suites |
 | DR-REUSE-01 – DR-REUSE-03 | Review | Shared projects | Verified | Runner calls `RecommendationCore` |
 | DR-PORT-01 – DR-PORT-03 | Manual | Supported hosts and clients | Verified | Pi, macOS, Windows, iOS simulator |
@@ -1108,8 +1109,7 @@ tombstones, so the historical catalogue is reconstructed from the songs still pr
 
 | Tag | Workflow | What it publishes |
 | --- | --- | --- |
-| `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Every platform, as assets on a release in this repository |
-| `desktop-v*` | [`.github/workflows/desktop-release.yml`](../.github/workflows/desktop-release.yml) | Desktop installers plus `latest.json` in the public `jesty-releases` repository (the in-app updater channel) |
+| `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Every platform, plus `latest.json` (desktop updater) and `altstore-source.json` (iOS), as assets on a release in this repository |
 
 The all-platform release builds and packages:
 
@@ -1133,15 +1133,21 @@ without an App Store account add the stable AltStore/SideStore source
 `https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json`.
 
 The release workflow can also be started from the Actions tab with an existing tag as input.
-The desktop part reuses the same builds as the updater channel but publishes to the release in
-this repository, so manual downloads stay separate from the auto-update manifest. The iOS
-builds are unsigned: re-sign the `.ipa` with your own certificate (AltStore, Sideloadly or
-Xcode) before installing it on a device. The Simulator zip runs as-is.
+The desktop job writes `latest.json` in the same release for the in-app updater, so a single
+`v*` tag updates Desktop, Android and iOS at once. The iOS builds are unsigned: re-sign the
+`.ipa` with your own certificate (AltStore, Sideloadly or Xcode) before installing it on a
+device. The Simulator zip runs as-is.
 
-Code signing is optional and not configured in this repository: both workflows read the Apple
-and Windows signing secrets/variables when present and skip signing otherwise. Without them
-macOS builds are unsigned (Gatekeeper needs *right-click → Open* the first time) and Windows
-builds rely on SmartScreen's *More info → Run anyway*.
+Code signing is optional and not configured in this repository: the release workflow reads
+the Apple and Windows signing secrets/variables, the Tauri updater key
+(`TAURI_SIGNING_PRIVATE_KEY`) and the Android keystore secrets
+(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`) when present and skips that signing or the updater manifest
+otherwise. Without a stable Android keystore each APK is signed with a different debug key
+and cannot update the previous install; without the updater key no `latest.json` is
+written. Without the Apple/Windows certificates macOS builds are unsigned (Gatekeeper needs
+*right-click → Open* the first time) and Windows builds rely on SmartScreen's *More info →
+Run anyway*.
 
 ## License
 

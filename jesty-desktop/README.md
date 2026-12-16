@@ -46,32 +46,30 @@ The `.app` / `.dmg`, plus the updater's `.app.tar.gz` and `.sig`, end up in
 
 ## Releasing every platform
 
-`.github/workflows/desktop-release.yml` builds macOS (Apple Silicon and Intel),
-Windows and Linux from one tag and publishes the installers plus the updater
-manifest (`latest.json`) to a **public releases repository**, so people can
-download installers without access to the source.
+`.github/workflows/release.yml` builds every platform (server, web, desktop,
+Android and iOS) from one tag. The desktop job builds macOS (Apple Silicon and
+Intel), Windows and Linux and publishes the installers plus the updater manifest
+(`latest.json`) to the GitHub release in this repository. The in-app updater
+reads
+`https://github.com/davidfilimon/jesty-public/releases/latest/download/latest.json`,
+so a new `v*` tag updates existing desktop installs.
 
 One-time setup:
 
-1. Create a public repository with a `main` branch, e.g.
-   `davidfilimon/jesty-releases`. It only holds binaries and `latest.json`.
-2. Create a fine-grained personal access token with *Contents: Read and write*
-   on that repository and save it as the secret `RELEASES_TOKEN`.
-3. Optional repository variables if the repository is named differently:
-   `RELEASES_OWNER`, `RELEASES_REPO`. Keep `RELEASES_REPO` in sync with the
-   updater endpoint in `tauri.conf.json`.
-4. Add the updater key as `TAURI_SIGNING_PRIVATE_KEY` (contents of
-   `~/.tauri/jesty.key`; the key has no password).
-5. Push a tag:
+1. Add the updater key as the secret `TAURI_SIGNING_PRIVATE_KEY` (contents of
+   `~/.tauri/jesty.key`; the key has no password). Without it the installers are
+   still built, but without updater signatures and without `latest.json`.
+2. Push a tag:
 
    ```sh
-   git tag desktop-v0.1.17
-   git push origin desktop-v0.1.17
+   git tag v1.0.0
+   git push origin v1.0.0
    ```
 
 The workflow reads the version from the tag, builds the UI and the app for each
-platform, signs the updater bundles and publishes the release with `latest.json`
-that contains one entry per platform, so the in-app update works everywhere.
+platform, signs the updater bundles and writes `latest.json` once from the
+release assets (one entry per platform), so the in-app update works everywhere.
+The same tag also builds the server, web bundle, Android APK and iOS builds.
 
 ## Code signing
 

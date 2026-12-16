@@ -18,7 +18,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/davidfilimon/jesty-releases/releases/latest/download/latest.json"
+        "https://github.com/davidfilimon/jesty-public/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVCNkQ1MjM0NjBFMDBGMkIKUldRckQrQmdORkp0NjdYaXpGWU0ySEkrbzYwQmhxSmVBUlBPRllYMnV1RG1VSXFrQW9WWkhJUWUK"
     }

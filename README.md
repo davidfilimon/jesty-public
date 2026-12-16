@@ -37,6 +37,20 @@ One command starts the API, the Web UI, PostgreSQL and MongoDB. No Node, .NET or
 database installation is needed on the host.
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/davidfilimon/jesty-public/main/scripts/docker-setup.sh | sh
+```
+
+The setup script uses the current directory when you are already in a Jesty
+checkout; otherwise it creates `./jesty`, downloads `docker-compose.yml`, creates
+`music/`, generates `.env` (mode 600) with random `POSTGRES_PASSWORD`,
+`JWT_SIGNING_KEY` and `WATCHTOWER_TOKEN` values without overwriting an existing
+`.env`, then runs `docker compose pull && docker compose up -d` and prints the
+URL (default **http://localhost:5080**). Add your audio files to `music/` and
+reload the page.
+
+Or do the same steps manually:
+
+```bash
 git clone https://github.com/davidfilimon/jesty-public.git
 cd jesty-public
 mkdir -p music

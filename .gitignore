@@ -3,3 +3,6 @@
 
 # macOS developer-tools artifact created when a build runs from the repo root.
 /Library/Application Support/Microsoft/DeveloperTools/
+
+# Music mounted into the Docker all-in-one compose file.
+/music/

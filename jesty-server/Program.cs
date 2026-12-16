@@ -451,12 +451,15 @@ app.Use(async (context, next) =>
 
     await next();
 });
-// Send the bare host and /admin to the panel before static files run, so
-// /admin/ can resolve to index.html instead of matching a route under the
-// authentication fallback policy.
+// /admin always goes to the admin panel. The bare host serves the bundled web
+// UI when present (Docker image, packaged deployments) and otherwise falls back
+// to the admin panel for installs that only run the API, so existing servers
+// keep their old landing page.
+var hasBundledWebUi = app.Environment.WebRootFileProvider.GetFileInfo("index.html").Exists;
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path == "/" || context.Request.Path == "/admin")
+    if (context.Request.Path == "/admin"
+        || (context.Request.Path == "/" && !hasBundledWebUi))
     {
         context.Response.Redirect("/admin/");
         return;

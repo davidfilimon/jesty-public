@@ -1,0 +1,79 @@
+# All-in-one Jesty: API + Web UI + PostgreSQL + MongoDB.
+#
+#   mkdir -p music && cp your-music/* music/
+#   docker compose up -d
+#   open http://localhost:5080
+#
+# Put audio files in ./music (mounted at /music inside the server). Override
+# POSTGRES_PASSWORD, JWT_SIGNING_KEY and JESTY_PORT from the environment or a
+# .env file next to this compose file.
+services:
+  app:
+    image: ghcr.io/davidfilimon/jesty-public:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+    environment:
+      ConnectionStrings__Default: Host=db;Port=5432;Database=jesty;Username=jesty;Password=${POSTGRES_PASSWORD:-jesty}
+      Mongo__Enabled: "true"
+      Mongo__ConnectionString: mongodb://mongo:27017
+      Mongo__Database: jesty
+      Music__Root: /music
+      Analysis__Python: python3
+      Analysis__Script: /app/analyze-audio.py
+      Setup__FilePath: /data/setup.json
+      # Docker's bridge does not make the host browser look like loopback, so
+      # the first administrator can be created from http://localhost:5080.
+      # Set JESTY_ALLOW_REMOTE_FIRST_ADMIN=false before exposing the port on an
+      # untrusted network and create the first account from inside the container.
+      Setup__AllowRemoteFirstAdmin: ${JESTY_ALLOW_REMOTE_FIRST_ADMIN:-true}
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
+      Push__Enabled: "false"
+    ports:
+      - "${JESTY_PORT:-5080}:5080"
+    volumes:
+      - ./music:/music
+      - jesty-app-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jesty
+      POSTGRES_USER: jesty
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jesty}
+    volumes:
+      - jesty-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jesty -d jesty"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - jesty-mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  jesty-app-data:
+  jesty-postgres-data:
+  jesty-mongo-data:

@@ -6,6 +6,16 @@ original file; audio is never uploaded or modified. The API also ships a
 browser admin panel for running the server on a Raspberry Pi or another
 self-hosted box, including LAN, public IPv4, Cloudflare and Tailscale setups.
 
+## Docker all-in-one
+
+From the repository root, `docker compose up -d` starts this server together
+with PostgreSQL and MongoDB, with the Web UI built in and served at
+`http://localhost:5080` (admin panel at `/admin/`). Put audio in `./music`, then
+open the page and create the first account. The image is published as
+`ghcr.io/davidfilimon/jesty-public` by
+[`.github/workflows/docker.yml`](../.github/workflows/docker.yml); the root
+[`README.md`](../README.md) has the short version.
+
 ## Run locally
 
 Requirements: .NET 10 SDK, Docker Compose, and Python 3 with pip for the
@@ -285,8 +295,10 @@ API's environment (`ConnectionStrings__Default`, `Jwt__SigningKey`):
 
 ### Admin panel
 
-The API serves a self-contained admin panel at `http://<host>:5080/` (it
-redirects to `/admin/`). It has four tabs: **Overview** (live CPU, memory,
+The API serves a self-contained admin panel at `/admin/` (and at `/` when no
+bundled Web UI is present). When `wwwroot/index.html` exists — as in the Docker
+image and packaged deployments — the Web UI is served at `/` instead. The panel
+has four tabs: **Overview** (live CPU, memory,
 disk, library and request charts), **Setup** (network mode, tunnel, restart and
 the music folder), **Sync** (sync key, peers, pairing code, QR and per-peer
 disk-space estimate) and **Console** (live server logs plus a small command

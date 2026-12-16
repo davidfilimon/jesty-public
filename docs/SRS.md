@@ -1,10 +1,10 @@
 # Software Requirements Specification
 ## For Jesty
 
-Version 1.0  
+Version 1.2  
 Prepared by Filimon David  
 Personal project / dissertation  
-2026-12-07
+2026-12-16
 
 ## Table of Contents
 <!-- TOC -->
@@ -38,6 +38,7 @@ Personal project / dissertation
 |------|------|--------------------|---------|
 | Filimon David | 2026-12-07 | Initial SRS derived from the project README | 1.0 |
 | Filimon David | 2026-12-13 | Document messaging, sync, blocking, API additions and optional signing | 1.1 |
+| Filimon David | 2026-12-16 | Document Android, AirPlay/CarPlay, ratings, smart playlists, Year in Review, loudness normalisation, crossfade, ListenBrainz, Docker all-in-one and AGPL-3.0; align verification and releases with the current code | 1.2 |
 
 ## 1. Introduction
 
@@ -50,7 +51,7 @@ be verified by the evidence listed in Section 4.
 
 ### 1.2 Product Scope
 Jesty keeps a personal music library on hardware the operator owns and serves it to a
-browser, a desktop app and an iPhone. The server indexes a folder, stores users, playlists,
+browser, a desktop app, an iPhone and an Android phone. The server indexes a folder, stores users, playlists,
 play history, artwork and lyrics in its own PostgreSQL and MongoDB, and exposes them through
 a REST API. Its recommendation engine — part of a dissertation on recommendation for
 personal libraries — is evaluated offline on a public benchmark and online on the server's
@@ -59,7 +60,7 @@ own listening log.
 In scope: library management, streaming, playlists, accounts and invitations, presence,
 radio, the recommender, the listening log, direct messaging, server-to-server sync,
 listening parties, artist-level recommendation blocking, administration, and the web,
-desktop and iOS clients. Out of scope: a cloud catalogue, third-party accounts, telemetry,
+desktop, iOS and Android clients. Out of scope: a cloud catalogue, third-party accounts, telemetry,
 DRM, music acquisition and paid distribution.
 
 ### 1.3 Definitions, Acronyms, and Abbreviations
@@ -99,9 +100,8 @@ material: repository layout, API summary, scoring details, evaluation results an
 
 ### 2.1 Product Perspective
 Jesty is a new, self-contained product rather than a replacement for an existing system.
-It is a single server that any number of clients talk to over HTTP, with an optional job
-runner for operator-configured imports; all clients and the server are released from the
-same public repository.
+It is a single server that any number of clients talk to over HTTP; all clients and the
+server are released from the same public repository.
 
 ```mermaid
 flowchart TB
@@ -110,7 +110,6 @@ flowchart TB
     Android["Android app (Compose)"]
     Web["Browser"]
     API["Jesty server (ASP.NET Core)"]
-    Runner["Optional job runner (user-configured CLI)"]
     DB[("PostgreSQL 16 library, users, plays")]
     Logs[("MongoDB 7 request logs")]
     Files["Music folder"]
@@ -123,8 +122,9 @@ flowchart TB
     API --> DB
     API --> Logs
     API --> Files
-    Runner --> Files
     Desktop -. "self-update" .-> Releases
+    Mobile -. "update check" .-> Releases
+    Android -. "APK update" .-> Releases
 ```
 
 - **Server** — ASP.NET Core minimal APIs on .NET 10, EF Core with PostgreSQL, MongoDB for
@@ -135,6 +135,8 @@ flowchart TB
 - **iOS** — SwiftUI, iOS 17+, background audio, AirPlay and CarPlay, disk-backed artwork cache.
 - **Android** — Kotlin + Jetpack Compose, Media3 ExoPlayer, mirrored dark theme and core flows.
 - **Databases** — both run from [`jesty-server/docker-compose.yml`](../jesty-server/docker-compose.yml).
+- **Packaging** — an all-in-one Docker image (`ghcr.io/davidfilimon/jesty-public`) runs the API,
+  Web UI, PostgreSQL and MongoDB with one `docker compose up -d`.
 
 ### 2.2 Product Functions
 - Index a music folder and keep the catalogue current without rescanning everything.
@@ -155,21 +157,22 @@ flowchart TB
 
 ### 2.3 Product Constraints
 - **Server runtime**: .NET 10, PostgreSQL 16 and MongoDB 7; databases run through Docker Compose.
-- **Clients**: Tauri 2 with Node 22+; SwiftUI targeting iOS 17+ and built with XcodeGen; Android with Kotlin 2 and JDK 17.
+- **Clients**: Tauri 2 with Node 24+; SwiftUI targeting iOS 17+ and built with XcodeGen; Android with Kotlin 2, JDK 17 and Android SDK 35 targeting Android 8.0 (API 26)+.
 - **Storage**: audio lives in a single folder on the server's disk; there is no object store.
 - **Network**: the server is a single node reachable over a LAN, Tailscale or a Cloudflare tunnel.
 - **Catalogue**: no third-party music catalogue or cloud account; metadata enrichment uses free
   public APIs (Deezer, LRCLIB, Radio Browser).
-- **No telemetry**: the product does not phone home; only the desktop updater reads the releases repo.
-- **Licensing**: code signing is optional and not configured in this repository; App Store
-  distribution is out of scope.
+- **No telemetry**: the product does not phone home; the desktop, iOS and Android apps
+  contact GitHub Releases only to check for updates.
+- **Licensing**: the project is released under AGPL-3.0; code signing is optional and
+  configured through CI secrets; App Store distribution is out of scope.
 
 ### 2.4 User Characteristics
 - **Admin / operator** — owns the hardware and the music folder; installs the server, manages
   users and invitations, runs scans and metadata jobs, updates the server, configures the
   network mode. Comfortable with a shell and `systemd`; acts rarely but with full privilege.
 - **Listener** — authenticates with an invite-created account and uses Home, Library, Playlists,
-  Radio and Friends daily from a browser, the desktop app or an iPhone. No technical knowledge
+  Radio and Friends daily from a browser, the desktop app, an iPhone or an Android phone. No technical knowledge
   is assumed; the UI must work on a phone and on a desktop window.
 - **Guests and shared listeners** — may receive a shared playlist or a profile link; they see
   only what the owner made public.
@@ -184,7 +187,8 @@ flowchart TB
   they fail, the core library and playback still work.
 - `ffmpeg` is available for the optional audio analysis job; the installer provisions it
   where possible.
-- The desktop releases repository stays public and reachable for self-updates.
+- The GitHub releases in this public repository stay reachable for desktop, Android and iOS
+  update checks.
 - Impact if a dependency is unavailable: metadata enrichment, lyrics, radio and audio analysis
   degrade; playback, playlists, accounts, presence and the recommender keep working.
 
@@ -197,6 +201,7 @@ flowchart TB
 | Desktop window, tray, updater, packaging | `jesty-desktop` | `.github/workflows` | Current |
 | iPhone client | `jesty-ios` | — | Current |
 | Android client | `jesty-android` | — | Current |
+| All-in-one Docker image | `Dockerfile`, `docker-compose.yml` | `jesty-server` | Current |
 | Installation, updates and service hardening | `jesty-server/scripts` | — | Current |
 | Offline and online evaluation | `tools/evaluate` | — | Current |
 | Track-level benchmark, code signing, App Store | — | — | Planned |
@@ -245,8 +250,9 @@ flowchart TB
 #### 3.1.2 Hardware Interfaces
 - **HW-01** The server shall run on 64-bit Linux hosts, including Raspberry Pi OS 64-bit,
   and shall not require a sound card; decoding happens on the clients.
-- **HW-02** Clients shall use the platform's default audio output (browser, Tauri webview or
-  iOS audio session) and support background audio on iOS and macOS.
+- **HW-02** Clients shall use the platform's default audio output (browser, Tauri webview,
+  iOS audio session or Android MediaSession) and support background audio on iOS, Android
+  and macOS.
 
 #### 3.1.3 Software Interfaces
 - **SI-01** The server shall expose a JSON REST API under `/api`, authenticated with a bearer
@@ -267,6 +273,9 @@ flowchart TB
 - **SI-07** The desktop app shall read its update manifest (`latest.json`) from the latest
   GitHub release in this repository and shall verify the minisign signature before
   installing an update.
+- **SI-08** The iOS and Android apps shall check the latest GitHub release for update
+  notices; the Android app shall download the release APK and hand it to the system
+  installer after the user confirms.
 
 ### 3.2 Functions
 
@@ -563,12 +572,17 @@ flowchart TB
 **Clients**
 - **FR-CLI-01** The desktop app shall own a native window, persist the player volume, keep
   playing when the window is closed (tray), quit from the tray, stay single-instance, and
-  update itself from the public releases repository.
+  update itself from the latest GitHub release in this repository.
 - **FR-CLI-02** The iOS app shall target iOS 17+, keep playing in the background, report each
   play's listened seconds with the same session id as the web (closing the row on track change,
   pause outside the app, sign-out and termination), and cache artwork on disk.
 - **FR-CLI-03** The browser, desktop and iOS clients shall use the same API and expose the same
-  Home, Library, Playlists, Radio and Friends capabilities.
+  Home, Library, Playlists, Radio and Friends capabilities; the Android client shall use the
+  same API and expose Home, Library, Playlists, Radio, Profile, ratings, smart playlists and
+  Year in Review.
+- **FR-CLI-04** The Android app shall keep playing in the background through a Media3
+  `MediaSessionService`, expose next/previous to the system media controls and install
+  GitHub release APK updates through the system installer.
 
 **Messages**
 - **FR-MSG-01** Every account shall appear in the Friends bar on the right, newest online first,
@@ -615,8 +629,9 @@ flowchart TB
   checkout is proven clean and fast-forwarded.
 - **QR-SEC-07** Uploads shall be size-checked, extension-checked and served with
   `X-Content-Type-Options: nosniff`; temporary installer files shall use unpredictable names.
-- **QR-SEC-08** The product shall not send usage telemetry; only the desktop updater contacts
-  the public releases repository.
+- **QR-SEC-08** The product shall not send usage telemetry; the desktop, iOS and Android apps
+  contact GitHub Releases only to check for updates (and Android downloads the release APK
+  the user confirms).
 
 #### 3.3.3 Reliability
 - **QR-REL-01** `jesty.service` shall restart automatically after a crash or reboot.
@@ -670,13 +685,18 @@ flowchart TB
 - **DR-INST-04** A developer shall be able to run the API and UI locally as described in
   Appendix A.
 - **DR-INST-05** Client builds shall be reproducible with `xcodegen generate` for iOS,
-  `npm run dev`/`npm run build` for desktop, and `npm ci` for the UI.
+  `npm ci` for the UI, `npm run dev`/`npm run build` for desktop and `./gradlew assembleDebug`
+  for Android.
+- **DR-INST-06** A single `docker compose up -d` from the repository root shall start the API,
+  Web UI, PostgreSQL and MongoDB from `ghcr.io/davidfilimon/jesty-public`, with the image
+  published by `.github/workflows/docker.yml` on `main` and `v*` tags.
 
 #### 3.5.2 Build and Delivery
 - **DR-BUILD-01** The server shall build with `dotnet publish` in Release configuration.
 - **DR-BUILD-02** The release pipeline shall be triggered by `v*` tags, build every
-  platform (server, web, desktop, Android and iOS), and publish the installers plus
-  `latest.json` to the GitHub release in this repository.
+  platform (server, web, desktop, Android and iOS), publish the installers plus
+  `latest.json` to the GitHub release in this repository, and publish the all-in-one
+  Docker image to GHCR.
 - **DR-BUILD-03** The pipeline shall create the release before building and shall write the
   updater manifest once at the end from all published desktop assets.
 - **DR-BUILD-04** CI actions shall be pinned by commit SHA where they can reach signing
@@ -684,14 +704,15 @@ flowchart TB
 
 #### 3.5.3 Distribution
 - **DR-DIST-01** The server shall be packaged as a published directory plus a `systemd` unit and
-  its Docker Compose databases; clients shall be distributed as a web bundle, a Tauri installer
-  and an Xcode-built iOS app.
+  its Docker Compose databases, and as an all-in-one Docker image; clients shall be
+  distributed as a web bundle, a Tauri installer, an Xcode-built iOS app and an Android APK.
 - **DR-DIST-02** Source and binaries shall be public; the desktop updater manifest
   (`latest.json`) shall be published alongside the release binaries.
 
 #### 3.5.4 Maintainability
 - **DR-MAINT-01** The repository shall be split into `jesty-server`, `jesty-ui`,
-  `jesty-desktop`, `jesty-ios`, `tools/evaluate` and `.github/workflows` (Appendix A).
+  `jesty-desktop`, `jesty-ios`, `jesty-android`, `tools/evaluate`, `docs` and
+  `.github/workflows` (Appendix A).
 - **DR-MAINT-02** Database schema changes shall be EF migrations committed with the code.
 - **DR-MAINT-03** The READMEs shall document installation, operations, the API and the
   evaluation harness; this SRS shall document requirements and verification.
@@ -711,6 +732,7 @@ flowchart TB
 - **DR-PORT-02** The desktop app shall run on macOS, Windows and Linux; the web UI shall run in
   current evergreen browsers.
 - **DR-PORT-03** The iOS app shall support iOS 17 and later on iPhone.
+- **DR-PORT-04** The Android app shall support Android 8.0 (API 26) and later.
 
 #### 3.5.7 Cost
 - **DR-COST-01** The product shall run on hardware the operator already owns, with no cloud
@@ -796,36 +818,36 @@ flowchart TB
 
 | Requirement ID | Verification Method | Test/Artifact Link | Status | Evidence |
 |----------------|---------------------|--------------------|--------|----------|
-| UI-01 – UI-08 | Manual UI walkthrough (desktop and phone widths) | `jesty-ui`, `jesty-ios` | Verified | Used daily on the deployed server |
-| HW-01 – HW-02 | Manual | Deployment on Raspberry Pi; background audio on iOS | Verified | Daily use |
-| SI-01 – SI-07 | Integration tests + manual API calls | `jesty-server/tests`, Appendix B | Verified | Suite green; API used by three clients |
+| UI-01 – UI-08 | Manual UI walkthrough (desktop and phone widths) | `jesty-ui`, `jesty-ios`, `jesty-android` | Verified | Used daily on the deployed server |
+| HW-01 – HW-02 | Manual | Deployment on Raspberry Pi; background audio on iOS and Android | Verified | Daily use |
+| SI-01 – SI-08 | Integration tests + manual API calls | `jesty-server/tests`, Appendix B | Verified | Suite green; API used by four clients; mobile update checks exercised |
 | FR-LIB-01 – FR-LIB-12 | Unit tests + manual | Server suite; Library tools UI | Verified | Incremental scan, metadata, rescan, collection covers and cancel exercised on the Pi |
 | FR-SYNC-01 – FR-SYNC-06 | Unit tests + manual | Server suite (sync service, key check); Profile › Server | Verified | Key comparison, duplicate matching, shared playlist copy and retention covered by tests |
-| FR-STREAM-01 – FR-STREAM-09 | Integration tests + manual | Server suite; player behaviour | Verified | Tickets, prefetch, cancel, shuffle and previous exercised |
+| FR-STREAM-01 – FR-STREAM-10 | Integration tests + manual | Server suite; player behaviour | Verified | Tickets, prefetch, cancel, shuffle, previous and row swipes exercised |
 | FR-PL-01 – FR-PL-04 | Unit tests | Server suite (playlist service) | Verified | Includes private-playlist access tests |
 | FR-ACC-01 – FR-ACC-05 | Unit tests | Server suite (auth, invites) | Verified | Lockout, rotation and invite limits covered |
 | Invite use-count under concurrent registration | Unit tests + design | `AuthService.RegisterAsync` | Verified | Registration is serialized so the check and increment cannot interleave |
-| FR-PRES-01 – FR-PRES-03 | Manual | Two browsers + phone | Verified | Presence and transfer exercised |
+| FR-PRES-01 – FR-PRES-04 | Manual | Two browsers + phone | Verified | Presence, transfer and listening parties exercised |
 | FR-SEARCH-01 – FR-SEARCH-04 | UI tests + manual | `jesty-ui` tests | Verified | Filter state covered by UI tests; phone search pinned on Home |
 | FR-REC-01 – FR-REC-19 | Unit tests + offline/online evaluation | `RecommendationCore` tests; `tools/evaluate`; release and APNs tests | Verified | Offline table in Appendix D; online runner reproducible; push needs an APNs key |
 | FR-MSG-01 – FR-MSG-04 | Unit + UI tests | `MessagingServiceTests`; `MessagesView` and share UI tests | Verified | Card validation, unread counts, private-playlist access, Friends bar and share flow covered |
 | FR-LOG-01 – FR-LOG-04 | Unit tests | Server suite (listening log) | Verified | Session grouping and completion derivation covered |
 | FR-ADM-01 – FR-ADM-04 | Manual | Admin UI | Verified | Update card blocked during a listening party |
 | FR-IMP-01 | Unit tests + manual | Server suite | Verified | Upload size limit covered |
-| FR-CLI-01 – FR-CLI-03 | Manual builds + smoke tests | Tauri build; Xcode simulator build | Verified | Desktop tray and iOS background play tested |
+| FR-CLI-01 – FR-CLI-04 | Manual builds + smoke tests | Tauri build; Xcode simulator build; Android Gradle build | Verified | Desktop tray, iOS background play and Android MediaSession tested |
 | QR-PERF-01 – QR-PERF-04 | Code review + manual | Ranking and upload tests | Verified | In-memory ranking; upload size cap enforced |
-| QR-SEC-01 – QR-SEC-08 | Unit tests + manual audit | Server suite; sudoers helper; install script | Verified | Token rotation, IDOR, tunnelled proxies and update helper covered |
+| QR-SEC-01 – QR-SEC-08 | Unit tests + manual audit | Server suite; sudoers helper; install script | Verified | Token rotation, IDOR, tunnelled proxies, update helper and telemetry-free update checks covered |
 | QR-REL-01 – QR-REL-05 | Manual + unit tests | `systemd` units; health endpoint | Verified | Restart, rollback and migrations observed |
 | QR-AVAIL-01 – QR-AVAIL-03 | Manual | LAN, Tailscale and tunnel deployments | Verified | All three modes used |
 | QR-OBS-01 – QR-OBS-03 | Manual | Admin console and logs | Verified | Live logs and diagnostics used |
 | CR-01 – CR-05 | Review | README and deployment policy | Verified | Stated in this document and the server README |
-| DR-INST-01 – DR-INST-05 | Manual | `install.sh`; client build commands | Verified | Installer used on the Pi; clients built locally |
+| DR-INST-01 – DR-INST-06 | Manual | `install.sh`; client build commands; Docker Compose | Verified | Installer used on the Pi; Docker image built and started; clients built locally |
 | DR-BUILD-01 – DR-BUILD-03 | CI + manual | `.github/workflows/release.yml` | Verified | Release workflow exercised |
 | DR-BUILD-04 | Review | Workflow files | Planned | CI actions move to commit pins |
-| DR-DIST-01 – DR-DIST-02 | Review | Release workflow | Verified | Public source and binaries |
+| DR-DIST-01 – DR-DIST-02 | Review | Release workflow; Dockerfile | Verified | Public source, binaries and Docker image |
 | DR-MAINT-01 – DR-MAINT-04 | Review | Repository layout; test suites | Verified | Section 4 suites |
 | DR-REUSE-01 – DR-REUSE-03 | Review | Shared projects | Verified | Runner calls `RecommendationCore` |
-| DR-PORT-01 – DR-PORT-03 | Manual | Supported hosts and clients | Verified | Pi, macOS, Windows, iOS simulator |
+| DR-PORT-01 – DR-PORT-04 | Manual | Supported hosts and clients | Verified | Pi, macOS, Windows, iOS simulator and Android emulator |
 | DR-COST-01 | Review | Deployment | Verified | Runs on owned hardware |
 | DR-DEADLINE-01 | Review | — | Verified | No external deadline |
 | DR-POC-01 | Manual | Deployment + evaluation runs | Verified | Daily use and reproduced tables |
@@ -857,8 +879,9 @@ tools/evaluate/           offline and online evaluation for the recommender
 .github/workflows/        CI (tests and builds) and release pipelines
 ```
 
-Requirements: .NET 10 SDK, Node 22+, Docker Compose, Python 3 (with `numpy` for audio
-analysis; the installer adds it) and FFmpeg for audio analysis.
+Requirements: .NET 10 SDK, Node 24+, Docker Compose, Python 3 (with `numpy` for audio
+analysis; the installer adds it), FFmpeg for audio analysis, Xcode 16+ with XcodeGen for
+iOS, and JDK 17 with Android SDK 35 for Android.
 
 ```bash
 # 1. databases
@@ -904,7 +927,7 @@ sudo ./jesty-server/scripts/install.sh
 **Updating** — from the admin card (**Server update**) or over SSH:
 
 ```bash
-cd ~/jesty/jesty-server && ./scripts/update.sh
+cd ~/jesty-public/jesty-server && ./scripts/update.sh
 ```
 
 **Clients**
@@ -1104,12 +1127,15 @@ tombstones, so the historical catalogue is reconstructed from the songs still pr
 | Audio analyser | `cd jesty-server && python3 -m unittest tests.test_analyze_audio` |
 | Evaluation | `cd tools/evaluate && python3 -m unittest discover -s tests -t .` |
 | Desktop shell | `cargo check --manifest-path jesty-desktop/src-tauri/Cargo.toml` |
+| Android build | `cd jesty-android && ./gradlew assembleDebug` |
+| iOS build | `cd jesty-ios && xcodegen generate` then an Xcode simulator build |
 
 ### G. Releases
 
 | Tag | Workflow | What it publishes |
 | --- | --- | --- |
 | `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Every platform, plus `latest.json` (desktop updater) and `altstore-source.json` (iOS), as assets on a release in this repository |
+| `v*` / `main` | [`.github/workflows/docker.yml`](../.github/workflows/docker.yml) | All-in-one Docker image `ghcr.io/davidfilimon/jesty-public` (`vX.Y.Z` on tags; `latest` follows `main`) |
 
 The all-platform release builds and packages:
 
@@ -1121,6 +1147,7 @@ The all-platform release builds and packages:
 | iOS | Unsigned device `.ipa` and a Simulator `.app` zip |
 | Android | Signed `.apk` (release keystore secrets when configured) |
 | iOS update source | `altstore-source.json` for AltStore / SideStore |
+| Docker | All-in-one image `ghcr.io/davidfilimon/jesty-public` (API + Web UI + PostgreSQL + MongoDB) |
 
 ```bash
 git tag v1.0.0

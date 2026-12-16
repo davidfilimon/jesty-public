@@ -76,7 +76,7 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   playlists (Recently added, Recently played, On repeat, Forgotten favourites,
   Top rated, Never played).
 - **Recommendations** — a self-explaining hybrid recommender with reasons,
-  Content-aware cold start, Home filters, mood controls, recommendation feedback,
+  content-aware cold start, Home filters, mood controls, recommendation feedback,
   artist blocking, and a radio that continues after a queue ends.
 - **Radio** — search and stream stations from the free Radio Browser directory.
 - **Listening log & insights** — every play records context, completion and
@@ -97,6 +97,10 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 | **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
 | **iOS** | SwiftUI (iOS 17+) | Background audio, lock-screen controls, AirPlay route picker, CarPlay library/playlists, offline downloads, queue persistence, synced lyrics; see [`jesty-ios/README.md`](jesty-ios/README.md) |
 | **Android** | Kotlin + Jetpack Compose | Same dark theme and core flows, Media3 `MediaSessionService` (background audio, lock-screen/Bluetooth controls), radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
+
+The macOS and Windows desktop installers are unsigned unless signing secrets are configured:
+on macOS open the app once with right-click → Open (Gatekeeper), and on Windows choose
+More info → Run anyway (SmartScreen).
 
 ### Updates
 

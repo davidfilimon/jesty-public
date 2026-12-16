@@ -6,7 +6,7 @@ connects to a running Jesty server.
 
 ## Requirements
 
-- Node.js 22+ and npm
+- Node.js 24+ and npm
 - Rust (stable) and Cargo
 - macOS: Xcode Command Line Tools
 
@@ -94,8 +94,8 @@ when they are missing:
     `WINDOWS_CERT_PASSWORD`
 
   Without either, Windows builds are produced unsigned and show the
-  "Windows protected your PC" prompt (More info → Run anyway). There is no free
-  option for a private app; SignPath's free program only covers open source.
+  "Windows protected your PC" prompt (More info → Run anyway). SignPath's free
+  program for open-source projects is an option now that Jesty is AGPL-3.0.
 - **Linux** — no signing; users need `libwebkit2gtk-4.1` (bundled by most
   desktops) for the AppImage/deb to run.
 

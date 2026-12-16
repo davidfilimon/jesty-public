@@ -67,6 +67,9 @@ app/src/main/java/com/jesty/android/
   MainActivity.kt        Compose entry point
   JestyViewModel.kt      Session, library, home, playlists, ratings and settings
   PlayerController.kt    ExoPlayer queue, playback logging, loudness and crossfade
+  PlaybackService.kt     MediaSessionService, media session and lock-screen controls
+  PlaybackBridge.kt      Routes system next/previous to the queue owner
+  Updates.kt             GitHub Releases check and in-app APK updater
   ApiClient.kt           OkHttp + kotlinx.serialization client with refresh on 401
   Models.kt              Serializable models matching the API contracts
   Screens.kt             Login, Home, Library, Playlists, Radio, Profile, Recap
@@ -83,4 +86,5 @@ app/src/main/java/com/jesty/android/
 - The session is stored in app-private SharedPreferences and the refresh token is
   rotated automatically when a request returns 401.
 - Every push builds the debug APK in CI (`.github/workflows/ci.yml`); the release
-  workflow attaches a debug-signed APK to each release.
+  workflow attaches a release APK signed with the configured keystore (it falls back to
+  the debug key only when the signing secrets are missing).

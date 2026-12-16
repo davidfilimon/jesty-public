@@ -99,10 +99,10 @@ machine first, then run the installer on the server:
 ```bash
 # Replace <user> and <server> with the SSH account and host of the Pi.
 rsync -azh --exclude bin --exclude obj --exclude .git \
-  jesty-server/ <user>@<server>:~/jesty/jesty-server/
+  jesty-server/ <user>@<server>:~/jesty-public/jesty-server/
 # Point --music-from at a folder you keep your audio in; it is not part of the repo.
-rsync -azh ./local-music/ <user>@<server>:~/jesty/jesty-server/local-music/
-ssh <user>@<server> 'cd ~/jesty/jesty-server && sudo ./scripts/install.sh --music-from local-music'
+rsync -azh ./local-music/ <user>@<server>:~/jesty-public/jesty-server/local-music/
+ssh <user>@<server> 'cd ~/jesty-public/jesty-server && sudo ./scripts/install.sh --music-from local-music'
 ```
 
 The installer always deploys to `/opt/jesty`; the copied checkout is only the
@@ -121,7 +121,7 @@ with a live console.
 To update an existing install, run the update script:
 
 ```bash
-cd jesty/jesty-server
+cd jesty-public/jesty-server
 ./scripts/update.sh
 ```
 
@@ -172,7 +172,7 @@ root-only) and points `latest` at it. Add `--with-music` to include the audio
 files; the library is often the largest part, so it is opt-in.
 
 ```bash
-cd jesty/jesty-server
+cd jesty-public/jesty-server
 sudo ./scripts/backup.sh
 sudo ./scripts/backup.sh --with-music --output /mnt/backup/jesty
 ```
@@ -193,7 +193,7 @@ The scripts accept the same layout overrides as the installer (`--dir`, `--data`
 `--music`, `--user`). A simple nightly cron entry keeps the last few copies:
 
 ```cron
-15 3 * * * cd /home/pi/jesty/jesty-server && ./scripts/backup.sh --output /mnt/backup/jesty
+15 3 * * * cd /home/pi/jesty-public/jesty-server && ./scripts/backup.sh --output /mnt/backup/jesty
 ```
 
 Only root can read the backup folder: it contains `.env` and full database dumps,
@@ -541,9 +541,8 @@ installs use `Push:Environment` `sandbox` with the app's `aps-environment` set t
 `development`; TestFlight/App Store builds use `production`. Without a key the
 server simply does not push, and the bell in the app still works.
 
-The `music/` directory contains 13 procedurally generated local sample tracks.
-The ten additional tracks use WAV, FLAC, M4A, and AAC formats; originals stay
-on the local filesystem and are never uploaded.
+Original audio files stay on the local filesystem and are never uploaded or
+modified.
 
 The database listens on `127.0.0.1:5432`; the API command above binds only to
 localhost. The API applies its EF Core migrations at startup. Set `Music__Root`
@@ -639,7 +638,7 @@ tunnel mode; no separate UI build is required.
 - `tests/` — server tests including `MessagingServiceTests`, `PartyServiceTests`, `ServerSyncServiceTests`, `RecommendationServiceTests` and `ReleaseNotificationServiceTests`.
 - `music/` — local library root (gitignored; create it and add audio files).
 
-## 14. Database
+## Database
 
 PostgreSQL database: `jesty`. The application owns these tables:
 
@@ -656,9 +655,6 @@ PostgreSQL database: `jesty`. The application owns these tables:
 | `playlist_members` | `playlist_id` + `user_id` composite primary key, `added_at` timestamptz not null; users invited to add/remove songs on someone else's playlist |
 | `playlist_songs` | `id` UUID primary key, `playlist_id` UUID references `playlists`, `song_id` UUID references `songs`, `position` integer not null, `added_at` timestamptz not null; repeated song IDs are allowed |
 | `liked_songs` | `user_id` UUID references `users`, `song_id` UUID references `songs`, `liked_at` timestamptz not null; composite primary key `(user_id, song_id)` |
-
-| Table | Columns |
-|---|---|
 | `play_events` | `id` UUID PK, `user_id` → `users`, `song_id` → `songs`, `played_at` timestamptz, `session_id` UUID nullable, `source` varchar(32), `source_id` UUID, `recommendation_reason` varchar(300), `recommendation_rank` integer, `device` varchar(32), `ended_at` timestamptz, `listened_seconds` integer, `duration_seconds` integer, `completed` boolean nullable, `skipped` boolean nullable |
 | `recommendation_feedback` | `id` UUID PK, `user_id` → `users`, `song_id` → `songs`, `kind` varchar(8) (`more`/`less`), `created_at`; unique `(user_id, song_id)` |
 | `blocked_artists` | `id` UUID PK, `user_id` → `users`, `artist_name` varchar(200), `created_at`; indexes on `(user_id, artist_name)` and `(user_id, created_at)` |
@@ -737,7 +733,7 @@ active device, which pauses the others. Devices that predate this feature keep
 reporting presence but are marked `canTransfer: false` and cannot receive a
 transfer yet.
 
-## 15. API
+## API
 
 All endpoints are local-development endpoints and return JSON except where
 noted. Song objects have `id`, `title`, nullable `artist`, `album`, `genre` and

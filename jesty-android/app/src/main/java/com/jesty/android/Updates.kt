@@ -82,18 +82,47 @@ object GitHubUpdates {
     }
 
     fun isNewer(tag: String, current: String): Boolean {
-        fun parts(value: String): List<Int> = value
-            .trim()
-            .trimStart('v', 'V')
-            .split('.')
-            .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
-        val remote = parts(tag)
-        val local = parts(current)
-        val size = maxOf(remote.size, local.size)
+        data class Parsed(val numbers: List<Int>, val prerelease: List<String>)
+
+        fun parse(value: String): Parsed {
+            val trimmed = value.trim().trimStart('v', 'V').substringBefore('+')
+            val main = trimmed.substringBefore('-')
+            val prerelease = trimmed.substringAfter('-', "")
+                .split('.')
+                .filter { it.isNotEmpty() }
+            val numbers = main.split('.').map { part ->
+                part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+            }
+            return Parsed(numbers, prerelease)
+        }
+
+        val remote = parse(tag)
+        val local = parse(current)
+        val size = maxOf(remote.numbers.size, local.numbers.size)
         for (index in 0 until size) {
-            val left = remote.getOrElse(index) { 0 }
-            val right = local.getOrElse(index) { 0 }
+            val left = remote.numbers.getOrElse(index) { 0 }
+            val right = local.numbers.getOrElse(index) { 0 }
             if (left != right) return left > right
+        }
+
+        // Same numbers: a release beats a pre-release (1.0.0 > 1.0.0-rc.2), and
+        // two pre-releases compare identifier by identifier.
+        if (local.prerelease.isEmpty()) return false
+        if (remote.prerelease.isEmpty()) return true
+        val prereleaseSize = maxOf(remote.prerelease.size, local.prerelease.size)
+        for (index in 0 until prereleaseSize) {
+            val left = remote.prerelease.getOrNull(index)
+            val right = local.prerelease.getOrNull(index)
+            if (left == right) continue
+            if (left == null) return false
+            if (right == null) return true
+            val leftNumber = left.toIntOrNull()
+            val rightNumber = right.toIntOrNull()
+            if (leftNumber != null && rightNumber != null) return leftNumber > rightNumber
+            // Numeric identifiers sort before alphanumeric ones in semver.
+            if (leftNumber != null) return false
+            if (rightNumber != null) return true
+            return left > right
         }
         return false
     }

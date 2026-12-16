@@ -1,6 +1,7 @@
 package com.jesty.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -116,6 +117,18 @@ class ParityParsingTest {
         assertEquals("Record", album.album)
         assertEquals(2, album.songs.size)
         assertEquals("Band", album.artist)
+    }
+
+    @Test
+    fun updateVersionComparisonHandlesPrereleases() {
+        assertTrue(GitHubUpdates.isNewer("v1.0.0", "1.0.0-rc.2"))
+        assertTrue(GitHubUpdates.isNewer("v1.0.0-rc.2", "1.0.0-rc.1"))
+        assertTrue(GitHubUpdates.isNewer("v1.0.1", "1.0.0"))
+        assertTrue(GitHubUpdates.isNewer("v1.0.0-rc.10", "1.0.0-rc.2"))
+        assertFalse(GitHubUpdates.isNewer("v1.0.0", "1.0.0"))
+        assertFalse(GitHubUpdates.isNewer("v1.0.0-rc.1", "1.0.0-rc.2"))
+        assertFalse(GitHubUpdates.isNewer("v1.0.0", "1.0"))
+        assertFalse(GitHubUpdates.isNewer("v1.0.0", "1.0.1"))
     }
 
     @Test

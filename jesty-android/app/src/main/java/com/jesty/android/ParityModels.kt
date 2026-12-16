@@ -277,3 +277,173 @@ data class OfflineStoredIndex(
     val playlists: List<OfflinePlaylistRecord> = emptyList(),
     val files: Map<String, String> = emptyMap(),
 )
+
+@Serializable
+data class ArtistAlbum(
+    val title: String = "",
+    val coverUrl: String? = null,
+    val releaseDate: String? = null,
+    val recordType: String = "",
+    val link: String? = null,
+)
+
+@Serializable
+data class ArtistProfile(
+    val name: String = "",
+    val pictureUrl: String? = null,
+    val deezerUrl: String? = null,
+    val fans: Int? = null,
+    val albums: List<ArtistAlbum> = emptyList(),
+)
+
+@Serializable
+data class FavoriteArtist(
+    val name: String = "",
+    val playCount: Int = 0,
+)
+
+@Serializable
+data class RecentPlay(
+    val song: Song,
+    val playedAt: String = "",
+)
+
+@Serializable
+data class PublicUserProfile(
+    val userId: String = "",
+    val username: String = "",
+    val role: String = "user",
+    val createdAt: String = "",
+    val lastSeenAt: String? = null,
+    val isOnline: Boolean = false,
+    val hasAvatar: Boolean = false,
+    val currentSong: Song? = null,
+    val playlistCount: Int = 0,
+    val likedSongCount: Int = 0,
+    val playCount: Int = 0,
+    val playlists: List<PlaylistSummary> = emptyList(),
+    val recentPlays: List<RecentPlay> = emptyList(),
+    val favoriteArtists: List<FavoriteArtist> = emptyList(),
+    val radioName: String? = null,
+    val radioDetail: String? = null,
+)
+
+@Serializable
+data class RadioCountry(
+    val code: String = "",
+    val name: String = "",
+    val stationCount: Int = 0,
+)
+
+@Serializable
+data class ScanResult(
+    val discoveredCount: Int = 0,
+    val addedCount: Int = 0,
+    val updatedCount: Int = 0,
+    val removedCount: Int = 0,
+)
+
+@Serializable
+data class AccountProfile(
+    val userId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val role: String = "user",
+    val hasAvatar: Boolean = false,
+)
+
+@Serializable
+data class LibraryLocation(
+    val path: String = "",
+    val defaultPath: String = "",
+    val configurable: Boolean = false,
+)
+
+@Serializable
+data class AudioAnalysisStatus(
+    val running: Boolean = false,
+    val processed: Int = 0,
+    val total: Int = 0,
+    val analyzed: Int = 0,
+    val message: String? = null,
+    val startedAt: String = "",
+    val finishedAt: String? = null,
+)
+
+@Serializable
+data class GenreLookupStatus(
+    val running: Boolean = false,
+    val processed: Int = 0,
+    val total: Int = 0,
+    val tagged: Int = 0,
+    val message: String? = null,
+    val startedAt: String = "",
+    val finishedAt: String? = null,
+)
+
+@Serializable
+data class ServerSettings(val requireInvite: Boolean = false)
+
+@Serializable
+data class AdminUserSummary(
+    val id: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val role: String = "user",
+    val createdAt: String = "",
+    val locked: Boolean = false,
+)
+
+@Serializable
+data class AdminPasswordReset(
+    val userId: String = "",
+    val username: String = "",
+    val password: String = "",
+)
+
+@Serializable
+data class Invite(
+    val id: String = "",
+    val code: String = "",
+    val note: String? = null,
+    val createdAt: String = "",
+    val expiresAt: String? = null,
+    val maxUses: Int? = null,
+    val useCount: Int = 0,
+    val lastUsedAt: String? = null,
+    val lastUsedByUsername: String? = null,
+)
+
+enum class HomePreset(val id: String, val label: String) {
+    ForYou("for-you", "For you"),
+    RightNow("right-now", "Right now"),
+    Rediscover("rediscover", "Rediscover"),
+    DeepCuts("deep-cuts", "Deep cuts"),
+    Fresh("fresh", "Fresh"),
+}
+
+data class HomeFilters(
+    val preset: HomePreset = HomePreset.ForYou,
+    val familiarity: Double = 0.5,
+    val hideRecent: Boolean = false,
+    val likedArtistsOnly: Boolean = false,
+    val genre: String? = null,
+    val yearFrom: Int? = null,
+    val yearTo: Int? = null,
+    val energy: Double? = null,
+    val valence: Double? = null,
+) {
+    val activeCount: Int
+        get() {
+            var count = 0
+            if (preset != HomePreset.ForYou) count++
+            if (familiarity < 0.49 || familiarity > 0.51) count++
+            if (hideRecent) count++
+            if (likedArtistsOnly) count++
+            if (!genre.isNullOrBlank()) count++
+            if (yearFrom != null || yearTo != null) count++
+            if (energy != null) count++
+            if (valence != null) count++
+            return count
+        }
+}

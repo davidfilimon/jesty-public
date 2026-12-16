@@ -2,6 +2,7 @@ package com.jesty.android
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -30,15 +34,19 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -228,12 +236,23 @@ fun SongRow(
     onPlay: () -> Unit,
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
+    reason: String? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onFeedback: ((Song, String) -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
     var showSend by remember { mutableStateOf(false) }
+    var showArtist by remember { mutableStateOf(false) }
+    var showAlbum by remember { mutableStateOf<AlbumRecommendation?>(null) }
+    var showSimilar by remember { mutableStateOf(false) }
     val liked = song.id in viewModel.likedIds
     val rating = viewModel.ratings[song.id] ?: 0
+    val artistName = song.artist?.trim()?.takeIf { it.isNotEmpty() }
+    val albumForSong = remember(song.id, song.album, viewModel.songs) {
+        albumFromLibrary(song, viewModel.songs)
+    }
 
     Row(
         modifier = Modifier
@@ -263,6 +282,15 @@ fun SongRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (!reason.isNullOrBlank()) {
+                Text(
+                    text = reason,
+                    color = JestyColors.Muted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (rating > 0) {
             Text("★".repeat(rating), color = JestyColors.Star, fontSize = 11.sp)
@@ -352,6 +380,34 @@ fun SongRow(
                         },
                     )
                     DropdownMenuItem(
+                        text = { Text("Similar songs", color = JestyColors.Text) },
+                        onClick = {
+                            menuOpen = false
+                            showSimilar = true
+                        },
+                        leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = JestyColors.Secondary) },
+                    )
+                    if (artistName != null) {
+                        DropdownMenuItem(
+                            text = { Text("Open artist", color = JestyColors.Text) },
+                            onClick = {
+                                menuOpen = false
+                                showArtist = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Person, null, tint = JestyColors.Secondary) },
+                        )
+                    }
+                    if (albumForSong != null) {
+                        DropdownMenuItem(
+                            text = { Text("Open album", color = JestyColors.Text) },
+                            onClick = {
+                                menuOpen = false
+                                showAlbum = albumForSong
+                            },
+                            leadingIcon = { Icon(Icons.Default.Album, null, tint = JestyColors.Secondary) },
+                        )
+                    }
+                    DropdownMenuItem(
                         text = { Text("Send to a friend", color = JestyColors.Text) },
                         onClick = {
                             menuOpen = false
@@ -359,6 +415,44 @@ fun SongRow(
                         },
                         leadingIcon = { Icon(Icons.Default.Send, null, tint = JestyColors.Secondary) },
                     )
+                    if (onFeedback != null) {
+                        DropdownMenuItem(
+                            text = { Text("More like this", color = JestyColors.Text) },
+                            onClick = {
+                                menuOpen = false
+                                onFeedback(song, "more")
+                            },
+                            leadingIcon = { Icon(Icons.Default.ThumbUp, null, tint = JestyColors.Secondary) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Not for me", color = JestyColors.Text) },
+                            onClick = {
+                                menuOpen = false
+                                onFeedback(song, "less")
+                            },
+                            leadingIcon = { Icon(Icons.Default.ThumbDown, null, tint = JestyColors.Secondary) },
+                        )
+                    }
+                    if (onRemoveFromPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Remove from playlist", color = JestyColors.Accent) },
+                            onClick = {
+                                menuOpen = false
+                                onRemoveFromPlaylist()
+                            },
+                            leadingIcon = { Icon(Icons.Default.RemoveCircleOutline, null, tint = JestyColors.Accent) },
+                        )
+                    }
+                    if (onDelete != null) {
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = JestyColors.Accent) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                            leadingIcon = { Icon(Icons.Default.Delete, null, tint = JestyColors.Accent) },
+                        )
+                    }
                     HorizontalDivider(color = JestyColors.Line)
                     for (stars in 1..5) {
                         DropdownMenuItem(
@@ -404,6 +498,15 @@ fun SongRow(
             subtitle = song.artist ?: "Unknown artist",
             songId = song.id,
         ) { showSend = false }
+    }
+    if (showArtist && artistName != null) {
+        ArtistDialog(viewModel, artistName) { showArtist = false }
+    }
+    showAlbum?.let { album ->
+        AlbumDetailDialog(viewModel, album) { showAlbum = null }
+    }
+    if (showSimilar) {
+        SimilarSongsDialog(viewModel, song) { showSimilar = false }
     }
 }
 
@@ -512,6 +615,12 @@ fun PlayerBar(viewModel: JestyViewModel, onOpen: () -> Unit) {
 fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
     val lyricSong = viewModel.player.currentSong
     var showLyrics by remember(lyricSong?.id) { mutableStateOf(false) }
+    var showArtist by remember(lyricSong?.id) { mutableStateOf(false) }
+    var showAlbum by remember(lyricSong?.id) { mutableStateOf<AlbumRecommendation?>(null) }
+    val artistName = lyricSong?.artist?.trim()?.takeIf { it.isNotEmpty() }
+    val albumForSong = remember(lyricSong?.id, lyricSong?.album, viewModel.songs) {
+        lyricSong?.let { albumFromLibrary(it, viewModel.songs) }
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -588,13 +697,43 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                         )
                         Text(
                             text = song?.artist ?: station?.metaLine() ?: "",
-                            color = JestyColors.Secondary,
+                            color = if (artistName != null && !player.isRadio) JestyColors.Accent else JestyColors.Secondary,
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = if (artistName != null && !player.isRadio) {
+                                Modifier.clickable { showArtist = true }
+                            } else {
+                                Modifier
+                            },
                         )
                         if (song?.album?.isNotBlank() == true) {
-                            Text(song.album ?: "", color = JestyColors.Muted, fontSize = 12.sp, maxLines = 1)
+                            Text(
+                                song.album ?: "",
+                                color = JestyColors.Muted,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                modifier = if (albumForSong != null) {
+                                    Modifier.clickable { showAlbum = albumForSong }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                        }
+                        if (song != null && !player.isRadio && !viewModel.party.isFollowing) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                UpNextTuner.entries.forEach { tuner ->
+                                    PillButton(
+                                        text = tuner.label,
+                                        secondary = player.upNextTuner != tuner,
+                                        onClick = { player.tuneUpNext(tuner) },
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(16.dp))
                         if (player.isRadio) {
@@ -679,6 +818,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                 Spacer(Modifier.height(8.dp))
                                 player.queue.forEachIndexed { index, queued ->
                                     val current = index == player.queueIndex
+                                    var queueMenuOpen by remember(queued.id) { mutableStateOf(false) }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -712,6 +852,51 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                         if (queued.id in viewModel.likedIds) {
                                             Icon(Icons.Default.Favorite, null, tint = JestyColors.Accent, modifier = Modifier.size(12.dp))
                                         }
+                                        if (!current && !viewModel.party.isFollowing) {
+                                            Box {
+                                                IconButton(onClick = { queueMenuOpen = true }, modifier = Modifier.size(32.dp)) {
+                                                    Icon(Icons.Default.MoreVert, "Queue actions", tint = JestyColors.Secondary, modifier = Modifier.size(18.dp))
+                                                }
+                                                DropdownMenu(
+                                                    expanded = queueMenuOpen,
+                                                    onDismissRequest = { queueMenuOpen = false },
+                                                    containerColor = JestyColors.SurfaceElevated,
+                                                ) {
+                                                    if (index > 0) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Move up", color = JestyColors.Text) },
+                                                            onClick = {
+                                                                queueMenuOpen = false
+                                                                player.moveQueueItem(queued.id, index - 1)
+                                                            },
+                                                        )
+                                                    }
+                                                    if (index < player.queue.size - 1) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Move down", color = JestyColors.Text) },
+                                                            onClick = {
+                                                                queueMenuOpen = false
+                                                                player.moveQueueItem(queued.id, index + 1)
+                                                            },
+                                                        )
+                                                    }
+                                                    DropdownMenuItem(
+                                                        text = { Text("Replace with another", color = JestyColors.Text) },
+                                                        onClick = {
+                                                            queueMenuOpen = false
+                                                            player.replaceInQueue(queued.id)
+                                                        },
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Remove from queue", color = JestyColors.Accent) },
+                                                        onClick = {
+                                                            queueMenuOpen = false
+                                                            player.removeFromQueue(queued.id)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -724,6 +909,12 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
     }
     if (showLyrics && lyricSong != null) {
         LyricsDialog(viewModel, lyricSong) { showLyrics = false }
+    }
+    if (showArtist && artistName != null) {
+        ArtistDialog(viewModel, artistName) { showArtist = false }
+    }
+    showAlbum?.let { album ->
+        AlbumDetailDialog(viewModel, album) { showAlbum = null }
     }
 }
 

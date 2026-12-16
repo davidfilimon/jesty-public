@@ -97,7 +97,7 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 | **Web UI** | React 19, TypeScript, Vite | Served directly by the server in Docker; responsive phone layout; full library, Home, playlists, radio, parties, messages, profile |
 | **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
 | **iOS** | SwiftUI (iOS 17+) | Background audio, lock-screen controls, AirPlay route picker, CarPlay library/playlists, offline downloads, queue persistence, synced lyrics; see [`jesty-ios/README.md`](jesty-ios/README.md) |
-| **Android** | Kotlin + Jetpack Compose | Media3 `MediaSessionService` (background audio, lock-screen/Bluetooth controls), synced lyrics, offline downloads, Friends/Messages, listening parties, shared playlists, QR pairing, radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
+| **Android** | Kotlin + Jetpack Compose | iOS-parity flows: Home filters/album shelf, artist/album/similar pages, playlist members, cover upload and M3U/PLS/CSV/JSON import/export, library sort/liked/account search, Friends/Messages, listening parties, shared playlists, offline sync and queued plays, synced lyrics, QR pairing, admin library tools, radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
 
 The macOS and Windows desktop installers are unsigned unless signing secrets are configured:
 on macOS open the app once with right-click → Open (Gatekeeper), and on Windows choose

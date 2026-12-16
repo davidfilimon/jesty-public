@@ -510,6 +510,11 @@ fun SendCardDialog(
     subtitle: String,
     songId: String? = null,
     playlistId: String? = null,
+    artist: String? = null,
+    album: String? = null,
+    albumArtist: String? = null,
+    albumCoverUrl: String? = null,
+    albumUrl: String? = null,
     onDismiss: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
@@ -604,6 +609,11 @@ fun SendCardDialog(
                             kind = kind,
                             songId = songId,
                             playlistId = playlistId,
+                            artist = artist,
+                            album = album,
+                            albumArtist = albumArtist,
+                            albumCoverUrl = albumCoverUrl,
+                            albumUrl = albumUrl,
                             note = note,
                         ) { ok ->
                             sending = false

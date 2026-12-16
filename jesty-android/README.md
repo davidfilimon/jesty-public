@@ -9,8 +9,14 @@ with the queue, and the same API.
 
 - Sign in with the server address, username and password; create an account with
   an optional invite code.
-- Home recommendations with reasons and recently played songs.
-- Library search with cover art, like, 1–5 star rating, play next and add to queue.
+- Home recommendations with reasons, presets/filters (familiarity, genre, year,
+  mood), album shelf, community picks and recently played songs.
+- Library search across songs and accounts, liked-only view, sorting by title,
+  artist, album or date added, cover art, like, 1–5 star rating, play next, add
+  to queue and admin song deletion.
+- Artist pages, album sheets, similar-song lists and More like this / Not for me
+  feedback; playlists with members, visibility, cover upload, add/remove songs,
+  plus import/export of M3U, PLS, CSV, JSON and plain-text playlist files.
 - Your playlists and the computed smart playlists (Recently added, Recently
   played, On repeat, Forgotten favourites, Top rated, Never played), with Play
   and Shuffle. Create playlists and add songs to them from the song menu.
@@ -24,15 +30,19 @@ with the queue, and the same API.
   crossfade fade-out/fade-in (0–12 seconds), both in Profile → Playback.
 - **Synced lyrics**, **offline playlist downloads** with an offline library
   fallback, and **shared playlists** offered by a synced server.
-- **Friends and Messages**, including sending song and playlist cards to a
-  friend, plus **listening parties** with a shared queue and guest transport
-  controls.
+- **Friends and Messages**, including sending song, artist, album and playlist
+  cards to friends, plus **listening parties** with a shared queue and guest
+  transport controls.
+- **Offline sync**: downloaded playlists refresh when the library changes, and
+  play/listened writes made offline are queued and replayed when the server is
+  reachable again.
 - **Presence and playback devices**: the account's devices move playback between
   each other and pause the previous one; signed-in sessions can be revoked from
   Profile.
-- **New releases bell**, ListenBrainz scrobbling from Profile, and QR pairing
-  (`jesty://connect`) with the camera scanner plus an admin connect card and
-  server update card.
+- **New releases bell**, ListenBrainz scrobbling, avatar and profile details,
+  and QR pairing (`jesty://connect`) with the camera scanner plus admin cards for
+  server updates, library folder, metadata lookup, audio analysis, invites,
+  accounts and required invite codes.
 - **In-app updates** from GitHub Releases: Profile → Updates checks
   `releases/latest`, downloads the `.apk`, asks once for "Install unknown apps"
   and hands it to the system installer (1 tap to confirm). Obtainium can track
@@ -77,8 +87,12 @@ reaches the host machine. On a phone enter the server's LAN or tunnel address.
 app/src/main/java/com/jesty/android/
   MainActivity.kt        Compose entry point and `jesty://connect` deep link
   JestyViewModel.kt      Session, library, home, playlists, social and settings
-  PlayerController.kt    ExoPlayer queue, playback logging, loudness and crossfade
+  PlayerController.kt    ExoPlayer queue, Up Next tuner, playback logging, loudness, crossfade
   PlaybackService.kt     MediaSessionService, media session and lock-screen controls
+  DiscoveryScreens.kt    Artist, album, similar songs, home filters, playlist members/add songs
+  AdminSections.kt       Import songs, library folder, metadata, analysis, invites, accounts
+  PlaylistImport.kt      M3U/PLS/CSV/JSON playlist file parsing, matching and export
+  PendingPlays.kt        Offline play/listened queue replayed when the server returns
   PlaybackBridge.kt      Routes system next/previous to the queue owner
   Updates.kt             GitHub Releases check and in-app APK updater
   OfflineStore.kt        Downloaded playlists and offline library storage
@@ -103,6 +117,7 @@ app/src/main/java/com/jesty/android/
   certificate.
 - The session is stored in app-private SharedPreferences and the refresh token is
   rotated automatically when a request returns 401.
-- Every push builds the debug APK in CI (`.github/workflows/ci.yml`); the release
-  workflow attaches a release APK signed with the configured keystore (it falls back to
-  the debug key only when the signing secrets are missing).
+- Every push builds the debug APK and runs the unit tests in CI
+  (`.github/workflows/ci.yml`); the release workflow attaches a release APK signed with
+  the configured keystore (it falls back to the debug key only when the signing secrets
+  are missing).

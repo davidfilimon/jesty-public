@@ -29,6 +29,13 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+enum class UpNextTuner(val id: String, val label: String) {
+    All("all", "All"),
+    Similar("similar", "Similar"),
+    Familiar("familiar", "Familiar"),
+    Discover("discover", "Discover"),
+}
+
 /// UI-side controller for the player living in PlaybackService. A MediaController
 /// keeps playback in the foreground service (background audio, lock screen and
 /// Bluetooth controls), while the ViewModel still owns the queue and play log.
@@ -59,6 +66,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     var radioStation by mutableStateOf<RadioStation?>(null)
         private set
     var shuffle by mutableStateOf(false)
+        private set
+    var upNextTuner by mutableStateOf(UpNextTuner.All)
         private set
 
     private var originalQueue: List<Song> = emptyList()
@@ -238,6 +247,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         finishActivePlay()
         originalQueue = list
         shuffle = false
+        upNextTuner = UpNextTuner.All
         queue = list
         queueIndex = if (index in list.indices) index else 0
         currentSong = song
@@ -275,6 +285,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         finishActivePlay()
+        upNextTuner = UpNextTuner.All
         queueIndex = index
         currentSong = queue[index]
         isRadio = false
@@ -469,6 +480,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         queueIndex = -1
         originalQueue = emptyList()
         shuffle = false
+        upNextTuner = UpNextTuner.All
         error = null
         lastGainDb = null
         baseVolume = 1f
@@ -536,6 +548,19 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         vm.onPlaybackChanged()
     }
 
+    fun tuneUpNext(tuner: UpNextTuner) {
+        if (isRadio || vm.party.isFollowing) return
+        upNextTuner = tuner
+        if (currentSong == null || queueIndex !in queue.indices) return
+        // Keep the listening history and the current track, and hand the rest of
+        // the queue back to the radio so the next pick follows the new tuner.
+        if (queue.size > queueIndex + 1) {
+            queue = queue.take(queueIndex + 1)
+        }
+        shuffle = false
+        vm.onPlaybackChanged()
+    }
+
     fun next() {
         if (vm.party.isFollowing && !applyingPartyCommand) {
             vm.party.sendCommand(action = "next")
@@ -554,11 +579,23 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         loadingTail = true
         val seed = currentSong?.id ?: queue.lastOrNull()?.id
         val exclude = queue.takeLast(50).map { it.id }
+        val tuner = upNextTuner
+        val baseFilters = vm.homeFilters
+        val filters = when (tuner) {
+            UpNextTuner.Familiar -> baseFilters.copy(familiarity = 1.0)
+            UpNextTuner.Discover -> baseFilters.copy(familiarity = 0.0)
+            else -> baseFilters
+        }
         scope.launch {
             try {
-                val fresh = vm.fetchRecommendations(exclude, seed, 10)
-                    .map { it.song }
+                val fetched = if (tuner == UpNextTuner.Similar && seed != null) {
+                    vm.fetchSimilarSongs(seed, 20).map { it.song }
+                } else {
+                    vm.fetchRecommendations(exclude, seed, 10, filters).map { it.song }
+                }
+                val fresh = fetched
                     .filter { candidate -> queue.none { it.id == candidate.id } }
+                    .take(10)
                 if (fresh.isNotEmpty()) {
                     val start = queue.size
                     queue = queue + fresh
@@ -664,6 +701,39 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         vm.onPlaybackChanged()
     }
 
+    fun removeFromQueue(songId: String) {
+        if (vm.party.isFollowing && !applyingPartyCommand) return
+        val index = queue.indexOfFirst { it.id == songId }
+        if (index < 0 || index == queueIndex) return
+        queue = queue.filterIndexed { position, _ -> position != index }
+        if (index < queueIndex) queueIndex -= 1
+        vm.onPlaybackChanged()
+    }
+
+    fun replaceInQueue(songId: String) {
+        if (vm.party.isFollowing || isRadio) return
+        val index = queue.indexOfFirst { it.id == songId }
+        if (index < 0 || index == queueIndex) return
+        val known = queue.map { it.id }
+        val seed = currentSong?.id ?: queue.getOrNull(queueIndex)?.id
+        val filters = vm.homeFilters
+        scope.launch {
+            try {
+                val replacement = vm.fetchRecommendations(known.takeLast(200), seed, 5, filters)
+                    .map { it.song }
+                    .firstOrNull { candidate -> known.none { it == candidate.id } }
+                    ?: return@launch
+                val updated = queue.toMutableList()
+                if (index !in updated.indices) return@launch
+                updated[index] = replacement
+                queue = updated
+                vm.onPlaybackChanged()
+            } catch (_: Exception) {
+                // Keep the queue as it is when the radio cannot answer.
+            }
+        }
+    }
+
     fun moveQueueItem(songId: String, to: Int) {
         if (vm.party.isFollowing && !applyingPartyCommand) {
             vm.party.sendCommand(action = "queueMove", songId = songId, queueIndex = to)
@@ -696,6 +766,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         queueIndex = -1
         originalQueue = emptyList()
         shuffle = false
+        upNextTuner = UpNextTuner.All
         isPlaying = false
         isBuffering = false
         isRadio = false

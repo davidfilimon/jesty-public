@@ -140,6 +140,6 @@ jobs:
           yes | "$sdkmanager_bin" --licenses > /dev/null || true
           "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Build the debug APK
+      - name: Build the debug APK and run unit tests
         working-directory: jesty-android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleDebug testDebugUnitTest --no-daemon

@@ -4,11 +4,14 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -30,7 +34,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Groups
@@ -46,10 +54,15 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -93,6 +106,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import kotlin.math.max
@@ -271,6 +285,18 @@ fun MainScreen(viewModel: JestyViewModel) {
     var tab by remember { mutableStateOf(MainTab.Home) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showRecap by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        viewModel.checkForUpdates(silent = true)
+    }
+    LaunchedEffect(Unit) {
+        if (viewModel.tokens?.role != "admin") return@LaunchedEffect
+        while (true) {
+            viewModel.loadGenreLookup()
+            viewModel.loadAudioAnalysis()
+            val running = viewModel.genreStatus?.running == true || viewModel.analysisStatus?.running == true
+            delay(if (running) 2000 else 20_000)
+        }
+    }
 
     Scaffold(
         containerColor = JestyColors.Background,
@@ -316,18 +342,81 @@ fun MainScreen(viewModel: JestyViewModel) {
             }
         },
     ) { padding ->
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            when (tab) {
-                MainTab.Home -> HomeScreen(viewModel) { tab = MainTab.Profile }
-                MainTab.Library -> LibraryScreen(viewModel)
-                MainTab.Playlists -> PlaylistsScreen(viewModel)
-                MainTab.Radio -> RadioScreen(viewModel)
-                MainTab.Friends -> FriendsScreen(viewModel)
-                MainTab.Profile -> ProfileScreen(viewModel) { showRecap = true }
+            val analysis = viewModel.analysisStatus
+            val genre = viewModel.genreStatus
+            if (analysis?.running == true || genre?.running == true) {
+                val analyzing = analysis?.running == true
+                val processed = if (analyzing) analysis?.processed ?: 0 else genre?.processed ?: 0
+                val total = if (analyzing) analysis?.total ?: 0 else genre?.total ?: 0
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(JestyColors.SurfaceElevated)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text(
+                        if (analyzing) "Analyzing audio" else "Updating library metadata",
+                        color = JestyColors.Text,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        if (total > 0) "$processed of $total songs" else "Reading the library…",
+                        color = JestyColors.Secondary,
+                        fontSize = 11.sp,
+                    )
+                    if (total > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { processed.toFloat() / total.coerceAtLeast(1) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = JestyColors.Accent,
+                            trackColor = JestyColors.Line,
+                        )
+                    }
+                }
+            }
+            val update = viewModel.availableUpdate
+            if (update != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(JestyColors.SurfaceElevated)
+                        .clickable { viewModel.updateAction() }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, tint = JestyColors.Accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Jesty ${update.version} is available",
+                        color = JestyColors.Text,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (viewModel.updateDownloading) "Updating…" else "Update",
+                        color = JestyColors.Accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            Box(Modifier.fillMaxSize()) {
+                when (tab) {
+                    MainTab.Home -> HomeScreen(viewModel) { tab = MainTab.Profile }
+                    MainTab.Library -> LibraryScreen(viewModel)
+                    MainTab.Playlists -> PlaylistsScreen(viewModel)
+                    MainTab.Radio -> RadioScreen(viewModel)
+                    MainTab.Friends -> FriendsScreen(viewModel)
+                    MainTab.Profile -> ProfileScreen(viewModel) { showRecap = true }
+                }
             }
         }
     }
@@ -353,9 +442,25 @@ private fun greetingFor(): String {
 fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     var showReleases by remember { mutableStateOf(false) }
     var showParty by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var selectedAlbum by remember { mutableStateOf<AlbumRecommendation?>(null) }
+    var selectedProfileUserId by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
     LaunchedEffect(Unit) {
         if (viewModel.home == null) viewModel.loadHome()
         if (viewModel.releases.isEmpty()) viewModel.loadReleases()
+    }
+    LaunchedEffect(query) {
+        if (query.trim().length >= 2) {
+            accountResults = try {
+                viewModel.searchUsers(query)
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } else {
+            accountResults = emptyList()
+        }
     }
     val home = viewModel.home
     Column(
@@ -396,7 +501,29 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                         tint = if (viewModel.party.isActive) JestyColors.Accent else JestyColors.Text,
                     )
                 }
-                IconButton(onClick = { viewModel.loadHome() }) {
+                IconButton(onClick = { showFilters = true }) {
+                    Box {
+                        Icon(
+                            Icons.Default.Tune,
+                            "Filters",
+                            tint = if (viewModel.homeFilters.activeCount > 0) JestyColors.Accent else JestyColors.Text,
+                        )
+                        if (viewModel.homeFilters.activeCount > 0) {
+                            Text(
+                                text = viewModel.homeFilters.activeCount.toString(),
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(JestyColors.Accent)
+                                    .padding(horizontal = 3.dp),
+                            )
+                        }
+                    }
+                }
+                IconButton(onClick = { viewModel.loadHome(fresh = true) }) {
                     Icon(Icons.Default.Refresh, "Refresh picks", tint = JestyColors.Text)
                 }
                 IconButton(onClick = onOpenProfile) {
@@ -416,48 +543,181 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                 }
             },
         )
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            placeholder = { Text("Songs, artists, albums, people") },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            singleLine = true,
+        )
         ErrorNote(viewModel.homeError)
-        if (viewModel.homeLoading && home == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = JestyColors.Accent)
-            }
-        }
-        if (home != null) {
-            if (home.recommended.isNotEmpty()) {
-                SectionTitle("Recommended for you")
-                val queue = home.recommended.map { it.song }
-                home.recommended.forEachIndexed { index, recommendation ->
-                    RecommendationRow(
-                        recommendation = recommendation,
-                        viewModel = viewModel,
-                        isCurrent = viewModel.player.currentSong?.id == recommendation.song.id,
-                    ) {
-                        viewModel.player.play(recommendation.song, queue, index, recommendation.reason)
-                    }
+        NoticeNote(viewModel.actionNotice)
+        ErrorNote(viewModel.actionError)
+        if (query.isBlank()) {
+            if (viewModel.homeLoading && home == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = JestyColors.Accent)
                 }
             }
-            if (home.recentlyPlayed.isNotEmpty()) {
-                SectionTitle("Recently played")
-                val recent = home.recentlyPlayed
-                recent.forEachIndexed { index, song ->
+            if (home != null) {
+                if (home.recommendedAlbums.isNotEmpty()) {
+                    SectionTitle("Albums for you")
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(home.recommendedAlbums, key = { "${it.album}|${it.artist}" }) { album ->
+                            Column(
+                                modifier = Modifier
+                                    .width(126.dp)
+                                    .clickable { selectedAlbum = album },
+                            ) {
+                                val cover = album.songs.firstOrNull { it.id == album.coverSongId }
+                                    ?: album.songs.firstOrNull()
+                                if (cover != null) {
+                                    Artwork(cover, viewModel, 126.dp)
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(126.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(JestyColors.SurfaceElevated),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text("♪", color = JestyColors.Muted, fontSize = 32.sp)
+                                    }
+                                }
+                                Text(
+                                    album.album,
+                                    color = JestyColors.Text,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    album.artist ?: "Unknown artist",
+                                    color = JestyColors.Secondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (home.recommended.isNotEmpty()) {
+                    SectionTitle("Recommended for you")
+                    val queue = home.recommended.map { it.song }
+                    home.recommended.forEachIndexed { index, recommendation ->
+                        SongRow(
+                            song = recommendation.song,
+                            viewModel = viewModel,
+                            isCurrent = viewModel.player.currentSong?.id == recommendation.song.id,
+                            reason = recommendation.reason,
+                            onPlay = { viewModel.player.play(recommendation.song, queue, index, recommendation.reason) },
+                            onPlayNext = { viewModel.player.playNext(recommendation.song) },
+                            onAddToQueue = { viewModel.player.addToQueue(recommendation.song) },
+                            onFeedback = { song, kind -> viewModel.sendRecommendationFeedback(song, kind) },
+                        )
+                    }
+                }
+                if (!home.community.isNullOrEmpty()) {
+                    SectionTitle("Listeners like you")
+                    val community = home.community.orEmpty()
+                    val queue = community.map { it.song }
+                    community.forEachIndexed { index, recommendation ->
+                        SongRow(
+                            song = recommendation.song,
+                            viewModel = viewModel,
+                            isCurrent = viewModel.player.currentSong?.id == recommendation.song.id,
+                            reason = recommendation.reason,
+                            onPlay = { viewModel.player.play(recommendation.song, queue, index, recommendation.reason) },
+                            onPlayNext = { viewModel.player.playNext(recommendation.song) },
+                            onAddToQueue = { viewModel.player.addToQueue(recommendation.song) },
+                            onFeedback = { song, kind -> viewModel.sendRecommendationFeedback(song, kind) },
+                        )
+                    }
+                }
+                if (home.recentlyPlayed.isNotEmpty()) {
+                    SectionTitle("Recently played")
+                    val recent = home.recentlyPlayed
+                    recent.forEachIndexed { index, song ->
+                        SongRow(
+                            song = song,
+                            viewModel = viewModel,
+                            isCurrent = viewModel.player.currentSong?.id == song.id,
+                            onPlay = { viewModel.player.play(song, recent, index) },
+                            onPlayNext = { viewModel.player.playNext(song) },
+                            onAddToQueue = { viewModel.player.addToQueue(song) },
+                        )
+                    }
+                }
+                if (home.recommended.isEmpty() && home.recentlyPlayed.isEmpty() && home.recommendedAlbums.isEmpty()) {
+                    Text(
+                        text = "Nothing to recommend yet. Play or like a few songs first.",
+                        color = JestyColors.Secondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        } else {
+            val needle = query.trim().lowercase()
+            val songResults = viewModel.songs.filter { song ->
+                listOfNotNull(song.title, song.artist, song.album, song.genre, song.year?.toString())
+                    .any { value -> value.lowercase().contains(needle) }
+            }.take(20)
+            if (songResults.isNotEmpty()) {
+                SectionTitle("Songs")
+                songResults.forEachIndexed { index, song ->
                     SongRow(
                         song = song,
                         viewModel = viewModel,
                         isCurrent = viewModel.player.currentSong?.id == song.id,
-                        onPlay = { viewModel.player.play(song, recent, index) },
+                        onPlay = { viewModel.player.play(song, songResults, index) },
                         onPlayNext = { viewModel.player.playNext(song) },
                         onAddToQueue = { viewModel.player.addToQueue(song) },
                     )
                 }
             }
-            if (home.recommended.isEmpty() && home.recentlyPlayed.isEmpty()) {
+            if (accountResults.isNotEmpty()) {
+                SectionTitle("People")
+                accountResults.forEach { user ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedProfileUserId = user.userId }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(JestyColors.SurfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(user.username.take(1).uppercase(), color = JestyColors.Text, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(user.username, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(if (user.isOnline) "Online" else "Offline", color = JestyColors.Secondary, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+            if (songResults.isEmpty() && accountResults.isEmpty()) {
                 Text(
-                    text = "Nothing to recommend yet. Play or like a few songs first.",
+                    "No matches.",
                     color = JestyColors.Secondary,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(16.dp),
@@ -468,6 +728,18 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     }
     if (showReleases) ReleasesDialog(viewModel) { showReleases = false }
     if (showParty) PartyDialog(viewModel) { showParty = false }
+    if (showFilters) {
+        HomeFiltersDialog(
+            filters = viewModel.homeFilters,
+            genres = home?.genres.orEmpty(),
+            onApply = { viewModel.updateHomeFilters(it) },
+            onDismiss = { showFilters = false },
+        )
+    }
+    selectedAlbum?.let { album -> AlbumDetailDialog(viewModel, album) { selectedAlbum = null } }
+    selectedProfileUserId?.let { userId ->
+        PublicProfileDialog(viewModel, userId) { selectedProfileUserId = null }
+    }
 }
 
 @Composable
@@ -525,29 +797,112 @@ private fun RecommendationRow(
     }
 }
 
+private enum class LibrarySortField(val label: String) {
+    Title("Title"),
+    Artist("Artist"),
+    Album("Album"),
+    Added("Added"),
+}
+
 @Composable
 fun LibraryScreen(viewModel: JestyViewModel) {
     var query by remember { mutableStateOf("") }
-    val filtered = remember(viewModel.songs, query) {
-        val needle = query.trim().lowercase()
-        if (needle.isEmpty()) {
-            viewModel.songs
-        } else {
-            viewModel.songs.filter { song ->
-                listOfNotNull(song.title, song.artist, song.album, song.genre)
-                    .any { value -> value.lowercase().contains(needle) }
+    var showLikedOnly by remember { mutableStateOf(false) }
+    var sortField by remember { mutableStateOf(LibrarySortField.Title) }
+    var sortAscending by remember { mutableStateOf(true) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
+    var selectedProfileUserId by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<Song?>(null) }
+    val isAdmin = viewModel.tokens?.role == "admin"
+
+    LaunchedEffect(query) {
+        if (query.trim().length >= 2) {
+            accountResults = try {
+                viewModel.searchUsers(query)
+            } catch (_: Exception) {
+                emptyList()
             }
+        } else {
+            accountResults = emptyList()
         }
     }
+
+    val filtered = remember(viewModel.songs, viewModel.likedIds, query, showLikedOnly, sortField, sortAscending) {
+        val base = if (showLikedOnly) viewModel.songs.filter { it.id in viewModel.likedIds } else viewModel.songs
+        val needle = query.trim().lowercase()
+        val matches = if (needle.isEmpty()) {
+            base
+        } else {
+            base.filter { song ->
+                song.title.lowercase().contains(needle) ||
+                    (song.artist?.lowercase()?.contains(needle) == true) ||
+                    (song.album?.lowercase()?.contains(needle) == true)
+            }.take(20)
+        }
+        val comparator = Comparator<Song> { left, right ->
+            val primary = when (sortField) {
+                LibrarySortField.Title -> left.title.lowercase().compareTo(right.title.lowercase())
+                LibrarySortField.Artist -> (left.artist ?: "").lowercase().compareTo((right.artist ?: "").lowercase())
+                LibrarySortField.Album -> (left.album ?: "").lowercase().compareTo((right.album ?: "").lowercase())
+                LibrarySortField.Added -> left.indexedAt.compareTo(right.indexedAt)
+            }
+            val ordered = if (primary != 0) primary else left.title.lowercase().compareTo(right.title.lowercase())
+            if (sortAscending) ordered else -ordered
+        }
+        matches.sortedWith(comparator)
+    }
     Column(Modifier.fillMaxSize()) {
-        JestyTopBar(title = "Library", subtitle = "${viewModel.songs.size} songs")
+        JestyTopBar(title = "Library", subtitle = "${filtered.size} song${if (filtered.size == 1) "" else "s"}") {
+            IconButton(onClick = { showLikedOnly = !showLikedOnly }) {
+                Icon(
+                    if (showLikedOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    if (showLikedOnly) "Show all songs" else "Show liked songs",
+                    tint = if (showLikedOnly) JestyColors.Accent else JestyColors.Text,
+                )
+            }
+            Box {
+                IconButton(onClick = { sortMenuOpen = true }) {
+                    Icon(Icons.Default.Sort, "Sort library", tint = JestyColors.Text)
+                }
+                DropdownMenu(
+                    expanded = sortMenuOpen,
+                    onDismissRequest = { sortMenuOpen = false },
+                    containerColor = JestyColors.SurfaceElevated,
+                ) {
+                    LibrarySortField.entries.forEach { field ->
+                        DropdownMenuItem(
+                            text = { Text(field.label, color = if (sortField == field) JestyColors.Accent else JestyColors.Text) },
+                            onClick = {
+                                sortMenuOpen = false
+                                if (sortField == field) sortAscending = !sortAscending else {
+                                    sortField = field
+                                    sortAscending = true
+                                }
+                            },
+                        )
+                    }
+                    HorizontalDivider(color = JestyColors.Line)
+                    DropdownMenuItem(
+                        text = { Text(if (sortAscending) "Descending" else "Ascending", color = JestyColors.Text) },
+                        onClick = {
+                            sortMenuOpen = false
+                            sortAscending = !sortAscending
+                        },
+                    )
+                }
+            }
+            IconButton(onClick = { viewModel.refreshLibrary() }) {
+                Icon(Icons.Default.Refresh, "Refresh library", tint = JestyColors.Text)
+            }
+        }
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            placeholder = { Text("Search your library") },
+            placeholder = { Text("Songs, artists, albums, people") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
         )
@@ -560,20 +915,96 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             }
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
-                item { Spacer(Modifier.height(8.dp)) }
-                itemsIndexed(filtered, key = { index, song -> "$index-${song.id}" }) { index, song ->
-                    SongRow(
-                        song = song,
-                        viewModel = viewModel,
-                        isCurrent = viewModel.player.currentSong?.id == song.id,
-                        onPlay = { viewModel.player.play(song, filtered, index) },
-                        onPlayNext = { viewModel.player.playNext(song) },
-                        onAddToQueue = { viewModel.player.addToQueue(song) },
-                    )
+                if (accountResults.isNotEmpty()) {
+                    item { SectionTitle("People") }
+                    items(accountResults, key = { "user-${it.userId}" }) { user ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    query = ""
+                                    selectedProfileUserId = user.userId
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(JestyColors.SurfaceElevated),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(user.username.take(1).uppercase(), color = JestyColors.Text, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(user.username, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(if (user.isOnline) "Online" else "Offline", color = JestyColors.Secondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
-                item { Spacer(Modifier.height(16.dp)) }
+                if (filtered.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
+                            color = JestyColors.Secondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                } else {
+                    item { Spacer(Modifier.height(8.dp)) }
+                    itemsIndexed(filtered, key = { index, song -> "$index-${song.id}" }) { index, song ->
+                        SongRow(
+                            song = song,
+                            viewModel = viewModel,
+                            isCurrent = viewModel.player.currentSong?.id == song.id,
+                            onPlay = { viewModel.player.play(song, filtered, index) },
+                            onPlayNext = { viewModel.player.playNext(song) },
+                            onAddToQueue = { viewModel.player.addToQueue(song) },
+                            onDelete = if (isAdmin) {
+                                { pendingDelete = song }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
             }
         }
+    }
+    selectedProfileUserId?.let { userId ->
+        PublicProfileDialog(viewModel, userId) { selectedProfileUserId = null }
+    }
+    pendingDelete?.let { song ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = JestyColors.Surface,
+            title = { Text("Delete ${song.title}?", color = JestyColors.Text) },
+            text = {
+                Text(
+                    "This removes the file from the server library.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    viewModel.deleteSong(song.id)
+                }) {
+                    Text("Delete", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
     }
 }
 
@@ -583,6 +1014,9 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
     var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importPlaylistFile(uri)
+    }
 
     val openPlaylist = openedPlaylist
     val openSmart = openedSmart
@@ -597,6 +1031,12 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
 
     Column(Modifier.fillMaxSize()) {
         JestyTopBar(title = "Playlists", subtitle = "${viewModel.playlists.size} playlists") {
+            IconButton(
+                enabled = !viewModel.playlistImportBusy,
+                onClick = { importPicker.launch(arrayOf("*/*")) },
+            ) {
+                Icon(Icons.Default.Download, "Import a playlist file", tint = JestyColors.Text)
+            }
             IconButton(onClick = { showCreate = true }) {
                 Icon(Icons.Default.Add, "New playlist", tint = JestyColors.Text)
             }
@@ -737,9 +1177,30 @@ fun PlaylistDetailScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var showSend by remember { mutableStateOf(false) }
+    var showMembers by remember { mutableStateOf(false) }
+    var showAddSongs by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    var visibilityBusy by remember { mutableStateOf(false) }
+    var reloadNonce by remember { mutableStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val id = details?.id ?: summary?.id
+        if (uri != null && id != null) {
+            viewModel.uploadPlaylistCover(id, uri)
+            reloadNonce += 1
+        }
+    }
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val current = details
+        if (uri != null && current != null) {
+            viewModel.exportPlaylistFile(current, uri)
+        }
+    }
 
-    LaunchedEffect(summary?.id, smart?.id) {
-        loading = true
+    LaunchedEffect(summary?.id, smart?.id, reloadNonce) {
+        loading = details == null && smartDetails == null
         error = null
         try {
             if (summary != null) details = viewModel.fetchPlaylist(summary.id)
@@ -750,9 +1211,22 @@ fun PlaylistDetailScreen(
         loading = false
     }
 
-    val songs = details?.songs ?: smartDetails?.songs ?: emptyList()
+    val allSongs = details?.songs ?: smartDetails?.songs ?: emptyList()
+    val needle = query.trim().lowercase()
+    val songs = if (needle.isEmpty()) {
+        allSongs
+    } else {
+        allSongs.filter { song ->
+            listOfNotNull(song.title, song.artist, song.album)
+                .any { value -> value.lowercase().contains(needle) }
+        }
+    }
     val title = details?.name ?: smartDetails?.name ?: summary?.name ?: smart?.name ?: "Playlist"
     val description = smartDetails?.description ?: smart?.description
+    val isOwner = details?.isOwner == true || summary?.isOwner == true
+    val canEdit = (details?.canEdit == true) || isOwner
+    val isPublic = details?.isPublic ?: summary?.isPublic ?: true
+    val playlistId = details?.id ?: summary?.id
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -766,7 +1240,110 @@ fun PlaylistDetailScreen(
             }
             Column(Modifier.weight(1f)) {
                 Text(title, color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${songs.size} songs", color = JestyColors.Secondary, fontSize = 12.sp)
+                val subtitleParts = buildList {
+                    if (summary?.isShared == true) {
+                        add("Shared by ${details?.ownerUsername ?: summary.ownerUsername ?: "another user"}")
+                    }
+                    add("${allSongs.size} song${if (allSongs.size == 1) "" else "s"}")
+                    if (summary != null && viewModel.offline.isDownloaded(summary.id)) add("Downloaded")
+                    if (isOwner && !isPublic) add("Private")
+                }
+                Text(subtitleParts.joinToString(" · "), color = JestyColors.Secondary, fontSize = 12.sp)
+            }
+            if (summary != null && details != null) {
+                IconButton(onClick = { showAddSongs = true }) {
+                    Icon(Icons.Default.Add, "Add songs", tint = JestyColors.Text)
+                }
+                if (isOwner) {
+                    IconButton(
+                        enabled = !visibilityBusy,
+                        onClick = {
+                            val id = playlistId ?: return@IconButton
+                            visibilityBusy = true
+                            scope.launch {
+                                try {
+                                    viewModel.setPlaylistVisibility(id, !isPublic)
+                                    reloadNonce += 1
+                                } catch (failure: Exception) {
+                                    error = failure.message ?: "Could not change visibility."
+                                } finally {
+                                    visibilityBusy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            if (isPublic) Icons.Default.Public else Icons.Default.Lock,
+                            if (isPublic) "Make private" else "Make public",
+                            tint = JestyColors.Text,
+                        )
+                    }
+                    IconButton(onClick = { showMembers = true }) {
+                        Icon(Icons.Default.People, "People", tint = JestyColors.Text)
+                    }
+                    IconButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Default.Delete, "Delete playlist", tint = JestyColors.Text)
+                    }
+                } else {
+                    IconButton(onClick = { confirmLeave = true }) {
+                        Icon(Icons.Default.ExitToApp, "Leave playlist", tint = JestyColors.Text)
+                    }
+                }
+            }
+        }
+        if (summary != null && details != null) {
+            val coverId = details?.id ?: summary.id
+            val hasCover = details?.hasCover ?: summary.hasCover
+            val accessToken = viewModel.tokens?.accessToken
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(JestyColors.SurfaceElevated)
+                        .clickable(enabled = canEdit) { coverPicker.launch("image/*") },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (hasCover && accessToken != null) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(LocalContext.current)
+                                .data(viewModel.playlistCoverUrl(coverId))
+                                .addHeader("Authorization", "Bearer $accessToken")
+                                .crossfade(true)
+                                .build(),
+                            contentDescription = "Playlist cover",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text("♪", color = JestyColors.Muted, fontSize = 24.sp)
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (canEdit) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PillButton(
+                                text = "Change cover",
+                                secondary = true,
+                                onClick = { coverPicker.launch("image/*") },
+                            )
+                            if (hasCover) {
+                                PillButton(
+                                    text = "Remove",
+                                    secondary = true,
+                                    onClick = {
+                                        viewModel.removePlaylistCover(coverId)
+                                        reloadNonce += 1
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         if (!description.isNullOrBlank()) {
@@ -777,16 +1354,16 @@ fun PlaylistDetailScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        if (songs.isNotEmpty()) {
+        if (allSongs.isNotEmpty()) {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PillButton("Play", onClick = { viewModel.player.play(songs[0], songs, 0) }, icon = Icons.Default.PlayArrow)
+                PillButton("Play", onClick = { viewModel.player.play(allSongs[0], allSongs, 0) }, icon = Icons.Default.PlayArrow)
                 PillButton(
                     text = "Shuffle",
                     onClick = {
-                        val shuffled = songs.shuffled()
+                        val shuffled = allSongs.shuffled()
                         viewModel.player.play(shuffled[0], shuffled, 0)
                     },
                     icon = Icons.Default.Shuffle,
@@ -815,17 +1392,49 @@ fun PlaylistDetailScreen(
                         )
                     }
                     PillButton(text = "Send", onClick = { showSend = true }, secondary = true)
+                    if (details != null) {
+                        PillButton(
+                            text = "Export",
+                            onClick = {
+                                val safeName = title.replace(Regex("[^A-Za-z0-9 -]+"), "").trim().ifBlank { "playlist" }
+                                exportPicker.launch("$safeName.jesty-playlist.json")
+                            },
+                            secondary = true,
+                        )
+                    }
                 }
             }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                placeholder = { Text(if (allSongs.isNotEmpty()) "Search in this playlist" else "No songs match") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+            )
         }
         ErrorNote(error)
         ErrorNote(viewModel.offline.errorMessage)
         NoticeNote(viewModel.actionNotice)
         ErrorNote(viewModel.actionError)
-        if (loading && songs.isEmpty()) {
+        if (loading && allSongs.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = JestyColors.Accent)
             }
+        } else if (allSongs.isEmpty()) {
+            Text(
+                text = "This playlist is empty. Tap + to add songs.",
+                color = JestyColors.Secondary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp),
+            )
+        } else if (songs.isEmpty()) {
+            Text(
+                text = "No songs match \"${query.trim()}\".",
+                color = JestyColors.Secondary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp),
+            )
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 itemsIndexed(songs, key = { index, song -> "$index-${song.id}" }) { index, song ->
@@ -836,6 +1445,20 @@ fun PlaylistDetailScreen(
                         onPlay = { viewModel.player.play(song, songs, index) },
                         onPlayNext = { viewModel.player.playNext(song) },
                         onAddToQueue = { viewModel.player.addToQueue(song) },
+                        onRemoveFromPlaylist = if (canEdit && playlistId != null) {
+                            {
+                                scope.launch {
+                                    try {
+                                        viewModel.removeSongFromPlaylist(playlistId, song.id)
+                                        reloadNonce += 1
+                                    } catch (failure: Exception) {
+                                        error = failure.message ?: "Could not remove that song."
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     )
                 }
                 item { Spacer(Modifier.height(16.dp)) }
@@ -847,26 +1470,127 @@ fun PlaylistDetailScreen(
             viewModel = viewModel,
             kind = "playlist",
             title = title,
-            subtitle = "${songs.size} songs",
+            subtitle = "${allSongs.size} songs",
             playlistId = details?.id,
         ) { showSend = false }
     }
+    val currentDetails = details
+    if (showMembers && currentDetails != null) {
+        PlaylistMembersDialog(
+            viewModel = viewModel,
+            playlistId = currentDetails.id,
+            members = currentDetails.members.orEmpty(),
+            canManage = isOwner,
+            onChanged = { reloadNonce += 1 },
+        ) { showMembers = false }
+    }
+    if (showAddSongs && playlistId != null) {
+        AddSongsDialog(
+            viewModel = viewModel,
+            playlistId = playlistId,
+            existingIds = allSongs.map { it.id }.toSet(),
+            onChanged = { reloadNonce += 1 },
+        ) { showAddSongs = false }
+    }
+    if (confirmDelete && currentDetails != null) {
+        val deleteId = currentDetails.id
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = JestyColors.Surface,
+            title = { Text("Delete $title?", color = JestyColors.Text) },
+            text = {
+                Text(
+                    "This also removes its downloaded copy from this phone, if there is one.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    scope.launch {
+                        try {
+                            viewModel.deletePlaylist(deleteId)
+                            viewModel.removeOfflinePlaylist(deleteId)
+                            onBack()
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Could not delete this playlist."
+                        }
+                    }
+                }) {
+                    Text("Delete playlist", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
+    }
+    if (confirmLeave && playlistId != null) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            containerColor = JestyColors.Surface,
+            title = { Text("Leave $title?", color = JestyColors.Text) },
+            text = {
+                Text(
+                    "This also removes its downloaded copy from this phone, if there is one.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLeave = false
+                    scope.launch {
+                        try {
+                            viewModel.leavePlaylist(playlistId)
+                            viewModel.removeOfflinePlaylist(playlistId)
+                            onBack()
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Could not leave this playlist."
+                        }
+                    }
+                }) {
+                    Text("Leave playlist", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLeave = false }) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
+    }
 }
+
+private val radioGenres = listOf(
+    "pop", "rock", "jazz", "classical", "electronic", "dance", "hip hop", "news",
+    "talk", "chillout", "ambient", "metal", "folk", "blues", "country", "reggae",
+    "latin", "soul", "funk", "house", "techno", "oldies", "top 40",
+)
 
 @Composable
 fun RadioScreen(viewModel: JestyViewModel) {
     var query by remember { mutableStateOf("") }
+    var country by remember { mutableStateOf("") }
+    var tag by remember { mutableStateOf("") }
+    var countries by remember { mutableStateOf<List<RadioCountry>>(emptyList()) }
     var stations by remember { mutableStateOf<List<RadioStation>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var countryMenu by remember { mutableStateOf(false) }
+    var refreshCounter by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val selectedCountryName = countries.firstOrNull { it.code == country }?.name ?: "All countries"
 
     fun search() {
         loading = true
         error = null
         scope.launch {
             try {
-                stations = viewModel.fetchRadio(query)
+                stations = viewModel.fetchRadio(query, country, tag)
             } catch (failure: Exception) {
                 error = failure.message ?: "Could not reach the radio directory."
             } finally {
@@ -875,7 +1599,17 @@ fun RadioScreen(viewModel: JestyViewModel) {
         }
     }
 
-    LaunchedEffect(Unit) { search() }
+    LaunchedEffect(Unit) {
+        try {
+            countries = viewModel.fetchRadioCountries()
+        } catch (_: Exception) {
+            // The country list is optional; search still works without it.
+        }
+    }
+    LaunchedEffect(query, country, tag, refreshCounter) {
+        if (query.isNotBlank() || refreshCounter > 0) delay(250)
+        search()
+    }
 
     Column(Modifier.fillMaxSize()) {
         JestyTopBar(title = "Radio", subtitle = "Internet radio")
@@ -889,12 +1623,63 @@ fun RadioScreen(viewModel: JestyViewModel) {
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Search stations") },
+                placeholder = { Text("Stations, cities, genres") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
             )
-            IconButton(onClick = { search() }) {
+            IconButton(onClick = { refreshCounter += 1 }) {
                 Icon(Icons.Default.Search, contentDescription = "Search radio", tint = JestyColors.Text)
+            }
+        }
+        if (query.isBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box {
+                    PillButton(
+                        text = selectedCountryName,
+                        secondary = true,
+                        onClick = { countryMenu = true },
+                    )
+                    DropdownMenu(
+                        expanded = countryMenu,
+                        onDismissRequest = { countryMenu = false },
+                        containerColor = JestyColors.SurfaceElevated,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("All countries", color = if (country.isEmpty()) JestyColors.Accent else JestyColors.Text) },
+                            onClick = {
+                                countryMenu = false
+                                country = ""
+                            },
+                        )
+                        countries.forEach { item ->
+                            DropdownMenuItem(
+                                text = { Text("${item.name} (${item.stationCount})", color = if (country == item.code) JestyColors.Accent else JestyColors.Text) },
+                                onClick = {
+                                    countryMenu = false
+                                    country = item.code
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                radioGenres.forEach { genre ->
+                    PillButton(
+                        text = genre.replaceFirstChar { it.uppercase() },
+                        secondary = tag != genre,
+                        onClick = { tag = if (tag == genre) "" else genre },
+                    )
+                }
             }
         }
         ErrorNote(error)
@@ -902,8 +1687,24 @@ fun RadioScreen(viewModel: JestyViewModel) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = JestyColors.Accent)
             }
+        } else if (stations.isEmpty() && !loading) {
+            Text(
+                "No stations found. Try another name, or clear the country and genre filters.",
+                color = JestyColors.Secondary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(16.dp),
+            )
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
+                if (loading) {
+                    item {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = JestyColors.Accent,
+                            trackColor = JestyColors.Line,
+                        )
+                    }
+                }
                 item { Spacer(Modifier.height(8.dp)) }
                 itemsIndexed(stations, key = { index, station -> "$index-${station.id}" }) { _, station ->
                     val playing = viewModel.player.isRadio && viewModel.player.radioStation?.id == station.id
@@ -921,14 +1722,28 @@ fun RadioScreen(viewModel: JestyViewModel) {
                                 .background(JestyColors.SurfaceElevated),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.Radio, contentDescription = null, tint = if (playing) JestyColors.Accent else JestyColors.Muted)
+                            val favicon = station.favicon?.takeIf { it.isNotBlank() }
+                            if (favicon != null) {
+                                AsyncImage(
+                                    model = favicon,
+                                    contentDescription = station.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                Icon(Icons.Default.Radio, contentDescription = null, tint = if (playing) JestyColors.Accent else JestyColors.Muted)
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(station.name, color = if (playing) JestyColors.Accent else JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(station.metaLine(), color = JestyColors.Secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Icon(Icons.Default.PlayArrow, contentDescription = "Play station", tint = JestyColors.Text)
+                        if (playing) {
+                            Text("LIVE", color = JestyColors.Accent, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        } else {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play station", tint = JestyColors.Text)
+                        }
                     }
                 }
                 item { Spacer(Modifier.height(16.dp)) }
@@ -940,6 +1755,22 @@ fun RadioScreen(viewModel: JestyViewModel) {
 @Composable
 fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
     val tokens = viewModel.tokens
+    val context = LocalContext.current
+    val profile = viewModel.accountProfile
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) viewModel.uploadAvatar(uri)
+    }
+    LaunchedEffect(Unit) {
+        viewModel.loadAccountProfile()
+        if (tokens?.role == "admin") {
+            viewModel.loadGenreLookup()
+            viewModel.loadAudioAnalysis()
+            viewModel.loadLibraryLocation()
+            viewModel.loadInvites()
+            viewModel.loadAdminUsers()
+            viewModel.loadServerSettings()
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -961,12 +1792,27 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                             .background(JestyColors.SurfaceElevated),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = (tokens?.username ?: "?").take(1).uppercase(),
-                            color = JestyColors.Text,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                        )
+                        val userId = profile?.userId ?: tokens?.userId
+                        val accessToken = tokens?.accessToken
+                        if (profile?.hasAvatar == true && userId != null && accessToken != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(viewModel.avatarUrl(userId))
+                                    .addHeader("Authorization", "Bearer $accessToken")
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "Profile photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Text(
+                                text = (tokens?.username ?: "?").take(1).uppercase(),
+                                color = JestyColors.Text,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp,
+                            )
+                        }
                     }
                     Spacer(Modifier.width(12.dp))
                     Column {
@@ -976,6 +1822,15 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                             color = JestyColors.Secondary,
                             fontSize = 12.sp,
                         )
+                        profile?.email?.takeIf { it.isNotBlank() }?.let { email ->
+                            Text(email, color = JestyColors.Secondary, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillButton(text = "Change photo", onClick = { avatarPicker.launch("image/*") }, secondary = true)
+                    if (profile?.hasAvatar == true) {
+                        PillButton(text = "Remove", onClick = { viewModel.removeAvatar() }, secondary = true)
                     }
                 }
                 Text("Server: ${viewModel.serverUrl}", color = JestyColors.Secondary, fontSize = 12.sp)
@@ -1054,7 +1909,6 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
         }
         Spacer(Modifier.height(14.dp))
         SectionTitle("Updates")
-        val context = LocalContext.current
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1121,7 +1975,15 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
             }
         }
         Spacer(Modifier.height(14.dp))
+        AdminLibrarySections(viewModel)
+        Spacer(Modifier.height(14.dp))
         AdminServerSections(viewModel)
+        Spacer(Modifier.height(14.dp))
+        AdminServerSettingsSection(viewModel)
+        Spacer(Modifier.height(14.dp))
+        AdminInvitesSection(viewModel)
+        Spacer(Modifier.height(14.dp))
+        AdminAccountsSection(viewModel)
         Spacer(Modifier.height(18.dp))
         PillButton(
             text = "Sign out",

@@ -8,6 +8,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -100,6 +102,66 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         headers: Map<String, String> = emptyMap(),
     ) {
         raw(method, path, token, body, headers)
+    }
+
+    suspend fun upload(
+        method: String,
+        path: String,
+        token: String,
+        fieldName: String,
+        fileName: String,
+        bytes: ByteArray,
+        contentType: String,
+        fields: Map<String, String> = emptyMap(),
+    ): String = uploadFiles(
+        method = method,
+        path = path,
+        token = token,
+        fieldName = fieldName,
+        files = listOf(Triple(fileName, bytes, contentType)),
+        fields = fields,
+    )
+
+    suspend fun uploadFiles(
+        method: String,
+        path: String,
+        token: String,
+        fieldName: String,
+        files: List<Triple<String, ByteArray, String>>,
+        fields: Map<String, String> = emptyMap(),
+    ): String {
+        val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
+        fields.forEach { (name, value) -> builder.addFormDataPart(name, value) }
+        files.forEach { (fileName, bytes, contentType) ->
+            val safeName = fileName
+                .replace("\"", "")
+                .replace("\r", "")
+                .replace("\n", "")
+                .ifBlank { "upload" }
+            builder.addFormDataPart(
+                fieldName,
+                safeName,
+                bytes.toRequestBody(contentType.toMediaTypeOrNull()),
+            )
+        }
+        val requestBuilder = Request.Builder()
+            .url(baseUrl() + path)
+            .header("Authorization", "Bearer $token")
+            .method(method.uppercase(), builder.build())
+        return withContext(Dispatchers.IO) {
+            try {
+                client.newCall(requestBuilder.build()).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val message = errorMessage(text)
+                        throw ApiException(response.code, message ?: "The server returned an error (${response.code}).")
+                    }
+                    text
+                }
+            } catch (error: IOException) {
+                throw ApiException(0, error.message ?: "Could not reach the server.")
+            }
+        }
     }
 
     suspend fun downloadTo(

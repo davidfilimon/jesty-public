@@ -56,6 +56,7 @@ data class PlaylistDetails(
     val ownerUsername: String? = null,
     val isOwner: Boolean? = null,
     val canEdit: Boolean? = null,
+    val members: List<PlaylistMemberInfo>? = null,
     val isPublic: Boolean? = null,
 )
 

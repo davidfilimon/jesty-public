@@ -838,8 +838,11 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 if (details.songs.isEmpty()) continue
                 val localIds = record.songs.map { it.id }.toSet()
                 val serverIds = details.songs.map { it.id }.toSet()
-                if (localIds != serverIds) {
-                    downloadPlaylist(details, preserveSavedAt = record.savedAt)
+                // A track whose file vanished from the cache must be fetched again
+                // even though the playlist contents still match the server.
+                val missingLocal = record.songs.any { offline.localFile(it.id) == null }
+                if (localIds != serverIds || missingLocal) {
+                    downloadPlaylist(details, preserveSavedAt = record.savedAt)?.join()
                 } else if (details.updatedAt != record.updatedAt) {
                     withContext(Dispatchers.IO) {
                         offline.savePlaylist(
@@ -1232,11 +1235,11 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun offlineFile(songId: String): File? = offline.localFile(songId)
 
-    fun downloadPlaylist(playlist: PlaylistDetails, preserveSavedAt: String? = null) {
-        if (offline.downloadingPlaylistId != null) return
+    fun downloadPlaylist(playlist: PlaylistDetails, preserveSavedAt: String? = null): Job? {
+        if (offline.downloadingPlaylistId != null) return null
         val generation = offline.currentGeneration()
         val app = getApplication<Application>()
-        viewModelScope.launch {
+        return viewModelScope.launch {
             offline.errorMessage = null
             if (playlist.songs.isEmpty()) {
                 offline.errorMessage = "This playlist is empty."
@@ -1255,10 +1258,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     offline.setDownloading(playlist.id, index + 1, playlist.songs.size)
                     continue
                 }
+                val temporary = File(app.cacheDir, "offline-${song.id}.part")
                 try {
                     val ticket = playbackTicket(song.id)
                     val url = streamUrl(ticket)
-                    val temporary = File(app.cacheDir, "offline-${song.id}.part")
                     if (temporary.exists()) temporary.delete()
                     api.downloadTo(url, temporary)
                     val target = withContext(Dispatchers.IO) {
@@ -1266,7 +1269,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                         if (destination.exists()) destination.delete()
                         if (!temporary.renameTo(destination)) {
                             temporary.copyTo(destination, overwrite = true)
-                            temporary.delete()
                         }
                         destination
                     }
@@ -1275,6 +1277,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (error: Exception) {
                     failure = "Could not download \"${song.title}\": ${friendlyError(error)}"
                     break
+                } finally {
+                    // A failed or cancelled transfer leaves a .part file in cacheDir.
+                    if (temporary.exists()) temporary.delete()
                 }
                 offline.setDownloading(playlist.id, index + 1, playlist.songs.size)
             }

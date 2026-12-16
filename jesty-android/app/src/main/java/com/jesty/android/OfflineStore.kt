@@ -81,8 +81,11 @@ class OfflineStore(private val context: Context) {
             val stored = JestyJson.decodeFromString<OfflineStoredIndex>(indexFile.readText())
             playlists = stored.playlists
             files = stored.files.toMutableMap()
-            // Drop files that disappeared from disk.
+            // Drop files that disappeared from disk and rewrite the index so a
+            // deleted cache does not keep promising tracks it no longer has.
+            val before = files.size
             files.entries.removeAll { !File(it.value).exists() }
+            if (files.size != before) persist()
         } catch (_: Exception) {
             playlists = emptyList()
             files = mutableMapOf()

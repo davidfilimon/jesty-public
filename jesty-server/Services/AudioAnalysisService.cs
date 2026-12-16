@@ -137,7 +137,9 @@ public sealed class AudioAnalysisService(
         {
             var root = ResolveMusicRoot();
             var script = ResolveScript();
-            existingPath = await WriteAlreadyAnalyzedAsync();
+            var inputs = await PrepareAnalysisAsync();
+            existingPath = inputs.ExistingPath;
+            var upToDate = inputs.UpToDate;
             if (job.Cancelled)
             {
                 SetFinished(job, message: "The audio analysis was cancelled.");
@@ -268,7 +270,7 @@ public sealed class AudioAnalysisService(
 
             if (job.Cancelled)
             {
-                var saved = await ImportPartialAsync(outputPath, job);
+                var saved = await ImportPartialAsync(outputPath, job, inputs.SongIdsByPath);
                 SetFinished(job, saved, message: saved > 0
                     ? $"Cancelled; saved {saved} analysed track{(saved == 1 ? string.Empty : "s")}."
                     : "The audio analysis was cancelled.");
@@ -277,7 +279,7 @@ public sealed class AudioAnalysisService(
 
             if (timedOut)
             {
-                var saved = await ImportPartialAsync(outputPath, job);
+                var saved = await ImportPartialAsync(outputPath, job, inputs.SongIdsByPath);
                 SetFinished(job, saved, message: saved > 0
                     ? $"Timed out; saved {saved} analysed track{(saved == 1 ? string.Empty : "s")}."
                     : "The audio analysis timed out and was stopped.");
@@ -293,7 +295,7 @@ public sealed class AudioAnalysisService(
                         ?? "The audio analysis process failed.";
                 }
 
-                var saved = await ImportPartialAsync(outputPath, job);
+                var saved = await ImportPartialAsync(outputPath, job, inputs.SongIdsByPath);
                 if (saved > 0)
                 {
                     message += $" Kept {saved} analysed track{(saved == 1 ? string.Empty : "s")}.";
@@ -303,8 +305,11 @@ public sealed class AudioAnalysisService(
                 return;
             }
 
-            var imported = await ImportAsync(outputPath, job);
-            SetFinished(job, imported, message: null);
+            var imported = await ImportAsync(outputPath, job, inputs.SongIdsByPath);
+            SetFinished(
+                job,
+                imported,
+                message: BuildFinishedMessage(imported, upToDate));
         }
         catch (Exception exception)
         {
@@ -352,15 +357,51 @@ public sealed class AudioAnalysisService(
         }
     }
 
+    private sealed record AnalysisInputs(
+        string? ExistingPath,
+        int UpToDate,
+        IReadOnlyDictionary<string, Guid> SongIdsByPath);
+
+    private static string BuildFinishedMessage(int imported, int upToDate)
+    {
+        if (imported > 0)
+        {
+            var tracks = imported == 1 ? "track" : "tracks";
+            return upToDate > 0
+                ? $"Analysed {imported} {tracks} ({upToDate} already up to date)."
+                : $"Analysed {imported} {tracks}.";
+        }
+
+        if (upToDate > 0)
+        {
+            return $"Everything is already analysed ({upToDate} track{(upToDate == 1 ? string.Empty : "s")} up to date).";
+        }
+
+        return "Everything is already analysed.";
+    }
+
     /// <summary>
     /// Writes the paths whose features are still current, so a second run only
     /// decodes new or changed files. A file counts as current when it was
     /// analysed after its last modification and with the same analyser version.
+    /// Also snapshots the path → song id map: the metadata job can move files into
+    /// album folders while the analyser runs, and the results still have to land
+    /// on the right track instead of being dropped.
     /// </summary>
-    private async Task<string?> WriteAlreadyAnalyzedAsync()
+    private async Task<AnalysisInputs> PrepareAnalysisAsync()
     {
         using var scope = scopeFactory.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+        var songs = await database.Songs
+            .AsNoTracking()
+            .Select(song => new { song.Id, song.FilePath })
+            .ToListAsync();
+        var songIdsByPath = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        foreach (var song in songs)
+        {
+            songIdsByPath[Path.GetFullPath(song.FilePath)] = song.Id;
+        }
+
         var paths = await database.SongFeatures
             .AsNoTracking()
             .Join(
@@ -373,7 +414,7 @@ public sealed class AudioAnalysisService(
             .ToListAsync();
         if (paths.Count == 0)
         {
-            return null;
+            return new AnalysisInputs(null, 0, songIdsByPath);
         }
 
         var path = Path.Combine(
@@ -382,10 +423,13 @@ public sealed class AudioAnalysisService(
         await File.WriteAllTextAsync(
             path,
             JsonSerializer.Serialize(new { paths }, JsonOptions));
-        return path;
+        return new AnalysisInputs(path, paths.Count, songIdsByPath);
     }
 
-    private async Task<int> ImportAsync(string outputPath, AnalysisJob job)
+    private async Task<int> ImportAsync(
+        string outputPath,
+        AnalysisJob job,
+        IReadOnlyDictionary<string, Guid> startSongIds)
     {
         await using var stream = File.OpenRead(outputPath);
         var payload = await JsonSerializer.DeserializeAsync<AudioFeatureImport>(
@@ -398,13 +442,18 @@ public sealed class AudioAnalysisService(
 
         using var scope = scopeFactory.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+        // Start map covers files that moved during the run (their old path is in
+        // the analyser output); the current map covers files that moved before the
+        // script walked the folder (their new path is in the output).
+        var songsByPath = new Dictionary<string, Guid>(startSongIds, StringComparer.Ordinal);
         var songs = await database.Songs
             .AsNoTracking()
             .Select(song => new { song.Id, song.FilePath })
             .ToListAsync();
-        var songsByPath = songs
-            .GroupBy(song => song.FilePath, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First().Id, StringComparer.Ordinal);
+        foreach (var song in songs)
+        {
+            songsByPath[Path.GetFullPath(song.FilePath)] = song.Id;
+        }
         var existing = await database.SongFeatures.ToDictionaryAsync(
             features => features.SongId);
         var now = DateTimeOffset.UtcNow;
@@ -456,7 +505,10 @@ public sealed class AudioAnalysisService(
     /// The script checkpoints its JSON while it runs, so a cancelled, timed-out
     /// or crashed run can still keep the tracks it already finished.
     /// </summary>
-    private async Task<int> ImportPartialAsync(string outputPath, AnalysisJob job)
+    private async Task<int> ImportPartialAsync(
+        string outputPath,
+        AnalysisJob job,
+        IReadOnlyDictionary<string, Guid> songIdsByPath)
     {
         if (!File.Exists(outputPath))
         {
@@ -465,7 +517,7 @@ public sealed class AudioAnalysisService(
 
         try
         {
-            return await ImportAsync(outputPath, job);
+            return await ImportAsync(outputPath, job, songIdsByPath);
         }
         catch (Exception exception)
         {

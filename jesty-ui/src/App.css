@@ -3501,6 +3501,16 @@ label {
   cursor: default;
 }
 
+/* Home playlist shelves reuse the song card; smart playlists get an icon tile. */
+.playlist-card__tile {
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--placeholder));
+  color: var(--text-secondary);
+}
+
+.playlist-card:hover .playlist-card__tile {
+  color: var(--text);
+}
+
 /* ---------- Tracklist Table ---------- */
 
 .songs-table__head,

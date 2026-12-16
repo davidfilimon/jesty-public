@@ -167,6 +167,7 @@ import { SharedPlaylistsDialog } from './SharedPlaylistsDialog'
 import { ArtistDialog } from './ArtistDialog'
 import { primaryArtist, splitArtistCredit } from './artists'
 import { PlaylistCover, CollectionCover } from './PlaylistCover'
+import { smartPlaylistIcon } from './playlistIcons'
 import { DevicesMenu } from './DevicesMenu'
 import './App.css'
 
@@ -4054,7 +4055,7 @@ function LibraryScreen({
                     type="button"
                   >
                     <span className="playlist-badge" aria-hidden="true">
-                      <Icon name="refresh" size={14} />
+                      <Icon name={smartPlaylistIcon(smart.id)} size={14} />
                     </span>
                     <span>{smart.name}</span>
                     <span className="nav-count">{smart.songCount}</span>
@@ -4678,6 +4679,9 @@ function LibraryScreen({
                   ratings={ratings}
                   onRateSong={onRateSong}
                   playlists={playlists}
+                  smartPlaylists={smartPlaylists}
+                  onOpenPlaylist={(playlistId) => onSelectCollection(playlistId)}
+                  onOpenSmartPlaylist={(smartId) => onSelectCollection(`${smartCollectionPrefix}${smartId}`)}
                   onAddToPlaylist={addToPlaylistWithSync}
                   onOpenArtist={openArtist}
                   playbackBusy={playbackBusy}
@@ -4726,7 +4730,7 @@ function LibraryScreen({
                 />
               ) : smartId ? (
                 <div className="collection-hero__tile" aria-hidden="true">
-                  <Icon name="refresh" size={38} />
+                  <Icon name={smartPlaylistIcon(smartId)} size={38} />
                 </div>
               ) : null}
               {heroCoverEditable && (

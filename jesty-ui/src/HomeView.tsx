@@ -5,11 +5,14 @@ import type {
   HomeFilters,
   PlaylistSummary,
   RecommendationFeedback,
+  SmartPlaylistSummary,
   Song,
 } from './api'
 import { AlbumDialog, type AlbumView } from './AlbumDialog'
 import { CoverArt } from './CoverArt'
 import { Icon } from './Icon'
+import { PlaylistCover } from './PlaylistCover'
+import { smartPlaylistIcon } from './playlistIcons'
 import { Select } from './Select'
 import { SongContextMenu } from './SongContextMenu'
 import { useLongPress } from './longPress'
@@ -179,6 +182,77 @@ function AlbumCard({
   )
 }
 
+function PlaylistCard({
+  playlist,
+  accessToken,
+  onOpen,
+}: {
+  playlist: PlaylistSummary
+  accessToken: string
+  onOpen: () => void
+}) {
+  const count = playlist.songCount
+  return (
+    <button
+      className="song-card playlist-card"
+      type="button"
+      aria-label={`Open playlist ${playlist.name}`}
+      onClick={onOpen}
+    >
+      <div className="song-card__artwork">
+        <PlaylistCover
+          accessToken={accessToken}
+          hasCover={playlist.hasCover ?? false}
+          playlistId={playlist.id}
+          ownerUserId={playlist.ownerUserId}
+          revision={Date.parse(playlist.updatedAt) || 0}
+          size="lg"
+        />
+        <span className="song-card__play song-card__play--open" aria-hidden="true">
+          <Icon name="arrow" size={16} />
+        </span>
+      </div>
+      <strong title={playlist.name}>{playlist.name}</strong>
+      <span className="song-card__subtitle" title={playlist.name}>
+        {count} {count === 1 ? 'song' : 'songs'}
+        {playlist.isShared ? ` · ${playlist.ownerUsername ?? 'Shared'}` : ''}
+      </span>
+    </button>
+  )
+}
+
+function SmartPlaylistCard({
+  playlist,
+  onOpen,
+}: {
+  playlist: SmartPlaylistSummary
+  onOpen: () => void
+}) {
+  const count = playlist.songCount
+  return (
+    <button
+      className="song-card playlist-card"
+      type="button"
+      aria-label={`Open smart playlist ${playlist.name}`}
+      title={playlist.description}
+      onClick={onOpen}
+    >
+      <div className="song-card__artwork">
+        <div className="cover-art cover-art--lg playlist-card__tile" aria-hidden="true">
+          <Icon name={smartPlaylistIcon(playlist.id)} size={34} />
+        </div>
+        <span className="song-card__play song-card__play--open" aria-hidden="true">
+          <Icon name="arrow" size={16} />
+        </span>
+      </div>
+      <strong title={playlist.name}>{playlist.name}</strong>
+      <span className="song-card__subtitle" title={playlist.description}>
+        {count} {count === 1 ? 'song' : 'songs'}
+      </span>
+    </button>
+  )
+}
+
 function Shelf({
   id,
   title,
@@ -251,6 +325,9 @@ export function HomeView({
   ratings = {},
   onRateSong,
   playlists,
+  smartPlaylists,
+  onOpenPlaylist,
+  onOpenSmartPlaylist,
   onAddToPlaylist,
   onOpenArtist,
 }: {
@@ -281,6 +358,9 @@ export function HomeView({
   ratings?: Record<string, number>
   onRateSong?: (song: Song, rating: number) => void
   playlists: PlaylistSummary[]
+  smartPlaylists: SmartPlaylistSummary[]
+  onOpenPlaylist: (playlistId: string) => void
+  onOpenSmartPlaylist: (smartId: string) => void
   onAddToPlaylist: (song: Song, playlistId: string) => void
   onOpenArtist: (artist: string) => void
 }) {
@@ -432,6 +512,7 @@ export function HomeView({
   const recommendedAlbums = data?.recommendedAlbums ?? []
   const community = data?.community ?? []
   const recentlyPlayed = data?.recentlyPlayed ?? []
+  const filledSmartPlaylists = smartPlaylists.filter((playlist) => playlist.songCount > 0)
   const dataGenres = data?.genres ?? []
   const analyzedSongs = data?.analyzedSongs ?? 0
   const yearMin = data?.yearMin ?? undefined
@@ -740,6 +821,29 @@ export function HomeView({
                   disabled={playbackBusy}
                   onOpen={() => setOpenAlbum(album)}
                   onOpenArtist={onOpenArtist}
+                />
+              ))}
+            </Shelf>
+          )}
+          {playlists.length > 0 && (
+            <Shelf id="shelf-your-playlists" title="Your playlists" empty={null}>
+              {playlists.map((playlist) => (
+                <PlaylistCard
+                  key={playlist.id}
+                  playlist={playlist}
+                  accessToken={accessToken}
+                  onOpen={() => onOpenPlaylist(playlist.id)}
+                />
+              ))}
+            </Shelf>
+          )}
+          {filledSmartPlaylists.length > 0 && (
+            <Shelf id="shelf-smart-playlists" title="Smart playlists" empty={null}>
+              {filledSmartPlaylists.map((playlist) => (
+                <SmartPlaylistCard
+                  key={playlist.id}
+                  playlist={playlist}
+                  onOpen={() => onOpenSmartPlaylist(playlist.id)}
                 />
               ))}
             </Shelf>

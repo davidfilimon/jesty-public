@@ -21,6 +21,7 @@ import {
   getHome,
   getLikedSongs,
   getRatings,
+  getSmartPlaylist,
   getSmartPlaylists,
   getMessageThreads,
   getConversation,
@@ -4805,6 +4806,45 @@ describe('Jesty UI', () => {
     fireEvent.pause(second)
     expect(second.volume).toBeGreaterThan(0)
     expect(first.getAttribute('src')).toBeNull()
+  })
+
+  it('shows playlist shelves on Home and opens the chosen collection', async () => {
+    const playlist: PlaylistSummary = {
+      id: 'playlist-1',
+      name: 'Evening mix',
+      createdAt: '2026-12-01T12:00:00Z',
+      updatedAt: '2026-12-01T12:00:00Z',
+      songCount: 2,
+    }
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getPlaylists).mockResolvedValue([playlist])
+    vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
+    vi.mocked(getSmartPlaylists).mockResolvedValue([{
+      id: 'top-rated',
+      name: 'Top rated',
+      description: 'Songs you gave four or five stars.',
+      songCount: 2,
+    }])
+    vi.mocked(getSmartPlaylist).mockResolvedValue({
+      id: 'top-rated',
+      name: 'Top rated',
+      description: 'Songs you gave four or five stars.',
+      songCount: 2,
+      songs,
+    })
+    render(<App />)
+
+    const yourShelf = await screen.findByRole('region', { name: 'Your playlists' })
+    expect(within(yourShelf).getByText('Evening mix')).toBeTruthy()
+    fireEvent.click(within(yourShelf).getByRole('button', { name: 'Open playlist Evening mix' }))
+    await waitFor(() => expect(getPlaylist).toHaveBeenCalledWith(authTokens.accessToken, 'playlist-1'))
+
+    openLibrary()
+    fireEvent.click(screen.getByRole('button', { name: /^Home/ }))
+    const smartShelf = await screen.findByRole('region', { name: 'Smart playlists' })
+    fireEvent.click(within(smartShelf).getByRole('button', { name: 'Open smart playlist Top rated' }))
+    await waitFor(() => expect(getSmartPlaylist).toHaveBeenCalledWith(authTokens.accessToken, 'top-rated'))
   })
 
   it('does not block the library when Home fails to load', async () => {

@@ -407,12 +407,13 @@ pub(crate) fn json_response(
 }
 
 /// Starts a tiny static file server for the embedded UI and returns its port.
-/// The preferred port is fixed so the webview origin (and its storage) is stable;
-/// if it is taken, a random free port is used instead.
+/// The preferred port is fixed so the webview origin (and its storage: session,
+/// theme, chosen server) survives restarts. If it is still held for a moment by
+/// the previous process during an update, wait briefly before moving to the next
+/// deterministic port; a random port would change the origin and lose the session
+/// on every launch while the preferred one is busy.
 fn start_ui_server(app: tauri::AppHandle) -> io::Result<u16> {
-    let server = Server::http(("127.0.0.1", UI_PORT))
-        .or_else(|_| Server::http(("127.0.0.1", 0)))
-        .map_err(|error| io::Error::other(error.to_string()))?;
+    let server = bind_ui_server()?;
 
     let port = server
         .server_addr()
@@ -430,6 +431,31 @@ fn start_ui_server(app: tauri::AppHandle) -> io::Result<u16> {
     });
 
     Ok(port)
+}
+
+fn bind_ui_server() -> io::Result<Server> {
+    let mut last_error = String::new();
+    for attempt in 0..20 {
+        match Server::http(("127.0.0.1", UI_PORT)) {
+            Ok(server) => return Ok(server),
+            Err(error) => {
+                last_error = error.to_string();
+                if attempt < 19 {
+                    thread::sleep(std::time::Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    for offset in 1..=9u16 {
+        if let Ok(server) = Server::http(("127.0.0.1", UI_PORT + offset)) {
+            return Ok(server);
+        }
+    }
+    Server::http(("127.0.0.1", 0)).map_err(|error| {
+        io::Error::other(format!(
+            "could not bind the UI server ({last_error}; fallback {error})"
+        ))
+    })
 }
 
 fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {

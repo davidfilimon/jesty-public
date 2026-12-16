@@ -211,7 +211,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             editor.putString("tokens", JestyJson.encodeToString(value))
         }
-        editor.apply()
+        // Tokens must reach disk before the process can be killed, so a login or
+        // rotation is never lost on the next launch.
+        editor.commit()
     }
 
     private fun clientId(): String {
@@ -257,15 +259,66 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val refreshToken = latest?.refreshToken?.takeIf { it.isNotBlank() }
                         ?: throw ApiException(401, "Sign in again.")
-                    val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
-                    val refreshed = JestyJson.decodeFromString<AuthTokens>(
-                        api.raw("POST", "/api/auth/refresh", body = body)
-                    )
-                    updateTokens(refreshed)
-                    refreshed.accessToken
+                    val refreshed = try {
+                        val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
+                        JestyJson.decodeFromString<AuthTokens>(
+                            api.raw("POST", "/api/auth/refresh", body = body)
+                        )
+                    } catch (refreshError: ApiException) {
+                        // Only drop the session if it is still the one whose refresh
+                        // token the server rejected; a sign-out or a new sign-in that
+                        // happened meanwhile must win.
+                        if (refreshError.status == 401 && tokens?.refreshToken == refreshToken) {
+                            expireSession()
+                        }
+                        throw refreshError
+                    }
+                    val latestAfter = tokens
+                    if (latestAfter == null) throw ApiException(401, "Sign in again.")
+                    if (latestAfter.refreshToken != refreshToken) {
+                        // A different sign-in happened while this refresh was in
+                        // flight; use its fresh access token instead of reviving the
+                        // old account's tokens.
+                        latestAfter.accessToken
+                    } else {
+                        updateTokens(refreshed)
+                        refreshed.accessToken
+                    }
                 }
             }
             block(accessToken)
+        }
+    }
+
+    private fun expireSession() {
+        if (tokens == null) return
+        updateTokens(null)
+        viewModelScope.launch {
+            stopBackgroundLoops()
+            party.reset()
+            player.stop()
+            offline.deactivate()
+            pendingPlays.deactivate()
+            songs = emptyList()
+            likedIds = emptySet()
+            ratings = emptyMap()
+            playlists = emptyList()
+            smartPlaylists = emptyList()
+            home = null
+            homeError = null
+            libraryError = null
+            actionError = null
+            actionNotice = null
+            friends = emptyList()
+            messageThreads = emptyList()
+            unreadMessages = 0
+            sharedPlaylists = emptyList()
+            releases = emptyList()
+            releasesSeenDate = null
+            devices = null
+            sessions = emptyList()
+            accountProfile = null
+            lyricsCache.clear()
         }
     }
 

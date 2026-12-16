@@ -101,11 +101,13 @@ jobs:
           - web:     static React UI bundle (tar.gz and zip)
           - desktop: macOS .dmg (Apple Silicon + Intel), Windows NSIS/MSI,
                      Linux .deb and .AppImage
+          - android: signed release .apk
           - ios:     unsigned .ipa for sideloading and a Simulator .app zip
+          - docker:  all-in-one image ghcr.io/davidfilimon/jesty-public
 
-          Desktop installs keep updating through the Jesty updater. The iOS
-          builds are unsigned: re-sign them with your own certificate before
-          installing on a device.
+          Desktop installs keep updating through Jesty's latest.json updater.
+          The iOS builds are unsigned: re-sign them with your own certificate
+          before installing on a device.
           EOF
           )
           gh release create "$TAG" --verify-tag --title "Jesty $TAG" --notes "$notes"
@@ -177,7 +179,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: jesty-ui/package-lock.json
 
@@ -232,7 +234,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: |
             jesty-ui/package-lock.json
@@ -334,6 +336,17 @@ jobs:
             args="$args --config $config"
           fi
           echo "args=$args" >> "$GITHUB_OUTPUT"
+
+      - name: Export updater key password
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # Only export a password when one is configured: an empty variable can
+          # make some signer versions try to decrypt a passwordless key.
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ]; then
+            printf 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD=%s\n' "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" >> "$GITHUB_ENV"
+          fi
 
       - name: Build and publish
         uses: tauri-apps/tauri-action@v1

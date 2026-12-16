@@ -112,29 +112,62 @@ export function SongContextMenu({
   const top = Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8))
 
   useEffect(() => {
-    // A mobile long-press can nudge the page while the browser UI settles; ignore
-    // the first moments so the menu does not close the instant it opens.
-    const ignoreUntil = Date.now() + 350
+    // The click that opens the menu (and the trackpad jitter around it) must not
+    // close it. On macOS WebKit the contextmenu event can arrive around the same
+    // press, and a two-finger click emits tiny scroll/resize noise, so ignore
+    // secondary buttons and the first moments after opening.
+    const openedAt = Date.now()
+    const width = window.innerWidth
+    const height = window.innerHeight
     const close = () => onCloseRef.current()
+    const insideMenu = (target: EventTarget | null) =>
+      target instanceof Node && menuRef.current?.contains(target) === true
     const closeOnPointer = (event: PointerEvent) => {
-      if (Date.now() < ignoreUntil) return
-      if (menuRef.current?.contains(event.target as Node)) return
+      if (event.button !== 0 && event.button !== 2) return
+      if (Date.now() - openedAt < 350) return
+      if (insideMenu(event.target)) return
       close()
     }
-    const closeOnScroll = () => {
-      if (Date.now() >= ignoreUntil) close()
+
+    // Measure a real scroll of the page / list rather than closing on the
+    // sub-pixel drift a right click on a MacBook trackpad can produce.
+    const initialScrolls = new Map<EventTarget, { x: number; y: number }>()
+    const trackScroll = (node: Element | null) => {
+      if (node) initialScrolls.set(node, { x: node.scrollLeft, y: node.scrollTop })
+    }
+    trackScroll(document.querySelector('.main-content'))
+    trackScroll(document.scrollingElement)
+    const closeOnScroll = (event: Event) => {
+      if (insideMenu(event.target)) return
+      if (Date.now() - openedAt < 450) return
+      const target = event.target
+      if (target instanceof Element) {
+        const initial = initialScrolls.get(target)
+        if (initial) {
+          const moved = Math.abs(target.scrollLeft - initial.x)
+            + Math.abs(target.scrollTop - initial.y)
+          if (moved < 24) return
+        }
+      }
+      close()
+    }
+    const closeOnResize = () => {
+      if (Date.now() - openedAt < 400) return
+      // WebKit can emit a resize while the window is unchanged; ignore it.
+      if (window.innerWidth === width && window.innerHeight === height) return
+      close()
     }
     const handleKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') close()
     }
 
     window.addEventListener('pointerdown', closeOnPointer, true)
-    window.addEventListener('resize', close)
+    window.addEventListener('resize', closeOnResize)
     window.addEventListener('scroll', closeOnScroll, true)
     window.addEventListener('keydown', handleKey)
     return () => {
       window.removeEventListener('pointerdown', closeOnPointer, true)
-      window.removeEventListener('resize', close)
+      window.removeEventListener('resize', closeOnResize)
       window.removeEventListener('scroll', closeOnScroll, true)
       window.removeEventListener('keydown', handleKey)
     }
@@ -144,6 +177,7 @@ export function SongContextMenu({
     <div
       className="song-context-menu"
       onMouseDown={(event) => event.stopPropagation()}
+      onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
       ref={menuRef}

@@ -9,6 +9,18 @@ import { watchTextSuggestions } from './textSuggestions'
 // app while typing, so turn them off everywhere, including later dialogs.
 watchTextSuggestions()
 
+// Keep the webview's native right-click menu (Reload / Inspect in the desktop
+// shell) from covering the app's own song menu. Text fields and lyrics keep it
+// so copy and paste still work there.
+window.addEventListener('contextmenu', (event) => {
+  const target = event.target
+  if (target instanceof Element
+    && target.closest('input, textarea, select, [contenteditable="true"], .lyrics__scroll')) {
+    return
+  }
+  event.preventDefault()
+})
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />

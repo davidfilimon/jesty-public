@@ -5,8 +5,10 @@ struct HomeView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var store: HomeStore
+    @EnvironmentObject private var offline: OfflineStore
 
     @State private var showFilters = false
+    @State private var smartPlaylists: [SmartPlaylistSummary] = []
     @State private var selectedAlbum: AlbumRecommendation?
     @State private var filters = HomeFilters()
     @State private var releases: [ReleaseNotification] = []
@@ -31,6 +33,14 @@ struct HomeView: View {
     /// for the results under it.
     private var isSearching: Bool {
         !searchQuery.isEmpty
+    }
+
+    /// Downloaded playlists stay visible when the server is unreachable, like
+    /// the Playlists tab does.
+    private var homePlaylists: [PlaylistSummary] {
+        let downloaded = offline.playlists.map(\.summary)
+        let downloadedIds = Set(downloaded.map(\.id))
+        return downloaded + library.playlists.filter { !downloadedIds.contains($0.id) }
     }
 
     private var searchResults: [Song] {
@@ -112,6 +122,7 @@ struct HomeView: View {
                     .refreshable {
                         await store.refresh(session: session)
                         await library.refresh(session: session)
+                        await loadSmartPlaylists()
                     }
                 }
             }
@@ -121,6 +132,7 @@ struct HomeView: View {
                 await store.loadIfNeeded(session: session)
                 filters = store.filters
                 await loadReleases()
+                await loadSmartPlaylists()
                 // A tapped push opens the sheet once Home is on screen.
                 if PushRegistration.shared.opensReleasesAfterLaunch {
                     PushRegistration.shared.opensReleasesAfterLaunch = false
@@ -159,6 +171,26 @@ struct HomeView: View {
                     .environmentObject(player)
                     .environmentObject(library)
             }
+            .navigationDestination(for: PlaylistsRoute.self) { route in
+                switch route {
+                case .playlist(let playlist):
+                    PlaylistDetailView(playlist: playlist)
+                case .smart(let smart):
+                    SmartPlaylistDetailView(summary: smart)
+                }
+            }
+        }
+    }
+
+    private func loadSmartPlaylists() async {
+        guard !library.isOffline else {
+            smartPlaylists = []
+            return
+        }
+        if let items = try? await session.authorized({ api, token in
+            try await api.smartPlaylists(token: token)
+        }) {
+            smartPlaylists = items.filter { $0.songCount > 0 }
         }
     }
 
@@ -793,7 +825,8 @@ struct HomeView: View {
             }
 
             if data.recentlyPlayed.isEmpty && data.recommended.isEmpty
-                && (data.community?.isEmpty ?? true) {
+                && (data.community?.isEmpty ?? true)
+                && homePlaylists.isEmpty && smartPlaylists.isEmpty {
                 emptyState
             }
         } else if store.isLoading {
@@ -801,8 +834,42 @@ struct HomeView: View {
                 .tint(Theme.accent)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 40)
-        } else {
+        } else if homePlaylists.isEmpty && smartPlaylists.isEmpty {
             emptyState
+        }
+
+        // Playlist shelves stay available even when the recommendation call is
+        // still loading or failed, since the library already knows them.
+        if !homePlaylists.isEmpty {
+            section(title: "Your playlists") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(homePlaylists) { playlist in
+                            NavigationLink(value: PlaylistsRoute.playlist(playlist)) {
+                                playlistCard(playlist)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+
+        if !smartPlaylists.isEmpty {
+            section(title: "Smart playlists") {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(smartPlaylists) { smart in
+                            NavigationLink(value: PlaylistsRoute.smart(smart)) {
+                                smartPlaylistCard(smart)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
         }
     }
 
@@ -901,6 +968,55 @@ struct HomeView: View {
                 Task { await store.sendFeedback(song, kind: kind, session: session) }
             }
         )
+    }
+
+    private func playlistCard(_ playlist: PlaylistSummary) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PlaylistArtworkView(
+                playlistId: playlist.id,
+                hasCover: playlist.hasCover,
+                size: 132,
+                version: Int(playlist.updatedAt.timeIntervalSince1970)
+            )
+            Text(playlist.name)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            if playlist.isShared == true {
+                Text("Shared by \(playlist.ownerUsername ?? "another user")")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.accent)
+                    .lineLimit(1)
+            } else {
+                Text("\(playlist.songCount) \(playlist.songCount == 1 ? "song" : "songs")")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: 132, alignment: .leading)
+    }
+
+    private func smartPlaylistCard(_ smart: SmartPlaylistSummary) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Theme.surfaceElevated)
+                    .frame(width: 132, height: 132)
+                Image(systemName: smartPlaylistSymbol(smart.id))
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            Text(smart.name)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            Text("\(smart.songCount) \(smart.songCount == 1 ? "song" : "songs")")
+                .font(.caption2)
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+        }
+        .frame(width: 132, alignment: .leading)
     }
 
     private func albumCard(_ album: AlbumRecommendation) -> some View {

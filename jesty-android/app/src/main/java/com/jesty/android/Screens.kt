@@ -57,10 +57,14 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -435,6 +439,16 @@ fun MainScreen(viewModel: JestyViewModel) {
     }
 }
 
+private fun smartPlaylistIcon(id: String): ImageVector = when (id) {
+    "recently-added" -> Icons.Default.AutoAwesome
+    "recently-played" -> Icons.Default.Schedule
+    "on-repeat" -> Icons.Default.Repeat
+    "forgotten-favourites" -> Icons.Default.Favorite
+    "top-rated" -> Icons.Default.Star
+    "never-played" -> Icons.Default.VisibilityOff
+    else -> Icons.Default.QueueMusic
+}
+
 private fun greetingFor(): String {
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     return when {
@@ -457,9 +471,22 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     var selectedProfileUserId by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
+    var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
+    openedPlaylist?.let { playlist ->
+        PlaylistDetailScreen(viewModel, summary = playlist, smart = null) { openedPlaylist = null }
+        return
+    }
+    openedSmart?.let { smart ->
+        PlaylistDetailScreen(viewModel, summary = null, smart = smart) { openedSmart = null }
+        return
+    }
     LaunchedEffect(Unit) {
         if (viewModel.home == null) viewModel.loadHome()
         if (viewModel.releases.isEmpty()) viewModel.loadReleases()
+        if (viewModel.playlists.isEmpty() && viewModel.smartPlaylists.isEmpty()) {
+            viewModel.refreshPlaylistsNow()
+        }
     }
     LaunchedEffect(query) {
         if (query.trim().length >= 2) {
@@ -479,6 +506,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             refreshing = true
             scope.launch {
                 viewModel.refreshHomeNow()
+                viewModel.refreshPlaylistsNow()
                 refreshing = false
             }
         },
@@ -688,6 +716,115 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                         fontSize = 13.sp,
                         modifier = Modifier.padding(16.dp),
                     )
+                }
+            }
+            val smartShelves = viewModel.smartPlaylists.filter { it.songCount > 0 }
+            if (smartShelves.isNotEmpty()) {
+                SectionTitle("Smart playlists")
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(smartShelves, key = { "home-smart-${it.id}" }) { smart ->
+                        Column(
+                            modifier = Modifier
+                                .width(126.dp)
+                                .clickable { openedSmart = smart },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(126.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(JestyColors.SurfaceElevated),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    smartPlaylistIcon(smart.id),
+                                    contentDescription = null,
+                                    tint = JestyColors.Accent,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                smart.name,
+                                color = JestyColors.Text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${smart.songCount} songs",
+                                color = JestyColors.Secondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            if (viewModel.playlists.isNotEmpty()) {
+                SectionTitle("Your playlists")
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(viewModel.playlists, key = { "home-playlist-${it.id}" }) { playlist ->
+                        Column(
+                            modifier = Modifier
+                                .width(126.dp)
+                                .clickable { openedPlaylist = playlist },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(126.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(JestyColors.SurfaceElevated),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val token = viewModel.tokens?.accessToken
+                                if (token != null && playlist.hasCover) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(viewModel.playlistCoverUrl(playlist.id))
+                                            .addHeader("Authorization", "Bearer $token")
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = playlist.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.QueueMusic,
+                                        contentDescription = null,
+                                        tint = JestyColors.Muted,
+                                        modifier = Modifier.size(36.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                playlist.name,
+                                color = JestyColors.Text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (playlist.isShared == true) "Shared by ${playlist.ownerUsername ?: "another user"}" else "${playlist.songCount} songs",
+                                color = if (playlist.isShared == true) JestyColors.Accent else JestyColors.Secondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -1113,7 +1250,7 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
                                 .background(JestyColors.SurfaceElevated),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = JestyColors.Accent)
+                            Icon(smartPlaylistIcon(smart.id), contentDescription = null, tint = JestyColors.Accent)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {

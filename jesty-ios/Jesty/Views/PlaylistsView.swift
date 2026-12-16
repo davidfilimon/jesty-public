@@ -310,7 +310,7 @@ struct SmartPlaylistRow: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Theme.surface)
                     .frame(width: 56, height: 56)
-                Image(systemName: "sparkles")
+                Image(systemName: smartPlaylistSymbol(playlist.id))
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Theme.accent)
             }

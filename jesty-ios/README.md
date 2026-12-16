@@ -57,6 +57,20 @@ On a physical device, set your own team in `DEVELOPMENT_TEAM` in `project.yml`
 (or in Xcode's Signing & Capabilities) before running. The simulator needs no
 team.
 
+## Updates
+
+iOS apps cannot install an `.ipa` over themselves. Every release attaches an
+`altstore-source.json` asset, so AltStore / SideStore users can add this stable
+source URL once:
+
+```
+https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json
+```
+
+New tags then appear in SideStore/AltStore with an Update button. The app also
+runs a discreet version check against GitHub Releases and shows a small banner
+("Jesty <version> is available") linking to the release page.
+
 ## Notes
 
 - The app allows plain HTTP to a local server (`NSAllowsLocalNetworking`) and

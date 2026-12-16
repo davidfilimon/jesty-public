@@ -21,6 +21,10 @@ with the queue, and the same API.
   radio continuation when a queue ends, and play logging.
 - ReplayGain-style loudness normalisation from the analysed `gainDb` and a
   crossfade fade-out/fade-in (0–12 seconds), both in Profile → Playback.
+- **In-app updates** from GitHub Releases: Profile → Updates checks
+  `releases/latest`, downloads the `.apk`, asks once for "Install unknown apps"
+  and hands it to the system installer (1 tap to confirm). Obtainium can track
+  the same GitHub Releases page without any extra code.
 
 ## Build
 
@@ -33,6 +37,24 @@ cd jesty-android
 ```
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+For a release build (version and signing come from the environment):
+
+```bash
+JESTY_VERSION_NAME=1.2.0 JESTY_VERSION_CODE=10200 ./gradlew assembleRelease
+```
+
+The release workflow signs the APK with the keystore from these optional
+GitHub secrets (when unset it falls back to the debug signing key, which is
+fine for testing but cannot update an older install reliably):
+
+- `ANDROID_KEYSTORE_BASE64` — base64 of the `.jks` file
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+Keep the same keystore for every release so the in-app updater and Obtainium
+can install the new APK over the old one without losing data.
 
 On an emulator the default server address is `http://10.0.2.2:5080`, which
 reaches the host machine. On a phone enter the server's LAN or tunnel address.

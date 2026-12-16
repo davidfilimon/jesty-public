@@ -1,8 +1,8 @@
 name: CI
 
-# Runs the server, UI, Python and iOS checks on every push and pull request so a
-# regression is caught before it reaches main. The release workflows only build
-# artifacts; they do not run these suites.
+# Runs the server, UI, Python, iOS and Android checks on every push or pull
+# request so a regression is caught before it reaches main. The release
+# workflows only build artifacts; they do not run these suites.
 
 on:
   push:
@@ -124,14 +124,21 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # The ubuntu runner ships the Android SDK and sdkmanager. Avoid
+      # android-actions/setup-android here: newer cmdline-tools no longer
+      # provide the legacy `tools` package it tries to install.
       - name: Install Android SDK packages
         shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME" -path '*/cmdline-tools/*/bin/sdkmanager' | head -n 1)"
+          fi
+          test -n "$sdkmanager_bin"
+          yes | "$sdkmanager_bin" --licenses > /dev/null || true
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build the debug APK
         working-directory: jesty-android

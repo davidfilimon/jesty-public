@@ -8,7 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -55,6 +57,21 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var crossfadeSeconds by mutableStateOf(prefs.getInt("crossfadeSeconds", 0))
         private set
+    var updateChecking by mutableStateOf(false)
+        private set
+    var availableUpdate by mutableStateOf<AppUpdate?>(null)
+        private set
+    var updateError by mutableStateOf<String?>(null)
+        private set
+    var updateDownloading by mutableStateOf(false)
+        private set
+    var updateProgress by mutableStateOf(0f)
+        private set
+    var updateNotice by mutableStateOf<String?>(null)
+        private set
+    var needsInstallPermission by mutableStateOf(false)
+        private set
+    private var downloadedUpdate: java.io.File? = null
 
     val player = PlayerController(this, application)
 
@@ -421,5 +438,82 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         crossfadeSeconds = value.coerceIn(0, 12)
         prefs.edit().putInt("crossfadeSeconds", crossfadeSeconds).apply()
         player.onPreferencesChanged()
+    }
+
+    fun currentVersionName(): String = BuildConfig.VERSION_NAME
+
+    fun checkForUpdates() {
+        if (updateChecking) return
+        viewModelScope.launch {
+            updateChecking = true
+            updateError = null
+            updateNotice = null
+            try {
+                val release = GitHubUpdates.latestRelease()
+                if (GitHubUpdates.isNewer(release.tag, currentVersionName())) {
+                    availableUpdate = release
+                } else {
+                    availableUpdate = null
+                    updateNotice = "You're up to date."
+                }
+            } catch (error: Exception) {
+                updateError = friendlyError(error)
+            } finally {
+                updateChecking = false
+            }
+        }
+    }
+
+    fun updateAction() {
+        val update = availableUpdate
+        if (update == null) {
+            checkForUpdates()
+            return
+        }
+        val context = getApplication<Application>()
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            needsInstallPermission = true
+            return
+        }
+        val existing = downloadedUpdate?.takeIf { it.exists() }
+        if (existing != null) {
+            viewModelScope.launch {
+                try {
+                    updateError = null
+                    withContext(Dispatchers.IO) { GitHubUpdates.installApk(context, existing) }
+                    needsInstallPermission = false
+                    updateNotice = "Installer opened. Confirm the install."
+                } catch (error: Exception) {
+                    updateError = friendlyError(error)
+                }
+            }
+            return
+        }
+        if (updateDownloading) return
+        viewModelScope.launch {
+            updateDownloading = true
+            updateError = null
+            updateNotice = null
+            updateProgress = 0f
+            needsInstallPermission = false
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    GitHubUpdates.downloadApk(context, update) { progress ->
+                        updateProgress = progress
+                    }
+                }
+                downloadedUpdate = file
+                withContext(Dispatchers.IO) { GitHubUpdates.installApk(context, file) }
+                updateNotice = "Installer opened. Confirm the install."
+            } catch (error: Exception) {
+                updateError = friendlyError(error)
+            } finally {
+                updateDownloading = false
+            }
+        }
+    }
+
+    fun clearInstallPermissionPrompt() {
+        needsInstallPermission = false
     }
 }

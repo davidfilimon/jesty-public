@@ -1119,12 +1119,18 @@ The all-platform release builds and packages:
 | Web UI | Static React bundle (`tar.gz` and `zip`) |
 | Desktop | macOS `.dmg` (Apple Silicon + Intel), Windows NSIS/MSI, Linux `.deb` and `.AppImage` |
 | iOS | Unsigned device `.ipa` and a Simulator `.app` zip |
-| Android | Debug-signed `.apk` |
+| Android | Signed `.apk` (release keystore secrets when configured) |
+| iOS update source | `altstore-source.json` for AltStore / SideStore |
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+Android users can update from Profile → Updates inside the app (one system
+confirmation tap) or with Obtainium against the GitHub Releases page; iOS users
+without an App Store account add the stable AltStore/SideStore source
+`https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json`.
 
 The release workflow can also be started from the Actions tab with an existing tag as input.
 The desktop part reuses the same builds as the updater channel but publishes to the release in

@@ -376,18 +376,58 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # The ubuntu runner ships the Android SDK and sdkmanager. Avoid
+      # android-actions/setup-android here: newer cmdline-tools no longer
+      # provide the legacy `tools` package it tries to install.
       - name: Install Android SDK packages
         shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager_bin="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdkmanager_bin" ]; then
+            sdkmanager_bin="$(find "$ANDROID_HOME" -path '*/cmdline-tools/*/bin/sdkmanager' | head -n 1)"
+          fi
+          test -n "$sdkmanager_bin"
+          yes | "$sdkmanager_bin" --licenses > /dev/null || true
+          "$sdkmanager_bin" --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set Android version
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NUMERIC: ${{ needs.prepare.outputs.numeric }}
+        run: |
+          set -euo pipefail
+          IFS=. read -r major minor patch <<< "$NUMERIC"
+          major=${major:-1}
+          minor=${minor:-0}
+          patch=${patch:-0}
+          echo "JESTY_VERSION_NAME=$VERSION" >> "$GITHUB_ENV"
+          echo "JESTY_VERSION_CODE=$((major * 10000 + minor * 100 + patch))" >> "$GITHUB_ENV"
+
+      - name: Set up Android signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jesty-release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/jesty-release.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "ANDROID_KEYSTORE_BASE64 is not set; building with the default debug signing key."
+          fi
 
       - name: Build the APK
         working-directory: jesty-android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Package the APK
         working-directory: jesty-android
@@ -397,7 +437,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/jesty-android-${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/jesty-android-${VERSION}.apk"
 
       - name: Upload the APK
         working-directory: jesty-android
@@ -487,6 +527,21 @@ jobs:
           mkdir Payload
           cp -R "$device_app" Payload/Jesty.app
           zip -qry "dist/jesty-ios-${VERSION}-unsigned.ipa" Payload
+
+      - name: Generate the AltStore source
+        working-directory: jesty-ios
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NUMERIC: ${{ needs.prepare.outputs.numeric }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/altstore-source.py \
+            "$NUMERIC" \
+            "$TAG" \
+            "dist/jesty-ios-${VERSION}-unsigned.ipa" \
+            "dist/altstore-source.json"
 
       - name: Upload the iOS builds
         working-directory: jesty-ios

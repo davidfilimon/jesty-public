@@ -1,5 +1,8 @@
 package com.jesty.android
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Home
@@ -44,6 +48,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -892,6 +897,74 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                     Text("Your most played songs, artists and genres.", color = JestyColors.Secondary, fontSize = 12.sp)
                 }
                 Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SectionTitle("Updates")
+        val context = LocalContext.current
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Jesty ${viewModel.currentVersionName()}",
+                    color = JestyColors.Text,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+                val update = viewModel.availableUpdate
+                if (update != null) {
+                    Text(
+                        text = "Version ${update.version} is available.",
+                        color = JestyColors.Secondary,
+                        fontSize = 12.sp,
+                    )
+                    if (viewModel.updateDownloading) {
+                        LinearProgressIndicator(
+                            progress = { viewModel.updateProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = JestyColors.Accent,
+                            trackColor = JestyColors.Line,
+                        )
+                    }
+                    if (viewModel.needsInstallPermission) {
+                        Text(
+                            text = "Allow Jesty to install updates in the system settings, then tap the update button again.",
+                            color = JestyColors.Secondary,
+                            fontSize = 11.sp,
+                        )
+                        PillButton(
+                            text = "Allow app installs",
+                            onClick = {
+                                viewModel.clearInstallPermissionPrompt()
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            },
+                            secondary = true,
+                        )
+                    }
+                    PillButton(
+                        text = if (viewModel.updateDownloading) "Downloading…" else "Download & update",
+                        onClick = { viewModel.updateAction() },
+                        icon = Icons.Default.Download,
+                        enabled = !viewModel.updateDownloading,
+                    )
+                } else {
+                    PillButton(
+                        text = if (viewModel.updateChecking) "Checking…" else "Check for updates",
+                        onClick = { viewModel.checkForUpdates() },
+                        secondary = true,
+                        enabled = !viewModel.updateChecking,
+                    )
+                }
+                ErrorNote(viewModel.updateError)
+                NoticeNote(viewModel.updateNotice)
             }
         }
         Spacer(Modifier.height(18.dp))

@@ -63,9 +63,18 @@ public sealed class RefreshToken
     public Guid UserId { get; set; }
     public UserAccount User { get; set; } = null!;
     public string TokenHash { get; set; } = string.Empty;
+    /// <summary>
+    /// Stable id for the login session. Every rotation keeps the same value so
+    /// the sessions list can show and revoke one device without counting each
+    /// rotated token as a separate device.
+    /// </summary>
+    public Guid SessionId { get; set; }
+    public string? ClientId { get; set; }
+    public string? DeviceName { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
+    public DateTimeOffset? LastSeenAt { get; set; }
     public Guid? ReplacedById { get; set; }
     /// <summary>
     /// Set the first time a just-rotated token is replayed inside the grace

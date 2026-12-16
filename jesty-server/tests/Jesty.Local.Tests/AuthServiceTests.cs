@@ -191,6 +191,82 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
+    public async Task SessionsAreListedPerDeviceAndRotationKeepsTheSameSession()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var first = await service.RegisterAsync(
+            new RegisterRequest(
+                "listener",
+                "listener@example.com",
+                "correct-horse-battery",
+                ClientId: "phone-1",
+                DeviceName: "iPhone"));
+        var second = await service.LoginAsync(
+            new LoginRequest(
+                "listener",
+                "correct-horse-battery",
+                ClientId: "laptop",
+                DeviceName: "Work laptop"));
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+
+        // Rotating a token keeps the same session id and device label.
+        var before = await database.RefreshTokens
+            .AsNoTracking()
+            .SingleAsync(token => token.RevokedAt == null && token.ClientId == "phone-1");
+        var rotated = await service.RefreshAsync(new RefreshRequest(first!.RefreshToken));
+        Assert.NotNull(rotated);
+        var after = await database.RefreshTokens
+            .AsNoTracking()
+            .SingleAsync(token => token.RevokedAt == null && token.ClientId == "phone-1");
+        Assert.Equal(before.SessionId, after.SessionId);
+        Assert.Equal("iPhone", after.DeviceName);
+
+        var sessions = await service.ListSessionsAsync(first.UserId, after.SessionId);
+        Assert.Equal(2, sessions.Count);
+        var phone = sessions.Single(session => session.Id == after.SessionId);
+        Assert.True(phone.Current);
+        Assert.Equal("iPhone", phone.DeviceName);
+        var laptop = sessions.Single(session => session.Id != after.SessionId);
+        Assert.False(laptop.Current);
+        Assert.Equal("Work laptop", laptop.DeviceName);
+
+        Assert.True(await service.RevokeSessionAsync(first.UserId, laptop.Id));
+        Assert.Null(await service.RefreshAsync(new RefreshRequest(second!.RefreshToken)));
+        Assert.NotNull(await service.RefreshAsync(new RefreshRequest(rotated!.RefreshToken)));
+    }
+
+    [Fact]
+    public async Task RevokeSession_DoesNotTouchAnotherUsersSession()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var owner = await service.RegisterAsync(
+            new RegisterRequest(
+                "owner",
+                "owner@example.com",
+                "correct-horse-battery",
+                ClientId: "a",
+                DeviceName: "A"));
+        var other = await service.RegisterAsync(
+            new RegisterRequest(
+                "other",
+                "other@example.com",
+                "another-correct-password",
+                ClientId: "b",
+                DeviceName: "B"));
+        var otherToken = await database.RefreshTokens
+            .AsNoTracking()
+            .SingleAsync(token => token.ClientId == "b");
+
+        Assert.False(await service.RevokeSessionAsync(owner!.UserId, otherToken.SessionId));
+
+        var sessions = await service.ListSessionsAsync(other!.UserId, otherToken.SessionId);
+        Assert.Single(sessions);
+    }
+
+    [Fact]
     public async Task Logout_RevokesRefreshToken()
     {
         await using var database = CreateDatabase();

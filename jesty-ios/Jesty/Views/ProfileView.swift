@@ -30,6 +30,9 @@ struct ProfileView: View {
     @State private var accounts: [AdminUserSummary] = []
     @State private var resetBusyId: UUID?
     @State private var passwordReset: AdminPasswordReset?
+    @State private var sessions: [AccountSession] = []
+    @State private var sessionsError: String?
+    @State private var sessionBusyId: UUID?
 
     @State private var requireInvite = false
     @State private var settingsLoaded = false
@@ -151,6 +154,7 @@ struct ProfileView: View {
         case .account:
             avatarSection
             accountSection
+            devicesSection
         case .downloads:
             offlineSection
         case .library:
@@ -579,6 +583,95 @@ struct ProfileView: View {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         return formatter.string(fromByteCount: offline.usageBytes)
+    }
+
+    private var devicesSection: some View {
+        JestySection("Signed-in devices") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Devices using your account. Sign out one you no longer use or lost.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                if let sessionsError {
+                    Text(sessionsError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent)
+                }
+                if sessions.isEmpty {
+                    Text("No active sessions.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    VStack(spacing: 8) {
+                        ForEach(sessions) { item in
+                            sessionRow(item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sessionRow(_ item: AccountSession) -> some View {
+        let label = item.deviceName?.isEmpty == false
+            ? (item.deviceName ?? "Unknown device")
+            : "Unknown device"
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if item.current {
+                        Text("This device")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                }
+                Text("Last seen \(item.lastSeenAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer(minLength: 4)
+            if sessionBusyId == item.id {
+                ProgressView()
+                    .tint(Theme.accent)
+            } else {
+                Button("Sign out") {
+                    Task { await revokeSession(item) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Sign out \(label)")
+            }
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Theme.surface)
+        )
+    }
+
+    private func revokeSession(_ item: AccountSession) async {
+        sessionBusyId = item.id
+        sessionsError = nil
+        notice = nil
+        do {
+            if item.current {
+                // Signing out this device drops the local session as well.
+                await session.signOut()
+                return
+            }
+            try await session.authorized { api, token in
+                try await api.revokeSession(id: item.id, token: token)
+            }
+            sessions.removeAll { $0.id == item.id }
+            notice = "Signed out \(item.deviceName ?? "that device")."
+        } catch {
+            sessionsError = error.localizedDescription
+        }
+        sessionBusyId = nil
     }
 
     private var accountSection: some View {
@@ -1367,6 +1460,9 @@ struct ProfileView: View {
             }
             profile = fetched
             avatarVersion += 1
+            sessions = (try? await session.authorized { api, token in
+                try await api.sessions(token: token)
+            }) ?? []
             if fetched.role == "admin" {
                 invites = (try? await session.authorized { api, token in
                     try await api.invites(token: token)

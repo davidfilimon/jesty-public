@@ -1,4 +1,24 @@
 import Foundation
+import UIKit
+
+/// Stable identity per install, shared with the presence client id, plus the
+/// human label the signed-in devices list shows.
+enum JestyClientIdentity {
+    static let id: String = {
+        let key = "jesty-client-id"
+        if let existing = UserDefaults.standard.string(forKey: key) {
+            return existing
+        }
+        let generated = UUID().uuidString
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }()
+
+    static var deviceName: String {
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "iPhone" : name
+    }
+}
 
 /// Requests fail fast so a server that is down falls back to the downloaded
 /// library in seconds instead of waiting half a minute.
@@ -49,7 +69,12 @@ struct JestyAPI {
     let baseURL: URL
 
     func login(username: String, password: String) async throws -> AuthTokens {
-        let body: [String: String] = ["username": username, "password": password]
+        let body: [String: String] = [
+            "username": username,
+            "password": password,
+            "clientId": JestyClientIdentity.id,
+            "deviceName": JestyClientIdentity.deviceName,
+        ]
         let data = try JSONEncoder().encode(body)
         let response = try await send("/api/auth/login", method: "POST", body: data)
         return try JestyJSON.decoder.decode(AuthTokens.self, from: response)
@@ -65,6 +90,8 @@ struct JestyAPI {
             "username": username,
             "email": email,
             "password": password,
+            "clientId": JestyClientIdentity.id,
+            "deviceName": JestyClientIdentity.deviceName,
         ]
         let code = inviteCode.trimmingCharacters(in: .whitespacesAndNewlines)
         if !code.isEmpty {
@@ -98,9 +125,22 @@ struct JestyAPI {
     }
 
     func refresh(_ refreshToken: String) async throws -> AuthTokens {
-        let body = try JSONEncoder().encode(["refreshToken": refreshToken])
+        let body = try JSONEncoder().encode([
+            "refreshToken": refreshToken,
+            "clientId": JestyClientIdentity.id,
+            "deviceName": JestyClientIdentity.deviceName,
+        ])
         let data = try await send("/api/auth/refresh", method: "POST", body: body)
         return try JestyJSON.decoder.decode(AuthTokens.self, from: data)
+    }
+
+    func sessions(token: String) async throws -> [AccountSession] {
+        let data = try await send("/api/auth/sessions", token: token)
+        return try JestyJSON.decoder.decode([AccountSession].self, from: data)
+    }
+
+    func revokeSession(id: UUID, token: String) async throws {
+        _ = try await send("/api/auth/sessions/\(id.uuidString)", method: "DELETE", token: token)
     }
 
     /// Revokes the refresh token server-side so it cannot be replayed after sign-out.

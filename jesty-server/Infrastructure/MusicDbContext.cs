@@ -133,6 +133,15 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.Property(token => token.ExpiresAt).HasColumnName("expires_at").IsRequired();
             entity.Property(token => token.RevokedAt).HasColumnName("revoked_at");
             entity.Property(token => token.ReplacedById).HasColumnName("replaced_by_id");
+            entity.Property(token => token.SessionId).HasColumnName("session_id").IsRequired();
+            entity.HasIndex(token => token.SessionId);
+            entity.Property(token => token.ClientId)
+                .HasColumnName("client_id")
+                .HasColumnType("character varying(100)");
+            entity.Property(token => token.DeviceName)
+                .HasColumnName("device_name")
+                .HasColumnType("character varying(200)");
+            entity.Property(token => token.LastSeenAt).HasColumnName("last_seen_at");
             entity.Property(token => token.GraceUsedAt).HasColumnName("grace_used_at");
             entity.HasOne(token => token.User)
                 .WithMany(user => user.RefreshTokens)

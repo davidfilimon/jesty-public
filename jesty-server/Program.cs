@@ -519,13 +519,33 @@ app.MapGet("/health", async (
 
 app.MapAdminEndpoints();
 
+static string? DeviceLabel(string? userAgent)
+{
+    if (string.IsNullOrWhiteSpace(userAgent))
+    {
+        return null;
+    }
+
+    var trimmed = userAgent.Trim();
+    return trimmed.Length <= 200 ? trimmed : trimmed[..200];
+}
+
 app.MapPost("/api/auth/register", async (
     RegisterRequest request,
+    HttpContext context,
     AuthService authentication,
     CancellationToken cancellationToken) =>
 {
     try
     {
+        if (string.IsNullOrWhiteSpace(request.DeviceName))
+        {
+            request = request with
+            {
+                DeviceName = DeviceLabel(context.Request.Headers.UserAgent.ToString())
+            };
+        }
+
         var tokens = await authentication.RegisterAsync(request, cancellationToken);
         return tokens is null
             ? Results.Conflict(new { error = "Username or email is already registered." })
@@ -1412,6 +1432,7 @@ app.MapPut("/api/account/profile/email", async (
 
 app.MapPut("/api/account/profile/password", async (
     ChangePasswordRequest request,
+    HttpContext context,
     ClaimsPrincipal user,
     AuthService authentication,
     CancellationToken cancellationToken) =>
@@ -1424,6 +1445,14 @@ app.MapPut("/api/account/profile/password", async (
 
     try
     {
+        if (string.IsNullOrWhiteSpace(request.DeviceName))
+        {
+            request = request with
+            {
+                DeviceName = DeviceLabel(context.Request.Headers.UserAgent.ToString())
+            };
+        }
+
         var tokens = await authentication.ChangePasswordAsync(
             userId.Value,
             request,
@@ -1519,21 +1548,73 @@ app.MapGet("/api/account/avatar/{userId:guid}", async (
 
 app.MapPost("/api/auth/login", async (
     LoginRequest request,
+    HttpContext context,
     AuthService authentication,
     CancellationToken cancellationToken) =>
 {
+    if (string.IsNullOrWhiteSpace(request.DeviceName))
+    {
+        request = request with
+        {
+            DeviceName = DeviceLabel(context.Request.Headers.UserAgent.ToString())
+        };
+    }
+
     var tokens = await authentication.LoginAsync(request, cancellationToken);
     return tokens is null ? Results.Unauthorized() : Results.Ok(tokens);
 }).AllowAnonymous().RequireRateLimiting("auth");
 
 app.MapPost("/api/auth/refresh", async (
     RefreshRequest request,
+    HttpContext context,
     AuthService authentication,
     CancellationToken cancellationToken) =>
 {
+    if (string.IsNullOrWhiteSpace(request.DeviceName))
+    {
+        request = request with
+        {
+            DeviceName = DeviceLabel(context.Request.Headers.UserAgent.ToString())
+        };
+    }
+
     var tokens = await authentication.RefreshAsync(request, cancellationToken);
     return tokens is null ? Results.Unauthorized() : Results.Ok(tokens);
 }).AllowAnonymous().RequireRateLimiting("token");
+
+app.MapGet("/api/auth/sessions", async (
+    ClaimsPrincipal user,
+    AuthService authentication,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    Guid? current = Guid.TryParse(user.FindFirst("sid")?.Value, out var sessionId)
+        ? sessionId
+        : null;
+    return Results.Ok(
+        await authentication.ListSessionsAsync(userId.Value, current, cancellationToken));
+}).RequireAuthorization("UserAccess");
+
+app.MapDelete("/api/auth/sessions/{id:guid}", async (
+    Guid id,
+    ClaimsPrincipal user,
+    AuthService authentication,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var revoked = await authentication.RevokeSessionAsync(userId.Value, id, cancellationToken);
+    return revoked ? Results.NoContent() : Results.NotFound();
+}).RequireAuthorization("UserAccess");
 
 app.MapPost("/api/auth/logout", async (
     LogoutRequest request,

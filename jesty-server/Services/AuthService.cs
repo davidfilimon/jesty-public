@@ -96,7 +96,11 @@ public sealed class AuthService(
 
             await database.SaveChangesAsync(cancellationToken);
 
-            return await IssueTokensAsync(user, cancellationToken);
+            return await IssueTokensAsync(
+                user,
+                cancellationToken,
+                clientId: request.ClientId,
+                deviceName: request.DeviceName);
         }
         finally
         {
@@ -375,10 +379,80 @@ public sealed class AuthService(
             activeToken.RevokedAt = now;
         }
 
-        var (refreshToken, plainRefreshToken) = CreateRefreshToken(userId);
+        var (refreshToken, plainRefreshToken) = CreateRefreshToken(
+            userId,
+            clientId: request.ClientId,
+            deviceName: request.DeviceName);
         database.RefreshTokens.Add(refreshToken);
         await database.SaveChangesAsync(cancellationToken);
         return CreateTokenResponse(user, refreshToken, plainRefreshToken);
+    }
+
+    /// <summary>The active sessions for one account, one row per signed-in device.</summary>
+    public async Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(
+        Guid userId,
+        Guid? currentSessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var active = await database.RefreshTokens
+            .AsNoTracking()
+            .Where(token => token.UserId == userId
+                && token.RevokedAt == null
+                && token.ExpiresAt > now)
+            .ToArrayAsync(cancellationToken);
+        if (active.Length == 0)
+        {
+            return Array.Empty<SessionInfo>();
+        }
+
+        var sessionIds = active.Select(token => token.SessionId).Distinct().ToArray();
+        var starts = await database.RefreshTokens
+            .AsNoTracking()
+            .Where(token => token.UserId == userId && sessionIds.Contains(token.SessionId))
+            .GroupBy(token => token.SessionId)
+            .Select(group => new { SessionId = group.Key, StartedAt = group.Min(token => token.CreatedAt) })
+            .ToDictionaryAsync(item => item.SessionId, item => item.StartedAt, cancellationToken);
+
+        return active
+            .GroupBy(token => token.SessionId)
+            .Select(group => group
+                .OrderByDescending(token => token.LastSeenAt ?? token.CreatedAt)
+                .First())
+            .OrderByDescending(token => token.LastSeenAt ?? token.CreatedAt)
+            .Select(token => new SessionInfo(
+                token.SessionId,
+                token.DeviceName,
+                token.ClientId,
+                starts.TryGetValue(token.SessionId, out var started) ? started : token.CreatedAt,
+                token.LastSeenAt ?? token.CreatedAt,
+                token.ExpiresAt,
+                currentSessionId == token.SessionId))
+            .ToArray();
+    }
+
+    /// <summary>Signs one device out by revoking every token that belongs to its session.</summary>
+    public async Task<bool> RevokeSessionAsync(
+        Guid userId,
+        Guid sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var tokens = await database.RefreshTokens
+            .Where(token => token.UserId == userId && token.SessionId == sessionId)
+            .ToArrayAsync(cancellationToken);
+        if (tokens.Length == 0)
+        {
+            return false;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var token in tokens.Where(token => token.RevokedAt is null))
+        {
+            token.RevokedAt = now;
+        }
+
+        await database.SaveChangesAsync(cancellationToken);
+        return true;
     }
 
     /// <summary>The account list an admin sees on the server tab.</summary>
@@ -496,7 +570,11 @@ public sealed class AuthService(
             user.PasswordHash = passwordHasher.HashPassword(user, request.Password);
         }
 
-        return await IssueTokensAsync(user, cancellationToken);
+        return await IssueTokensAsync(
+            user,
+            cancellationToken,
+            clientId: request.ClientId,
+            deviceName: request.DeviceName);
     }
 
     public async Task<AuthTokens?> RefreshAsync(
@@ -527,7 +605,11 @@ public sealed class AuthService(
                 // Two tabs can refresh at the same instant and one still holds the
                 // pair the other just rotated, so the first replay gets a pair.
                 storedToken.GraceUsedAt = now;
-                var (graceToken, plainGraceToken) = CreateRefreshToken(storedToken.UserId);
+                var (graceToken, plainGraceToken) = CreateRefreshToken(
+                    storedToken.UserId,
+                    sessionId: storedToken.SessionId,
+                    clientId: request.ClientId ?? storedToken.ClientId,
+                    deviceName: request.DeviceName ?? storedToken.DeviceName);
                 database.RefreshTokens.Add(graceToken);
                 await database.SaveChangesAsync(cancellationToken);
                 return CreateTokenResponse(storedToken.User, graceToken, plainGraceToken);
@@ -546,8 +628,13 @@ public sealed class AuthService(
             return null;
         }
 
-        var (replacement, plainRefreshToken) = CreateRefreshToken(storedToken.UserId);
+        var (replacement, plainRefreshToken) = CreateRefreshToken(
+            storedToken.UserId,
+            sessionId: storedToken.SessionId,
+            clientId: request.ClientId ?? storedToken.ClientId,
+            deviceName: request.DeviceName ?? storedToken.DeviceName);
         storedToken.RevokedAt = DateTimeOffset.UtcNow;
+        storedToken.LastSeenAt = storedToken.RevokedAt;
         storedToken.ReplacedById = replacement.Id;
         database.RefreshTokens.Add(replacement);
         await database.SaveChangesAsync(cancellationToken);
@@ -696,9 +783,14 @@ public sealed class AuthService(
 
     private async Task<AuthTokens> IssueTokensAsync(
         UserAccount user,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? clientId = null,
+        string? deviceName = null)
     {
-        var (refreshToken, plainRefreshToken) = CreateRefreshToken(user.Id);
+        var (refreshToken, plainRefreshToken) = CreateRefreshToken(
+            user.Id,
+            clientId: clientId,
+            deviceName: deviceName);
         database.RefreshTokens.Add(refreshToken);
         await database.SaveChangesAsync(cancellationToken);
         return CreateTokenResponse(user, refreshToken, plainRefreshToken);
@@ -715,6 +807,7 @@ public sealed class AuthService(
             new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
             new Claim(JwtRegisteredClaimNames.UniqueName, user.Username),
             new Claim("role", user.Role),
+            new Claim("sid", refreshToken.SessionId.ToString()),
             new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
         var signingKey = new SymmetricSecurityKey(
@@ -866,18 +959,38 @@ public sealed class AuthService(
         return normalizedEmail;
     }
 
-    private static (RefreshToken Entity, string PlainToken) CreateRefreshToken(Guid userId)
+    private static (RefreshToken Entity, string PlainToken) CreateRefreshToken(
+        Guid userId,
+        Guid? sessionId = null,
+        string? clientId = null,
+        string? deviceName = null)
     {
         var plainToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
+        var now = DateTimeOffset.UtcNow;
         var token = new RefreshToken
         {
             Id = Guid.NewGuid(),
             UserId = userId,
             TokenHash = HashToken(plainToken),
-            CreatedAt = DateTimeOffset.UtcNow,
-            ExpiresAt = DateTimeOffset.UtcNow.Add(RefreshTokenLifetime)
+            SessionId = sessionId ?? Guid.NewGuid(),
+            ClientId = NormalizeDeviceField(clientId, 100),
+            DeviceName = NormalizeDeviceField(deviceName, 200),
+            CreatedAt = now,
+            ExpiresAt = now.Add(RefreshTokenLifetime),
+            LastSeenAt = now
         };
         return (token, plainToken);
+    }
+
+    private static string? NormalizeDeviceField(string? value, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
     private static string HashToken(string token) =>

@@ -4,9 +4,15 @@ public sealed record RegisterRequest(
     string Username,
     string Email,
     string Password,
-    string? InviteCode = null);
+    string? InviteCode = null,
+    string? ClientId = null,
+    string? DeviceName = null);
 
-public sealed record LoginRequest(string Username, string Password);
+public sealed record LoginRequest(
+    string Username,
+    string Password,
+    string? ClientId = null,
+    string? DeviceName = null);
 
 public sealed record AccountProfile(
     Guid UserId,
@@ -17,9 +23,26 @@ public sealed record AccountProfile(
 
 public sealed record UpdateEmailRequest(string Email);
 
-public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+public sealed record ChangePasswordRequest(
+    string CurrentPassword,
+    string NewPassword,
+    string? ClientId = null,
+    string? DeviceName = null);
 
-public sealed record RefreshRequest(string RefreshToken);
+public sealed record RefreshRequest(
+    string RefreshToken,
+    string? ClientId = null,
+    string? DeviceName = null);
+
+/// <summary>One signed-in device as the account settings list shows it.</summary>
+public sealed record SessionInfo(
+    Guid Id,
+    string? DeviceName,
+    string? ClientId,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset LastSeenAt,
+    DateTimeOffset ExpiresAt,
+    bool Current);
 
 public sealed record LogoutRequest(string RefreshToken);
 

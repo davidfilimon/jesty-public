@@ -749,6 +749,16 @@ struct AccountProfile: Codable {
     let hasAvatar: Bool
 }
 
+struct AccountSession: Codable, Identifiable, Hashable {
+    let id: UUID
+    let deviceName: String?
+    let clientId: String?
+    let createdAt: Date
+    let lastSeenAt: Date
+    let expiresAt: Date
+    let current: Bool
+}
+
 /// One account as the admin list shows it.
 struct AdminUserSummary: Codable, Identifiable, Hashable {
     let id: UUID

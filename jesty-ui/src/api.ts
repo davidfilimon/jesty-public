@@ -1,5 +1,5 @@
 import { apiUrl, getServerUrl } from './serverUrl'
-import { getPartyClientId } from './clientId'
+import { getClientId, getPartyClientId } from './clientId'
 
 export type UserRole = 'admin' | 'user'
 
@@ -22,6 +22,16 @@ export interface AccountProfile {
   email: string | null
   role: UserRole
   hasAvatar: boolean
+}
+
+export interface SessionInfo {
+  id: string
+  deviceName: string | null
+  clientId: string | null
+  createdAt: string
+  lastSeenAt: string
+  expiresAt: string
+  current: boolean
 }
 
 export interface RegistrationStatus {
@@ -440,10 +450,46 @@ function jsonRequest(method: 'POST' | 'PUT', body: unknown, token?: string): Req
   }
 }
 
+/** A readable label for the sessions list; the server keeps it as typed. */
+function deviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web client'
+  const ua = navigator.userAgent
+  const platform = /iPhone|iPad|iPod/.test(ua)
+    ? 'iOS'
+    : /Android/.test(ua)
+      ? 'Android'
+      : /Macintosh|Mac OS X/.test(ua)
+        ? 'macOS'
+        : /Windows/.test(ua)
+          ? 'Windows'
+          : /Linux/.test(ua)
+            ? 'Linux'
+            : 'Web'
+  const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+  if (desktop) return `Jesty desktop (${platform})`
+  const browser = /Edg\//.test(ua)
+    ? 'Edge'
+    : /OPR\/|Opera/.test(ua)
+      ? 'Opera'
+      : /Firefox\//.test(ua)
+        ? 'Firefox'
+        : /Chrome\//.test(ua) && !/Chromium/.test(ua)
+          ? 'Chrome'
+          : /Safari\//.test(ua)
+            ? 'Safari'
+            : 'Browser'
+  return `${browser} on ${platform}`
+}
+
 export function login(username: string, password: string): Promise<AuthTokens> {
   return request(
     '/api/auth/login',
-    jsonRequest('POST', { username, password }),
+    jsonRequest('POST', {
+      username,
+      password,
+      clientId: getClientId(),
+      deviceName: deviceLabel(),
+    }),
     'Incorrect username or password.',
   )
 }
@@ -456,7 +502,14 @@ export function registerAccount(
 ): Promise<AuthTokens> {
   return request(
     '/api/auth/register',
-    jsonRequest('POST', { username, email, password, inviteCode: inviteCode?.trim() || null }),
+    jsonRequest('POST', {
+      username,
+      email,
+      password,
+      inviteCode: inviteCode?.trim() || null,
+      clientId: getClientId(),
+      deviceName: deviceLabel(),
+    }),
   )
 }
 
@@ -1131,7 +1184,14 @@ export function refreshTokens(refreshToken: string): Promise<AuthTokens> {
   const pending = refreshRequests.get(refreshToken)
   if (pending) return pending
 
-  const request$ = request<AuthTokens>('/api/auth/refresh', jsonRequest('POST', { refreshToken }))
+  const request$ = request<AuthTokens>(
+    '/api/auth/refresh',
+    jsonRequest('POST', {
+      refreshToken,
+      clientId: getClientId(),
+      deviceName: deviceLabel(),
+    }),
+  )
     .then((tokens) => {
       currentTokens = tokens
       return tokens
@@ -1201,8 +1261,24 @@ export function changeAccountPassword(
 ): Promise<AuthTokens> {
   return request(
     '/api/account/profile/password',
-    jsonRequest('PUT', { currentPassword, newPassword }, accessToken),
+    jsonRequest('PUT', {
+      currentPassword,
+      newPassword,
+      clientId: getClientId(),
+      deviceName: deviceLabel(),
+    }, accessToken),
   )
+}
+
+export function getSessions(accessToken: string): Promise<SessionInfo[]> {
+  return request('/api/auth/sessions', authorizedRequest(accessToken))
+}
+
+export function revokeSession(accessToken: string, id: string): Promise<void> {
+  return request(`/api/auth/sessions/${encodeURIComponent(id)}`, {
+    ...authorizedRequest(accessToken),
+    method: 'DELETE',
+  })
 }
 
 export async function logout(refreshToken: string): Promise<void> {

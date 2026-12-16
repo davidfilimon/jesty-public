@@ -3856,6 +3856,7 @@ function LibraryScreen({
               onLibraryChanged={onLibraryChanged}
               onGenreLookupStatus={handleMetadataStatus}
               onAnalysisStatus={setAnalysisJob}
+              onLogout={onLogout}
             />
           ) : showHome ? (
             <>

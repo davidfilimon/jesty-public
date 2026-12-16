@@ -10,6 +10,7 @@ import { OfflineDownloadsCard } from './OfflineDownloadsCard'
 import { LibraryLocationCard } from './LibraryLocationCard'
 import { ServerSyncCard } from './ServerSyncCard'
 import { ConnectDeviceCard } from './ConnectDeviceCard'
+import { SessionsCard } from './SessionsCard'
 
 type ProfileTab = 'account' | 'downloads' | 'library' | 'server'
 
@@ -55,6 +56,7 @@ export function ProfilePage({
   onGenreLookupStatus,
   onAnalysisStatus,
   onUpdateRunning,
+  onLogout,
 }: {
   profile: AccountProfile | null
   loading: boolean
@@ -71,6 +73,7 @@ export function ProfilePage({
   onGenreLookupStatus?: (status: GenreLookupStatus | null) => void
   onAnalysisStatus?: (status: AudioAnalysisStatus | null) => void
   onUpdateRunning?: (running: boolean) => void
+  onLogout?: () => void
 }) {
   const [email, setEmail] = useState(profile?.email ?? '')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -221,8 +224,9 @@ export function ProfilePage({
             aria-labelledby={`profile-tab-${activeTab}`}
           >
             {profile && activeTab === 'account' && (
-              <div className="profile-grid">
-                <form className="profile-card profile-form" onSubmit={(event) => void submitEmail(event)}>
+              <>
+                <div className="profile-grid">
+                  <form className="profile-card profile-form" onSubmit={(event) => void submitEmail(event)}>
                   <div>
                     <h2>Email address</h2>
                     <p>Stored on this server and not verified.</p>
@@ -291,7 +295,9 @@ export function ProfilePage({
                     {savingPassword ? 'Updating…' : 'Update password'}
                   </button>
                 </form>
-              </div>
+                </div>
+                <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
+              </>
             )}
 
             {activeTab === 'downloads' && <OfflineDownloadsCard />}

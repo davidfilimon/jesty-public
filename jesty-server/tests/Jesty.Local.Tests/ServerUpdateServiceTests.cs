@@ -116,6 +116,55 @@ public sealed class ServerUpdateServiceTests
     }
 
     [Fact]
+    public async Task SlowWatchtowerDoesNotHoldTheUpdateClickOpen()
+    {
+        var responseGate = new TaskCompletionSource<HttpResponseMessage>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new AsyncUpdateHandler(responseGate);
+        using var http = new HttpClient(handler);
+        var service = CreateService(http, new Dictionary<string, string?>
+        {
+            ["JESTY_BUILD_VERSION"] = "v1.0.0",
+            ["JESTY_BUILD_SHA"] = CurrentSha,
+            ["JESTY_BUILD_CHANNEL"] = "release",
+            ["Update:WatchtowerUrl"] = "http://watchtower:8080",
+            ["Update:WatchtowerToken"] = "secret-token",
+        });
+
+        var result = await service.StartAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(result.Started);
+        Assert.Null(result.Error);
+        var state = await service.CheckStateAsync();
+        Assert.True(state.UpdateRunning);
+        await handler.RequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        responseGate.SetResult(new HttpResponseMessage(HttpStatusCode.OK));
+    }
+
+    [Fact]
+    public async Task WatchtowerRefusalClearsTheRunningFlag()
+    {
+        using var handler = new UpdateHandler([], request => request.RequestUri!.AbsolutePath == "/v1/update"
+            ? new HttpResponseMessage(HttpStatusCode.InternalServerError)
+            : Json("""{"tag_name":"v1.1.0"}"""));
+        using var http = new HttpClient(handler);
+        var service = CreateService(http, new Dictionary<string, string?>
+        {
+            ["JESTY_BUILD_VERSION"] = "v1.0.0",
+            ["JESTY_BUILD_SHA"] = CurrentSha,
+            ["JESTY_BUILD_CHANNEL"] = "release",
+            ["Update:WatchtowerUrl"] = "http://watchtower:8080",
+            ["Update:WatchtowerToken"] = "secret-token",
+        });
+
+        var result = await service.StartAsync();
+
+        Assert.True(result.Started);
+        var state = await service.CheckStateAsync();
+        Assert.False(state.UpdateRunning);
+    }
+
+    [Fact]
     public async Task LocalBuildReportsThatItCannotSelfUpdate()
     {
         using var handler = new UpdateHandler([], _ => Json("{}"));
@@ -169,6 +218,26 @@ public sealed class ServerUpdateServiceTests
     private sealed class StubFactory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class AsyncUpdateHandler(
+        TaskCompletionSource<HttpResponseMessage> responseGate) : HttpMessageHandler
+    {
+        public TaskCompletionSource RequestStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.RequestUri!.AbsolutePath == "/v1/update")
+            {
+                RequestStarted.TrySetResult();
+                return responseGate.Task;
+            }
+
+            return Task.FromResult(Json("""{"tag_name":"v1.1.0"}"""));
+        }
     }
 
     private sealed class TestHostEnvironment(string root) : IHostEnvironment

@@ -17,8 +17,13 @@ public static class ForwardedHeaderPolicy
         string[]? configured,
         string? networkMode)
     {
-        var values = configured is { Length: > 0 }
-            ? configured
+        var explicitValues = configured?
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value.Trim())
+            .ToArray();
+
+        var values = explicitValues is { Length: > 0 }
+            ? explicitValues
             : networkMode == NetworkModes.Tunnel
                 ? LoopbackProxies
                 : [];

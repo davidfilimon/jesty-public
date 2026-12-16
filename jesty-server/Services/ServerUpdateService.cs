@@ -56,6 +56,7 @@ public sealed class ServerUpdateService(
 
     private readonly object _gate = new();
     private DateTimeOffset? _runningUntil;
+    private int _runningGeneration;
     private readonly object _dockerGate = new();
     private (bool Available, string? LatestRevision)? _dockerLastCheck;
 
@@ -212,7 +213,7 @@ public sealed class ServerUpdateService(
 
         if (ResolveSourceDirectory() is null && UsesDockerUpdater())
         {
-            return await StartDockerUpdateAsync(cancellationToken);
+            return StartDockerUpdate();
         }
 
         var command = configuration["Update:StartCommand"]
@@ -470,7 +471,7 @@ public sealed class ServerUpdateService(
         return request;
     }
 
-    private async Task<ServerUpdateStartResult> StartDockerUpdateAsync(CancellationToken cancellationToken)
+    private ServerUpdateStartResult StartDockerUpdate()
     {
         var url = FirstNonEmpty(configuration["Update:WatchtowerUrl"]) ?? "http://watchtower:8080";
         var token = FirstNonEmpty(configuration["Update:WatchtowerToken"]);
@@ -481,36 +482,57 @@ public sealed class ServerUpdateService(
                 "Docker auto-update is not configured. Add the watchtower service and set Update__WatchtowerToken (WATCHTOWER_TOKEN) on the app container.");
         }
 
+        // Watchtower's POST /v1/update stays open while it pulls the image and
+        // may stop this very container before answering. Return immediately
+        // (like `systemctl --no-block`), keep the running flag on, and let the
+        // background request finish or log if Watchtower is unreachable.
+        int generation;
+        lock (_gate)
+        {
+            _runningGeneration += 1;
+            generation = _runningGeneration;
+            _runningUntil = DateTimeOffset.UtcNow + RunningWindow;
+        }
+
+        _ = TriggerWatchtowerUpdateAsync(url, token, generation);
+        return new ServerUpdateStartResult(true, null);
+    }
+
+    private async Task TriggerWatchtowerUpdateAsync(string url, string token, int generation)
+    {
         try
         {
-            var client = httpClientFactory.CreateClient("server-update");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var client = httpClientFactory.CreateClient("server-update-trigger");
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{url.TrimEnd('/')}/v1/update");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var response = await client.SendAsync(request, cancellationToken);
+            using var response = await client.SendAsync(request, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                var body = await response.Content.ReadAsStringAsync(cancellationToken);
-                return new ServerUpdateStartResult(
-                    false,
-                    $"Watchtower refused the update ({(int)response.StatusCode}). {FirstLine(body)}".Trim());
+                var body = await response.Content.ReadAsStringAsync(timeout.Token);
+                logger.LogError(
+                    "Watchtower refused the update with status {StatusCode}: {Body}",
+                    (int)response.StatusCode,
+                    FirstLine(body));
+                ClearRunning(generation);
             }
-
-            lock (_gate)
-            {
-                _runningUntil = DateTimeOffset.UtcNow + RunningWindow;
-            }
-
-            return new ServerUpdateStartResult(true, null);
         }
-        catch (Exception exception) when (exception is HttpRequestException
-            or TaskCanceledException
-            or InvalidOperationException
-            or UriFormatException)
+        catch (Exception exception)
         {
-            logger.LogError(exception, "Starting the Docker update through Watchtower failed.");
-            return new ServerUpdateStartResult(
-                false,
-                $"Could not reach Watchtower at {url}. {FirstLine(exception.Message)}".Trim());
+            // Watchtower restarts this container mid-request, so a dropped
+            // connection after it received the request is expected. Log it and
+            // clear the flag when the old process is still alive.
+            logger.LogError(exception, "The Watchtower update request failed.");
+            ClearRunning(generation);
+        }
+    }
+
+    private void ClearRunning(int generation)
+    {
+        lock (_gate)
+        {
+            if (_runningGeneration != generation) return;
+            _runningUntil = null;
         }
     }
 

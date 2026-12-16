@@ -32,4 +32,18 @@ public sealed class ForwardedHeaderPolicyTests
 
         Assert.Equal([IPAddress.Parse("10.0.0.2")], proxies);
     }
+
+    [Fact]
+    public void Blank_proxy_entries_fall_back_to_the_mode_default()
+    {
+        var tunnelProxies = ForwardedHeaderPolicy.ResolveKnownProxies(
+            ["", "   "],
+            NetworkModes.Tunnel);
+        Assert.Contains(IPAddress.Loopback, tunnelProxies);
+
+        var lanProxies = ForwardedHeaderPolicy.ResolveKnownProxies(
+            [""],
+            NetworkModes.Lan);
+        Assert.Empty(lanProxies);
+    }
 }

@@ -25,7 +25,9 @@ service from `docker-compose.yml` over the Compose network. Watchtower pulls
 the same image tag and recreates only the labelled app container; Postgres,
 MongoDB, volumes and music are untouched, and the app container never sees
 `docker.sock`. Set `WATCHTOWER_TOKEN` in `.env` to replace the default internal
-token on shared hosts.
+token on shared hosts. On the `main` channel the new commit can appear on
+GitHub a couple of minutes before the Docker image finishes building; if you
+click update during that window, retry once the image workflow completes.
 
 ## Run locally
 

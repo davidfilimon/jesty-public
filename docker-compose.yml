@@ -41,6 +41,10 @@ services:
       Setup__AllowRemoteFirstAdmin: ${JESTY_ALLOW_REMOTE_FIRST_ADMIN:-true}
       Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
       Push__Enabled: "false"
+      # Set JESTY_TRUSTED_PROXY to the reverse-proxy / Docker bridge gateway IP
+      # (e.g. 172.18.0.1) when running behind Caddy or Nginx on the host so rate
+      # limiting and request logs see real client IPs.
+      ForwardedHeaders__KnownProxies__0: ${JESTY_TRUSTED_PROXY:-}
       # The admin Update button asks the internal Watchtower service to pull
       # the same image tag and recreate this container. No Docker socket is
       # mounted into the app container.
@@ -50,7 +54,9 @@ services:
       # Only labelled containers are updated; Postgres/Mongo are untouched.
       com.centurylinklabs.watchtower.enable: "true"
     ports:
-      - "${JESTY_PORT:-5080}:5080"
+      # Set JESTY_BIND=127.0.0.1 in .env when serving through a host reverse
+      # proxy (Caddy/Nginx) so port 5080 is only reachable from localhost.
+      - "${JESTY_BIND:-0.0.0.0}:${JESTY_PORT:-5080}:5080"
     volumes:
       - ./music:/music
       - jesty-app-data:/data
@@ -92,7 +98,9 @@ services:
   # updates only containers carrying the watchtower.enable label above.
   # Set WATCHTOWER_TOKEN in .env to replace the default local token.
   watchtower:
-    image: containrrr/watchtower:1.7.1
+    # Maintained fork with a current Docker client: containrrr/watchtower:1.7.1
+    # still negotiates API 1.25 and is rejected by Docker Engine 29+.
+    image: nickfedor/watchtower:1.25.1
     restart: unless-stopped
     environment:
       WATCHTOWER_HTTP_API_UPDATE: "true"

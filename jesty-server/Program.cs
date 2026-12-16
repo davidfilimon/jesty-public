@@ -171,6 +171,13 @@ builder.Services.AddHttpClient("server-update", client =>
     client.Timeout = TimeSpan.FromSeconds(15);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
+// Watchtower holds its update request open while pulling the image and can
+// restart this container before answering, so the background call gets room.
+builder.Services.AddHttpClient("server-update-trigger", client =>
+{
+    client.Timeout = TimeSpan.FromMinutes(5);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+});
 builder.Services.AddHttpClient<RadioService>(client =>
 {
     // The all.* host is the directory's DNS round-robin over its mirrors.

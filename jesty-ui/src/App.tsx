@@ -1332,6 +1332,8 @@ interface VolumeFadeStep {
   audio: HTMLAudioElement
   from: number
   to: number
+  /** Crossfade decks use an equal-power pair so the middle does not dip. */
+  curve?: 'linear' | 'cosine' | 'sine'
 }
 
 interface VolumeFade {
@@ -2216,6 +2218,17 @@ function LibraryScreen({
   }, [])
 
   const clampVolume = (value: number) => Math.min(1, Math.max(0, value))
+  const fadeStepValue = (step: VolumeFadeStep, progress: number) => {
+    if (step.curve === 'cosine') {
+      // Equal-power fade-out: from * cos(p * pi / 2), generalised to any target.
+      return step.to + (step.from - step.to) * Math.cos(progress * Math.PI / 2)
+    }
+    if (step.curve === 'sine') {
+      // Equal-power fade-in: from + (to - from) * sin(p * pi / 2).
+      return step.from + (step.to - step.from) * Math.sin(progress * Math.PI / 2)
+    }
+    return step.from + (step.to - step.from) * progress
+  }
 
   const finalizeVolumeFade = useCallback((fade: VolumeFade, applyFinal: boolean) => {
     if (fade.timer !== null) {
@@ -2258,7 +2271,7 @@ function LibraryScreen({
     const safeDuration = Math.max(0, durationMs)
     const apply = (progress: number) => {
       for (const step of steps) {
-        step.audio.volume = clampVolume(step.from + (step.to - step.from) * progress)
+        step.audio.volume = clampVolume(fadeStepValue(step, progress))
       }
     }
     if (safeDuration <= 0) {
@@ -2293,7 +2306,7 @@ function LibraryScreen({
       if (!fade) return
       const progress = Math.min(1, (performance.now() - fade.startedAt) / fade.durationMs)
       for (const step of fade.steps) {
-        step.audio.volume = clampVolume(step.from + (step.to - step.from) * progress)
+        step.audio.volume = clampVolume(fadeStepValue(step, progress))
       }
       if (progress >= 1) finalizeVolumeFade(fade, false)
     }
@@ -3109,8 +3122,8 @@ function LibraryScreen({
     const durationMs = Math.max(150, Math.min(crossfadeSecondsRef.current || remaining, remaining) * 1000)
     startVolumeFade(
       [
-        { audio: outgoing, from: outgoing.volume, to: 0 },
-        { audio: incoming, from: 0, to: target },
+        { audio: outgoing, from: outgoing.volume, to: 0, curve: 'cosine' },
+        { audio: incoming, from: 0, to: target, curve: 'sine' },
       ],
       durationMs,
       () => {

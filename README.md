@@ -56,7 +56,9 @@ administrator). The same page serves the admin panel at `/admin/`.
 
   | Variable | Default | Purpose |
   | --- | --- | --- |
+  | `JESTY_BIND` | `0.0.0.0` | Host bind address — set to `127.0.0.1` behind a host reverse proxy (Caddy/Nginx) |
   | `JESTY_PORT` | `5080` | Host port for the UI and API |
+  | `JESTY_TRUSTED_PROXY` | *(empty)* | Reverse-proxy / Docker gateway IP (e.g. `172.18.0.1`) trusted for `X-Forwarded-For` rate limiting |
   | `POSTGRES_PASSWORD` | `jesty` | Database password — change it for a real deployment |
   | `JWT_SIGNING_KEY` | generated and stored in `/data` | Keeps sessions valid across restarts |
   | `JESTY_ALLOW_REMOTE_FIRST_ADMIN` | `true` | Allows the first admin to be created from `http://localhost:5080` through Docker's bridge; set to `false` on an untrusted network before creating the first account |

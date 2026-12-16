@@ -848,7 +848,7 @@ jesty-ui/                 React UI shared by the browser and the desktop shell
 jesty-desktop/            Tauri shell, window setup, updater, release packaging
 jesty-ios/                SwiftUI client, generated with XcodeGen
 tools/evaluate/           offline and online evaluation for the recommender
-.github/workflows/        desktop release pipeline
+.github/workflows/        CI (tests and builds) and release pipelines
 ```
 
 Requirements: .NET 10 SDK, Node 22+, Docker Compose, Python 3 (with `numpy` for audio

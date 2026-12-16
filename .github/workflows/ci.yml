@@ -1,0 +1,112 @@
+name: CI
+
+# Runs the server, UI, Python and iOS checks on every push and pull request so a
+# regression is caught before it reaches main. The release workflows only build
+# artifacts; they do not run these suites.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'jesty-server/Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Test the server
+        run: dotnet test jesty-server/tests/Jesty.Local.Tests/Jesty.Local.Tests.csproj --nologo
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install -r jesty-server/requirements.txt
+
+      - name: Test the audio analyser
+        working-directory: jesty-server
+        run: python3 -m unittest tests.test_analyze_audio
+
+      - name: Test the evaluator
+        working-directory: tools/evaluate
+        run: python3 -m unittest discover -s tests -t .
+
+  ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: jesty-ui/package-lock.json
+
+      - name: Install dependencies
+        working-directory: jesty-ui
+        run: npm ci
+
+      - name: Test
+        working-directory: jesty-ui
+        run: npm test
+
+      - name: Typecheck
+        working-directory: jesty-ui
+        run: npx tsc -b
+
+      - name: Lint
+        working-directory: jesty-ui
+        run: npx oxlint
+
+      - name: Build
+        working-directory: jesty-ui
+        run: npm run build
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Build for the Simulator
+        run: |
+          xcodebuild \
+            -project jesty-ios/Jesty.xcodeproj \
+            -scheme Jesty \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/jesty-ios-build" \
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet \
+            build

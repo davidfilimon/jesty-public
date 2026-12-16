@@ -154,6 +154,41 @@ API reaches PostgreSQL and MongoDB over loopback, and Docker's group is
 equivalent to root. Installs that already had the membership have it removed
 the next time `install.sh` runs.
 
+### Backup and restore
+
+`scripts/backup.sh` dumps PostgreSQL, MongoDB (the application logs), `.env`
+and `setup.json` into a timestamped folder under `/var/backups/jesty` (mode 700,
+root-only) and points `latest` at it. Add `--with-music` to include the audio
+files; the library is often the largest part, so it is opt-in.
+
+```bash
+cd jesty/jesty-server
+sudo ./scripts/backup.sh
+sudo ./scripts/backup.sh --with-music --output /mnt/backup/jesty
+```
+
+Restore stops `jesty.service` for the duration, puts the configuration and both
+databases back and starts the service again if it was running. `--restore-music`
+also copies the music folder from the backup; `--skip-config` leaves `.env` and
+`setup.json` untouched so a new server can import only the data from an existing
+backup:
+
+```bash
+# Install the server first, then restore into it.
+sudo ./scripts/restore.sh --from /var/backups/jesty/jesty-backup-20261216-013000
+sudo ./scripts/restore.sh --from /var/backups/jesty/latest --restore-music
+```
+
+The scripts accept the same layout overrides as the installer (`--dir`, `--data`,
+`--music`, `--user`). A simple nightly cron entry keeps the last few copies:
+
+```cron
+15 3 * * * cd /home/pi/jesty/jesty-server && ./scripts/backup.sh --output /mnt/backup/jesty
+```
+
+Only root can read the backup folder: it contains `.env` and full database dumps,
+so copy it off the server encrypted or keep the destination private.
+
 ### Keep it running across reboots
 
 The installer enables `jesty.service` and Docker, and the unit has

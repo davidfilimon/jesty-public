@@ -1145,6 +1145,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissSharedPlaylist(id: String, dismissed: Boolean) {
         viewModelScope.launch {
             socialError = null
+            val previous = sharedPlaylists
+            sharedPlaylists = sharedPlaylists.map { item ->
+                if (item.id == id) item.copy(dismissed = dismissed) else item
+            }
             try {
                 authorized { token ->
                     api.send(
@@ -1156,6 +1160,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 loadSharedPlaylists()
             } catch (error: Exception) {
+                sharedPlaylists = previous
                 socialError = friendlyError(error)
             }
         }

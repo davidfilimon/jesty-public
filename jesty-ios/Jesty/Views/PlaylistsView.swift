@@ -199,13 +199,34 @@ struct PlaylistsView: View {
     private var content: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                SharedPlaylistsSection(store: shared) { info in
-                    if info.imported,
-                       let localId = info.localPlaylistId,
-                       let summary = visiblePlaylists.first(where: { $0.id == localId }) {
-                        path.append(.playlist(summary))
-                    } else {
-                        selectedShared = info
+                if !visiblePlaylists.isEmpty {
+                    Text("Your playlists")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.top, 12)
+                        .padding(.bottom, 4)
+                    ForEach(visiblePlaylists) { playlist in
+                        NavigationLink(value: PlaylistsRoute.playlist(playlist)) {
+                            PlaylistRow(
+                                playlist: playlist,
+                                isDownloaded: offline.isDownloaded(playlist.id)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            if playlist.isOwner != false {
+                                Button(role: .destructive) {
+                                    pendingDelete = playlist
+                                } label: {
+                                    Label("Delete playlist", systemImage: "trash")
+                                }
+                            }
+                        }
+
+                        Rectangle()
+                            .fill(Theme.line)
+                            .frame(height: 0.5)
+                            .padding(.leading, 72)
                     }
                 }
 
@@ -232,15 +253,7 @@ struct PlaylistsView: View {
                         .foregroundStyle(Theme.accent)
                 }
 
-                if !smartPlaylists.isEmpty || !visiblePlaylists.isEmpty {
-                    Text("Your playlists")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.secondary)
-                        .padding(.top, 12)
-                        .padding(.bottom, 4)
-                }
-
-                if visiblePlaylists.isEmpty {
+                if visiblePlaylists.isEmpty && smartPlaylists.isEmpty && shared.visiblePlaylists.isEmpty {
                     EmptyStateView(
                         icon: "music.note.list",
                         title: "No playlists yet",
@@ -248,29 +261,15 @@ struct PlaylistsView: View {
                     )
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
-                } else {
-                    ForEach(visiblePlaylists) { playlist in
-                        NavigationLink(value: PlaylistsRoute.playlist(playlist)) {
-                            PlaylistRow(
-                                playlist: playlist,
-                                isDownloaded: offline.isDownloaded(playlist.id)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if playlist.isOwner != false {
-                                Button(role: .destructive) {
-                                    pendingDelete = playlist
-                                } label: {
-                                    Label("Delete playlist", systemImage: "trash")
-                                }
-                            }
-                        }
+                }
 
-                        Rectangle()
-                            .fill(Theme.line)
-                            .frame(height: 0.5)
-                            .padding(.leading, 72)
+                SharedPlaylistsSection(store: shared) { info in
+                    if info.imported,
+                       let localId = info.localPlaylistId,
+                       let summary = visiblePlaylists.first(where: { $0.id == localId }) {
+                        path.append(.playlist(summary))
+                    } else {
+                        selectedShared = info
                     }
                 }
             }

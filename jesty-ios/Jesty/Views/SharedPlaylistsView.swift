@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// The playlists a synced server offers, shown above the listener's own ones.
+/// The playlists a synced server offers, shown after the listener's own and
+/// smart playlists.
 struct SharedPlaylistsSection: View {
     @ObservedObject var store: SharedPlaylistsStore
     let onSelect: (SharedPlaylistInfo) -> Void
 
     var body: some View {
-        if !store.playlists.isEmpty {
+        if !store.visiblePlaylists.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("From your synced server")
@@ -23,7 +24,7 @@ struct SharedPlaylistsSection: View {
                     Spacer()
                 }
 
-                ForEach(store.playlists) { item in
+                ForEach(store.visiblePlaylists) { item in
                     Button {
                         onSelect(item)
                     } label: {
@@ -68,10 +69,6 @@ struct SharedPlaylistsSection: View {
                 Text("Added")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.accent)
-            } else if item.dismissed {
-                Text("Not for me")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
             }
 
             Image(systemName: "chevron.right")

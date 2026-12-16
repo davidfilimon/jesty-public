@@ -11,8 +11,14 @@ final class SharedPlaylistsStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var notice: String?
 
+    /// Playlists still worth showing in the lists; "Not for me" hides them
+    /// until the server offers them again.
+    var visiblePlaylists: [SharedPlaylistInfo] {
+        playlists.filter { !$0.dismissed }
+    }
+
     var pendingCount: Int {
-        playlists.filter { !$0.imported && !$0.dismissed }.count
+        visiblePlaylists.filter { !$0.imported }.count
     }
 
     func load(session: Session) async {

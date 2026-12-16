@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.BottomSheetDefaults
@@ -663,28 +664,39 @@ fun SongRow(
                         )
                     }
                     HorizontalDivider(color = JestyColors.Line)
-                    for (stars in 1..5) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Rate " + "★".repeat(stars),
-                                    color = if (rating == stars) JestyColors.Star else JestyColors.Text,
+                    Row(
+                        modifier = Modifier
+                            .width(252.dp)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Rate",
+                            color = JestyColors.Text,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        for (stars in 1..5) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        menuOpen = false
+                                        // Tapping the current rating clears it.
+                                        viewModel.setRating(song, if (rating == stars) 0 else stars)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    contentDescription = if (stars == rating) "Clear rating" else "Rate $stars stars",
+                                    tint = if (stars <= rating) JestyColors.Star else JestyColors.Muted,
+                                    modifier = Modifier.size(20.dp),
                                 )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                viewModel.setRating(song, stars)
-                            },
-                        )
-                    }
-                    if (rating > 0) {
-                        DropdownMenuItem(
-                            text = { Text("Clear rating", color = JestyColors.Text) },
-                            onClick = {
-                                menuOpen = false
-                                viewModel.setRating(song, 0)
-                            },
-                        )
+                            }
+                        }
                     }
                     if (viewModel.playlists.isNotEmpty()) {
                         HorizontalDivider(color = JestyColors.Line)

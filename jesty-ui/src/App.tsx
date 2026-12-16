@@ -1613,7 +1613,8 @@ function LibraryScreen({
   useEffect(() => {
     refreshSharedPlaylists()
   }, [refreshSharedPlaylists])
-  const pendingSharedPlaylists = sharedPlaylists.filter((item) => !item.imported && !item.dismissed)
+  const visibleSharedPlaylists = sharedPlaylists.filter((item) => !item.dismissed)
+  const pendingSharedPlaylists = visibleSharedPlaylists.filter((item) => !item.imported)
   const notificationCount = releases.unread + pendingSharedPlaylists.length
   const [releasesOpen, setReleasesOpen] = useState(false)
   const releasesRef = useRef<HTMLDivElement>(null)
@@ -4045,31 +4046,6 @@ function LibraryScreen({
             {messageUnread > 0 && <span className="nav-count nav-count--unread">{messageUnread}</span>}
           </button>
 
-          {smartPlaylists.length > 0 && (
-            <div className="sidebar-section">
-              <div className="sidebar-section__head">
-                <span className="sidebar-section__label">Smart playlists</span>
-              </div>
-              <div className="sidebar-playlists" role="group" aria-label="Smart playlists">
-                {smartPlaylists.map((smart) => (
-                  <button
-                    className={`sidebar-nav__item sidebar-nav__playlist${!showProfile && !showMessages && activeCollection === `${smartCollectionPrefix}${smart.id}` ? ' sidebar-nav__item--active' : ''}`}
-                    key={smart.id}
-                    onClick={() => selectCollection(`${smartCollectionPrefix}${smart.id}`)}
-                    title={smart.description}
-                    type="button"
-                  >
-                    <span className="playlist-badge" aria-hidden="true">
-                      <Icon name={smartPlaylistIcon(smart.id)} size={14} />
-                    </span>
-                    <span>{smart.name}</span>
-                    <span className="nav-count">{smart.songCount}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div className="sidebar-section">
             <div className="sidebar-section__head">
               <span className="sidebar-section__label">Playlists</span>
@@ -4143,6 +4119,61 @@ function LibraryScreen({
               )}
             </div>
           </div>
+
+          {smartPlaylists.length > 0 && (
+            <div className="sidebar-section">
+              <div className="sidebar-section__head">
+                <span className="sidebar-section__label">Smart playlists</span>
+              </div>
+              <div className="sidebar-playlists" role="group" aria-label="Smart playlists">
+                {smartPlaylists.map((smart) => (
+                  <button
+                    className={`sidebar-nav__item sidebar-nav__playlist${!showProfile && !showMessages && activeCollection === `${smartCollectionPrefix}${smart.id}` ? ' sidebar-nav__item--active' : ''}`}
+                    key={smart.id}
+                    onClick={() => selectCollection(`${smartCollectionPrefix}${smart.id}`)}
+                    title={smart.description}
+                    type="button"
+                  >
+                    <span className="playlist-badge" aria-hidden="true">
+                      <Icon name={smartPlaylistIcon(smart.id)} size={14} />
+                    </span>
+                    <span>{smart.name}</span>
+                    <span className="nav-count">{smart.songCount}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {visibleSharedPlaylists.length > 0 && (
+            <div className="sidebar-section">
+              <div className="sidebar-section__head">
+                <span className="sidebar-section__label">From your synced server</span>
+              </div>
+              <div className="sidebar-playlists" role="group" aria-label="From your synced server">
+                {visibleSharedPlaylists.map((item) => (
+                  <button
+                    className={`sidebar-nav__item sidebar-nav__playlist${sharedDialogOpen && sharedDialogId === item.id ? ' sidebar-nav__item--active' : ''}`}
+                    key={item.id}
+                    onClick={() => void openSharedPlaylist(item.id)}
+                    title={`${item.peerName} · ${item.availableSongCount} of ${item.songCount} songs`}
+                    type="button"
+                  >
+                    <span className="playlist-badge" aria-hidden="true">
+                      <Icon name="music" size={14} />
+                    </span>
+                    <span>{item.name}</span>
+                    {item.imported && (
+                      <span className="sidebar-nav__shared" title="Added to your playlists">
+                        <Icon name="check" size={12} />
+                      </span>
+                    )}
+                    <span className="nav-count">{item.songCount}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <button className="icon-button mobile-signout" type="button" onClick={onLogout} aria-label="Sign out">
             <Icon name="signout" size={17} />
@@ -4359,7 +4390,7 @@ function LibraryScreen({
                       <strong>New releases</strong>
                       <span>Albums from artists you play</span>
                     </header>
-                    {sharedPlaylists.length > 0 && (
+                    {visibleSharedPlaylists.length > 0 && (
                       <section className="shared-playlists" aria-labelledby="shared-playlists-title">
                         <header className="shared-playlists__head">
                           <strong id="shared-playlists-title">From your synced server</strong>

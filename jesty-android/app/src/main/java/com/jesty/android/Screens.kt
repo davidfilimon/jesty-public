@@ -712,54 +712,6 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                     )
                 }
             }
-            val smartShelves = viewModel.smartPlaylists.filter { it.songCount > 0 }
-            if (smartShelves.isNotEmpty()) {
-                SectionTitle("Smart playlists")
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(smartShelves, key = { "home-smart-${it.id}" }) { smart ->
-                        Column(
-                            modifier = Modifier
-                                .width(126.dp)
-                                .clickable { openedSmart = smart },
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(126.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(JestyColors.SurfaceElevated),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    smartPlaylistIcon(smart.id),
-                                    contentDescription = null,
-                                    tint = JestyColors.Accent,
-                                    modifier = Modifier.size(38.dp),
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                smart.name,
-                                color = JestyColors.Text,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "${smart.songCount} songs",
-                                color = JestyColors.Secondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
             if (viewModel.playlists.isNotEmpty()) {
                 SectionTitle("Your playlists")
                 LazyRow(
@@ -813,6 +765,54 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                             Text(
                                 if (playlist.isShared == true) "Shared by ${playlist.ownerUsername ?: "another user"}" else "${playlist.songCount} songs",
                                 color = if (playlist.isShared == true) JestyColors.Accent else JestyColors.Secondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            val smartShelves = viewModel.smartPlaylists.filter { it.songCount > 0 }
+            if (smartShelves.isNotEmpty()) {
+                SectionTitle("Smart playlists")
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(smartShelves, key = { "home-smart-${it.id}" }) { smart ->
+                        Column(
+                            modifier = Modifier
+                                .width(126.dp)
+                                .clickable { openedSmart = smart },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(126.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(JestyColors.SurfaceElevated),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    smartPlaylistIcon(smart.id),
+                                    contentDescription = null,
+                                    tint = JestyColors.Accent,
+                                    modifier = Modifier.size(38.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                smart.name,
+                                color = JestyColors.Text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "${smart.songCount} songs",
+                                color = JestyColors.Secondary,
                                 fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1206,6 +1206,7 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importPlaylistFile(uri)
     }
+    LaunchedEffect(Unit) { viewModel.loadSharedPlaylists() }
 
     val openPlaylist = openedPlaylist
     val openSmart = openedSmart
@@ -1244,35 +1245,6 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
         ErrorNote(viewModel.actionError)
         NoticeNote(viewModel.actionNotice)
         LazyColumn(Modifier.fillMaxSize()) {
-            item { SharedPlaylistsSection(viewModel) }
-            if (viewModel.smartPlaylists.isNotEmpty()) {
-                item { SectionTitle("Smart playlists") }
-                items(viewModel.smartPlaylists, key = { "smart-${it.id}" }) { smart ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { openedSmart = smart }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(JestyColors.SurfaceElevated),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(smartPlaylistIcon(smart.id), contentDescription = null, tint = JestyColors.Accent)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(smart.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${smart.songCount} songs", color = JestyColors.Secondary, fontSize = 12.sp)
-                        }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
-                    }
-                }
-            }
             item { SectionTitle("Your playlists") }
             if (viewModel.playlists.isEmpty()) {
                 item {
@@ -1327,6 +1299,35 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
                     Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
                 }
             }
+            if (viewModel.smartPlaylists.isNotEmpty()) {
+                item { SectionTitle("Smart playlists") }
+                items(viewModel.smartPlaylists, key = { "smart-${it.id}" }) { smart ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { openedSmart = smart }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(JestyColors.SurfaceElevated),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(smartPlaylistIcon(smart.id), contentDescription = null, tint = JestyColors.Accent)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(smart.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${smart.songCount} songs", color = JestyColors.Secondary, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
+                    }
+                }
+            }
+            item { SharedPlaylistsSection(viewModel) }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }

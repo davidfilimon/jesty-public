@@ -161,6 +161,8 @@ export function SharedPlaylistsDialog({
     }
   }
 
+  const visiblePlaylists = playlists.filter((item) => !item.dismissed)
+
   return (
     <div
       className="dialog-scrim"
@@ -282,14 +284,15 @@ export function SharedPlaylistsDialog({
         ) : (
           <div className="shared-dialog__list">
             {loadingList && <p className="dialog__note" role="status">Loading playlists…</p>}
-            {!loadingList && playlists.length === 0 && (
+            {!loadingList && visiblePlaylists.length === 0 && (
               <p className="dialog__note">
-                No playlists have been shared yet. When an admin syncs another server
-                they appear here.
+                {playlists.length === 0
+                  ? 'No playlists have been shared yet. When an admin syncs another server they appear here.'
+                  : 'No playlists waiting for you right now.'}
               </p>
             )}
             <ul className="shared-playlists__list">
-              {playlists.map((item) => (
+              {visiblePlaylists.map((item) => (
                 <li key={item.id} className="shared-playlist">
                   <button
                     className="shared-playlist__open"
@@ -303,8 +306,6 @@ export function SharedPlaylistsDialog({
                   </button>
                   {item.imported ? (
                     <span className="shared-playlist__badge shared-playlist__badge--added">Added</span>
-                  ) : item.dismissed ? (
-                    <span className="shared-playlist__badge">Not for me</span>
                   ) : (
                     <button
                       className="primary-button shared-playlist__add"

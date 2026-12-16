@@ -103,7 +103,10 @@ team.
 - **CarPlay**: the app declares the CarPlay audio scene in `Support/Info.plist`
   and `CarPlaySceneDelegate` serves Library and Playlists tabs, with selecting
   songs and playlist entries driving the same `PlayerModel` and the system
-  Now Playing screen. The `com.apple.developer.carplay-audio` entitlement in
-  `Support/Jesty.entitlements` must be approved for your Apple Developer team
-  before a CarPlay build runs on a real device; the Simulator build works with
-  `CODE_SIGNING_ALLOWED=NO`.
+  Now Playing screen. The `com.apple.developer.carplay-audio` entitlement is
+  **intentionally not enabled by default** in `Support/Jesty.entitlements`, so
+  the app still installs on a physical iPhone with a free Apple account. The
+  CarPlay code compiles either way; when Apple approves CarPlay for your
+  Developer team, copy the key from `Support/Jesty-CarPlay.entitlements` into
+  `Support/Jesty.entitlements` (or point `entitlements` in `project.yml` at
+  that file) and run `xcodegen generate`.

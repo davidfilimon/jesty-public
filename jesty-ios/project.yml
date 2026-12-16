@@ -18,10 +18,12 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Jesty
+    # CarPlay code and scene configuration ship enabled, but the CarPlay audio
+    # entitlement is left out of the default entitlements so a free Apple ID can
+    # still install on a physical iPhone. Add it (see Support/Jesty-CarPlay.entitlements)
+    # only after Apple approves CarPlay for your Developer team.
     entitlements:
       path: Support/Jesty.entitlements
-      properties:
-        com.apple.developer.carplay-audio: true
     info:
       path: Support/Info.plist
       properties:

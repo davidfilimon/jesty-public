@@ -948,11 +948,14 @@ enum JestyJSON {
 
     /// The server writes .NET <c>DateTimeOffset</c> values such as
     /// <c>2026-12-07T12:34:56.1234567+00:00</c>: fractional seconds with up to
-    /// seven digits and a colon in the offset. Keep one formatter per thread:
-    /// creating one for every song date made the cold-start library decode
-    /// thousands of formatters slower. The fallbacks cover the colonless and
-    /// fractional variants.
+    /// seven digits and a colon in the offset. A direct UTF-8 parser avoids
+    /// rebuilding ICU's `ISO8601DateFormatter` multiple times per song during
+    /// cold-start library decoding; the formatter remains as a fallback.
     private static func parseDate(_ value: String) -> Date? {
+        if let fast = parseISO8601Fast(value) {
+            return fast
+        }
+
         let threadDictionary = Thread.current.threadDictionary
         let formatter: ISO8601DateFormatter
         if let existing = threadDictionary[formatterKey] as? ISO8601DateFormatter {
@@ -986,6 +989,100 @@ enum JestyJSON {
         }
 
         return nil
+    }
+
+    /// Zero-allocation parser for standard ISO-8601 timestamps with arbitrary
+    /// fractional-second precision (`.NET` emits up to 7 digits) and `Z` or
+    /// `±HH:MM` / `±HHMM` offsets.
+    private static func parseISO8601Fast(_ value: String) -> Date? {
+        let bytes = Array(value.utf8)
+        let count = bytes.count
+        guard count >= 20 else { return nil }
+
+        @inline(__always)
+        func digit(_ index: Int) -> Int? {
+            let b = bytes[index]
+            guard b >= 48 && b <= 57 else { return nil }
+            return Int(b - 48)
+        }
+
+        @inline(__always)
+        func parse2(_ index: Int) -> Int? {
+            guard let a = digit(index), let b = digit(index + 1) else { return nil }
+            return a * 10 + b
+        }
+
+        @inline(__always)
+        func parse4(_ index: Int) -> Int? {
+            guard let a = parse2(index), let b = parse2(index + 2) else { return nil }
+            return a * 100 + b
+        }
+
+        guard bytes[4] == 45, bytes[7] == 45,                               // '-'
+              bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32,       // 'T' / 't' / ' '
+              bytes[13] == 58, bytes[16] == 58,                             // ':'
+              let year = parse4(0),
+              let month = parse2(5), (1...12).contains(month),
+              let day = parse2(8), (1...31).contains(day),
+              let hour = parse2(11), (0...23).contains(hour),
+              let minute = parse2(14), (0...59).contains(minute),
+              let second = parse2(17), (0...60).contains(second) else {
+            return nil
+        }
+
+        var index = 19
+        var nanos = 0
+        if index < count && bytes[index] == 46 { // '.'
+            index += 1
+            var scale = 100_000_000
+            var parsedDigits = 0
+            while index < count, let d = digit(index) {
+                if scale > 0 {
+                    nanos += d * scale
+                    scale /= 10
+                }
+                parsedDigits += 1
+                index += 1
+            }
+            guard parsedDigits > 0 else { return nil }
+        }
+
+        guard index < count else { return nil }
+        let tzOffsetSeconds: Int
+        let tzByte = bytes[index]
+        if tzByte == 90 || tzByte == 122 { // 'Z' / 'z'
+            guard index + 1 == count else { return nil }
+            tzOffsetSeconds = 0
+        } else if tzByte == 43 || tzByte == 45 { // '+' / '-'
+            let sign = tzByte == 43 ? 1 : -1
+            index += 1
+            guard index + 2 <= count, let tzHour = parse2(index), (0...23).contains(tzHour) else {
+                return nil
+            }
+            index += 2
+            if index < count && bytes[index] == 58 { // ':'
+                index += 1
+            }
+            guard index + 2 == count, let tzMin = parse2(index), (0...59).contains(tzMin) else {
+                return nil
+            }
+            tzOffsetSeconds = sign * (tzHour * 3600 + tzMin * 60)
+        } else {
+            return nil
+        }
+
+        // Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+        let adjustedYear = month <= 2 ? year - 1 : year
+        let era = (adjustedYear >= 0 ? adjustedYear : adjustedYear - 399) / 400
+        let yoe = adjustedYear - era * 400
+        let mAdj = month + (month > 2 ? -3 : 9)
+        let doy = (153 * mAdj + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = era * 146_097 + doe - 719_468
+
+        let wholeSeconds = Int64(days) * 86_400
+            + Int64(hour * 3600 + minute * 60 + second - tzOffsetSeconds)
+        return Date(timeIntervalSince1970: Double(wholeSeconds) + Double(nanos) / 1_000_000_000.0)
     }
 
     /// Keeps the first three fractional digits, which the ISO parser accepts even

@@ -22,30 +22,45 @@ private enum ArtworkDisk {
         return directory
     }()
 
-    static let queue = DispatchQueue(
-        label: "com.jesty.artwork.disk",
-        qos: .userInitiated,
-        attributes: .concurrent
+    static let ioQueue = DispatchQueue(
+        label: "com.jesty.artwork.io",
+        qos: .userInitiated
     )
+
+    static let decodeQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.jesty.artwork.decode"
+        queue.qualityOfService = .userInitiated
+        // Bound parallel JPEG decompressions so a burst of covers never spawns
+        // dozens of threads and starves the main thread on cold launch.
+        queue.maxConcurrentOperationCount = 4
+        return queue
+    }()
 
     static func url(_ kind: String, _ id: UUID) -> URL? {
         directory?.appendingPathComponent("\(kind)-\(id.uuidString)")
     }
 
-    static func read(_ kind: String, _ id: UUID) -> UIImage? {
-        guard let url = url(kind, id),
-              let data = try? Data(contentsOf: url),
-              let image = UIImage(data: data) else {
+    static func readAsync(_ kind: String, _ id: UUID) async -> UIImage? {
+        guard let url = url(kind, id) else {
             return nil
         }
-        // Decompress off the main thread so the first scroll frame never hitches.
-        return image.preparingForDisplay() ?? image
-    }
-
-    static func readAsync(_ kind: String, _ id: UUID) async -> UIImage? {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(returning: read(kind, id))
+        let data: Data? = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: try? Data(contentsOf: url))
+            }
+        }
+        guard let data else {
+            return nil
+        }
+        return await withCheckedContinuation { continuation in
+            decodeQueue.addOperation {
+                guard let image = UIImage(data: data) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                // Decompress off the main thread so the first scroll frame never hitches.
+                continuation.resume(returning: image.preparingForDisplay() ?? image)
             }
         }
     }
@@ -55,7 +70,7 @@ private enum ArtworkDisk {
             return
         }
         let source = UncheckedSendable(value: image)
-        queue.async(flags: .barrier) {
+        ioQueue.async {
             guard let data = source.value.jpegData(compressionQuality: 0.8) else {
                 return
             }
@@ -67,7 +82,7 @@ private enum ArtworkDisk {
         guard let url = url(kind, id) else {
             return
         }
-        queue.async(flags: .barrier) {
+        ioQueue.async {
             try? FileManager.default.removeItem(at: url)
         }
     }

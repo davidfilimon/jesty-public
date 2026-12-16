@@ -95,7 +95,7 @@ struct HomeView: View {
                     searchResultsView
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 22) {
+                        LazyVStack(alignment: .leading, spacing: 22) {
                             if library.isOffline {
                                 banner(
                                     "Offline — Home needs the server. Open Playlists to play your downloads.",
@@ -697,7 +697,7 @@ struct HomeView: View {
             if !data.recentlyPlayed.isEmpty {
                 section(title: "Recently played") {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 14) {
+                        LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(data.recentlyPlayed) { song in
                                 Button {
                                     Task {
@@ -723,7 +723,7 @@ struct HomeView: View {
                 section(title: "Recommended for you", action: {
                     Task { await store.refreshPicks(session: session) }
                 }) {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(data.recommended) { recommendation in
                             HStack(spacing: 6) {
                                 recommendationRow(recommendation)
@@ -780,7 +780,7 @@ struct HomeView: View {
             if let community = data.community, !community.isEmpty {
                 section(title: "Listeners like you") {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 14) {
+                        LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(community) { recommendation in
                                 Button {
                                     Task {
@@ -817,7 +817,7 @@ struct HomeView: View {
             if let albums = data.recommendedAlbums, !albums.isEmpty {
                 section(title: "Albums for you") {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .top, spacing: 14) {
+                        LazyHStack(alignment: .top, spacing: 14) {
                             ForEach(albums) { album in
                                 Button {
                                     selectedAlbum = album
@@ -851,7 +851,7 @@ struct HomeView: View {
         if !homePlaylists.isEmpty {
             section(title: "Your playlists") {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(homePlaylists) { playlist in
                             NavigationLink(value: PlaylistsRoute.playlist(playlist)) {
                                 playlistCard(playlist)
@@ -867,7 +867,7 @@ struct HomeView: View {
         if !smartPlaylists.isEmpty {
             section(title: "Smart playlists") {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
+                    LazyHStack(alignment: .top, spacing: 14) {
                         ForEach(smartPlaylists) { smart in
                             NavigationLink(value: PlaylistsRoute.smart(smart)) {
                                 smartPlaylistCard(smart)

@@ -27,6 +27,7 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: MainTab = .home
     @State private var showPlayer = false
+    @State private var wasInBackground = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -147,7 +148,14 @@ struct MainTabView: View {
             Task { await library.refresh(session: session) }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
+            if phase == .background {
+                wasInBackground = true
+                return
+            }
+            // Only run foreground-return syncs when actually returning from the
+            // background; initial cold launch is already handled by `.task`.
+            guard phase == .active, wasInBackground else { return }
+            wasInBackground = false
             // A launch that raced the server or a network drop left the cached
             // library on screen; retry as soon as the app is foreground again.
             if library.isOffline {

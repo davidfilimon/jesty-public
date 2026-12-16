@@ -62,26 +62,24 @@ struct JestyLogoMark: Shape {
     }
 }
 
-/// Shown while the app boots, so a cold start opens on the mark instead of a
-/// half-drawn screen.
+/// Shown while the app boots, matching `UILaunchScreen` pixel-for-pixel so
+/// tapping the app icon goes straight into the mark with a subtle spinner.
 struct JestySplashView: View {
-    @State private var appeared = false
-
     var body: some View {
         ZStack {
-            Theme.background.ignoresSafeArea()
+            Theme.background
 
             JestyLogoMark()
                 .fill(Theme.accent)
                 .frame(width: 112, height: 112)
-                .scaleEffect(appeared ? 1 : 0.88)
-                .opacity(appeared ? 1 : 0)
+
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(Theme.secondary)
+                .controlSize(.regular)
+                .offset(y: 96)
         }
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.5)) {
-                appeared = true
-            }
-        }
+        .ignoresSafeArea()
         .accessibilityHidden(true)
     }
 }

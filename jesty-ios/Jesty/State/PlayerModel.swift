@@ -149,6 +149,7 @@ final class PlayerModel: ObservableObject {
     /// Set when a play was closed while the app was paused in the background; the
     /// next play press opens a fresh row for the resumed segment.
     private var needsNewPlayOnResume = false
+    private var didBecomeActiveOnce = false
     private var terminateObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
@@ -213,7 +214,11 @@ final class PlayerModel: ObservableObject {
             try? audioSession.setPreferredSampleRate(48_000)
         }
 
-        configureRemoteCommands()
+        // Register remote commands asynchronously so MPRemoteCommandCenter XPC
+        // does not stall AppEnvironment initialization on cold launch.
+        Task { @MainActor [weak self] in
+            self?.configureRemoteCommands()
+        }
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .pause
 
@@ -242,10 +247,18 @@ final class PlayerModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.updateNowPlayingInfo()
-                self?.sendPresence()
+                guard let self else { return }
+                // The first didBecomeActive fires during cold launch before
+                // attach() finishes; attach() and MainTabView already handle
+                // initial startup without contending on frame one.
+                guard self.didBecomeActiveOnce else {
+                    self.didBecomeActiveOnce = true
+                    return
+                }
+                self.updateNowPlayingInfo()
+                self.sendPresence()
                 // Back in the app: send the plays that were heard offline.
-                if let self, let session = self.session {
+                if let session = self.session {
                     await self.pendingPlays?.flush(session: session)
                 }
             }
@@ -284,9 +297,11 @@ final class PlayerModel: ObservableObject {
 
         // A phone call pauses the audio; without this the stream kept going in the
         // background and the listener came back to a track they never heard.
+        // Pass object: nil so init() never touches AVAudioSession.sharedInstance()
+        // synchronously on the main thread during cold launch.
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance(),
+            object: nil,
             queue: .main
         ) { [weak self] notification in
             Task { @MainActor [weak self] in
@@ -298,7 +313,7 @@ final class PlayerModel: ObservableObject {
         // blasting the track out of the phone speaker.
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance(),
+            object: nil,
             queue: .main
         ) { [weak self] notification in
             Task { @MainActor [weak self] in

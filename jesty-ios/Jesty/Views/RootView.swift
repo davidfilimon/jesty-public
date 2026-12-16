@@ -21,20 +21,19 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            Group {
-                if session.tokens == nil {
-                    LoginView()
-                } else {
-                    MainTabView()
-                }
-            }
-            .opacity(isBooting ? 0 : 1)
+            Theme.background.ignoresSafeArea()
 
             if isBooting {
                 JestySplashView()
                     .transition(.opacity)
                     // The splash fades out over the first tap; it must not eat it.
                     .allowsHitTesting(false)
+            } else if session.tokens == nil {
+                LoginView()
+                    .transition(.opacity)
+            } else {
+                MainTabView()
+                    .transition(.opacity)
             }
         }
         .environmentObject(session)
@@ -116,6 +115,22 @@ struct RootView: View {
         async let libraryHydration: Void = library.hydrateCache(for: userId)
         _ = await (homeHydration, libraryHydration)
 
+        // First launch (no disk cache yet): keep the logo + spinner visible
+        // while Home fetches instead of flashing an empty screen, capped so a
+        // slow or offline server never traps the user on the splash.
+        if home.data == nil {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { @MainActor in
+                    await home.loadIfNeeded(session: session)
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .milliseconds(2500))
+                }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+
         var coverIds: [UUID] = []
         var seen = Set<UUID>()
         func collect(_ id: UUID) {
@@ -124,15 +139,14 @@ struct RootView: View {
             }
         }
         if let homeData = home.data {
-            for item in homeData.recommended.prefix(8) { collect(item.song.id) }
-            for song in homeData.recentlyPlayed.prefix(8) { collect(song.id) }
-            for album in (homeData.recommendedAlbums ?? []).prefix(6) { collect(album.coverSongId) }
+            for song in homeData.recentlyPlayed.prefix(5) { collect(song.id) }
+            for item in homeData.recommended.prefix(6) { collect(item.song.id) }
         }
         if coverIds.isEmpty {
-            for song in library.songs.prefix(12) { collect(song.id) }
+            for song in library.songs.prefix(8) { collect(song.id) }
         }
 
-        let idsToWarm = Array(coverIds.prefix(12))
+        let idsToWarm = Array(coverIds.prefix(8))
         guard !idsToWarm.isEmpty else { return }
 
         await withTaskGroup(of: Void.self) { group in
@@ -140,7 +154,7 @@ struct RootView: View {
                 await ArtworkStore.shared.warmFromDisk(songIds: idsToWarm)
             }
             group.addTask {
-                try? await Task.sleep(for: .milliseconds(250))
+                try? await Task.sleep(for: .milliseconds(180))
             }
             await group.next()
             group.cancelAll()

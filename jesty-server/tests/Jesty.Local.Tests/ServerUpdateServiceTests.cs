@@ -165,6 +165,40 @@ public sealed class ServerUpdateServiceTests
     }
 
     [Fact]
+    public async Task WatchtowerSuccessWithoutRestartClearsTheRunningFlag()
+    {
+        using var handler = new UpdateHandler([], request => request.RequestUri!.AbsolutePath == "/v1/update"
+            ? new HttpResponseMessage(HttpStatusCode.OK)
+            : Json("""{"tag_name":"v1.1.0"}"""));
+        using var http = new HttpClient(handler);
+        var service = CreateService(http, new Dictionary<string, string?>
+        {
+            ["JESTY_BUILD_VERSION"] = "v1.0.0",
+            ["JESTY_BUILD_SHA"] = CurrentSha,
+            ["JESTY_BUILD_CHANNEL"] = "release",
+            ["Update:WatchtowerUrl"] = "http://watchtower:8080",
+            ["Update:WatchtowerToken"] = "secret-token",
+            ["Update:WatchtowerVerifyDelayMs"] = "20",
+        });
+
+        var result = await service.StartAsync();
+
+        Assert.True(result.Started);
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!(await service.CheckStateAsync()).UpdateRunning)
+            {
+                return;
+            }
+
+            await Task.Delay(10);
+        }
+
+        Assert.Fail("UpdateRunning stayed set after a no-op Watchtower 200 response.");
+    }
+
+    [Fact]
     public async Task LocalBuildReportsThatItCannotSelfUpdate()
     {
         using var handler = new UpdateHandler([], _ => Json("{}"));

@@ -515,7 +515,18 @@ public sealed class ServerUpdateService(
                     (int)response.StatusCode,
                     FirstLine(body));
                 ClearRunning(generation);
+                return;
             }
+
+            // A 200 can mean Watchtower saw the same digest and did nothing (or
+            // the image was still building). If this process is still alive a
+            // few seconds later, no restart is coming: clear the flag so the
+            // card returns to its normal state instead of sitting on Updating…
+            // for the full running window. When Watchtower does recreate the
+            // container this process is already gone before the delay ends.
+            var verifyDelayMs = configuration.GetValue("Update:WatchtowerVerifyDelayMs", 5000);
+            await Task.Delay(TimeSpan.FromMilliseconds(Math.Max(0, verifyDelayMs)), timeout.Token);
+            ClearRunning(generation);
         }
         catch (Exception exception)
         {

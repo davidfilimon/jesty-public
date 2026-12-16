@@ -3986,6 +3986,7 @@ function LibraryScreen({
           <button
             className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'home' ? ' sidebar-nav__item--active' : ''}`}
             onClick={() => selectCollection('home')}
+            title="Home"
             type="button"
           >
             <Icon name="home" size={19} />
@@ -3994,6 +3995,7 @@ function LibraryScreen({
           <button
             className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'library' ? ' sidebar-nav__item--active' : ''}`}
             onClick={() => selectCollection('library')}
+            title="Library"
             type="button"
           >
             <Icon name="library" size={19} />
@@ -4016,6 +4018,7 @@ function LibraryScreen({
           <button
             className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'radio' ? ' sidebar-nav__item--active' : ''}`}
             onClick={() => selectCollection('radio')}
+            title="Radio"
             type="button"
           >
             <Icon name="radio" size={18} />
@@ -4024,9 +4027,10 @@ function LibraryScreen({
           <button
             className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'recap' ? ' sidebar-nav__item--active' : ''}`}
             onClick={() => selectCollection('recap')}
+            title="Year in review"
             type="button"
           >
-            <Icon name="update" size={18} />
+            <Icon name="recap" size={18} />
             <span>Year in review</span>
           </button>
           <button
@@ -4034,6 +4038,7 @@ function LibraryScreen({
             onClick={onSelectMessages}
             type="button"
             aria-label="Messages"
+            title="Messages"
           >
             <Icon name="message" size={19} />
             <span>Messages</span>

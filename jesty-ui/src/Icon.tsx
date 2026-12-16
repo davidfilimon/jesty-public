@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export type IconName = 'arrow' | 'bell' | 'check' | 'chevronDown' | 'chevronUp' | 'clock' | 'close' | 'devices' | 'download' | 'dragHandle' | 'eye' | 'eyeOff' | 'filter' | 'globe' | 'heart' | 'home' | 'library' | 'lock' | 'message' | 'monitor' | 'more' | 'moon' | 'music' | 'next' | 'party' | 'pause' | 'pencil' | 'phone' | 'play' | 'plus' | 'previous' | 'queue' | 'radio' | 'refresh' | 'repeat' | 'search' | 'share' | 'shuffle' | 'sidebar' | 'skipNext' | 'skipPrevious' | 'sparkles' | 'star' | 'sun' | 'signout' | 'trash' | 'update' | 'upload' | 'users' | 'volume' | 'volumeMute'
+export type IconName = 'arrow' | 'bell' | 'check' | 'chevronDown' | 'chevronUp' | 'clock' | 'close' | 'recap'  | 'devices' | 'download' | 'dragHandle' | 'eye' | 'eyeOff' | 'filter' | 'globe' | 'heart' | 'home' | 'library' | 'lock' | 'message' | 'monitor' | 'more' | 'moon' | 'music' | 'next' | 'party' | 'pause' | 'pencil' | 'phone' | 'play' | 'plus' | 'previous' | 'queue' | 'radio' | 'refresh' | 'repeat' | 'search' | 'share' | 'shuffle' | 'sidebar' | 'skipNext' | 'skipPrevious' | 'sparkles' | 'star' | 'sun' | 'signout' | 'trash' | 'update' | 'upload' | 'users' | 'volume' | 'volumeMute'
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -9,6 +9,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     check: <path d="m5 12.5 4.4 4.4L19 7" />,
     clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l2.8 1.8" /></>,
     repeat: <><path d="m17 3 3 3-3 3" /><path d="M4 12V9a3 3 0 0 1 3-3h13" /><path d="m7 21-3-3 3-3" /><path d="M20 12v3a3 3 0 0 1-3 3H4" /></>,
+    recap: <><path d="M5 20V11" /><path d="M10 20V5" /><path d="M15 20v-6" /><path d="M20 20V9" /></>,
     sparkles: <><path d="m12 3.5 1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7L12 3.5Z" /><path d="m18.5 15.5.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z" /></>,
     star: <path d="m12 3.5 2.6 5.3 5.9.8-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.8L12 3.5Z" />,
     devices: <><rect x="2.5" y="5" width="12" height="9" rx="1.6" /><path d="M6 17.5h6" /><rect x="16.5" y="9.5" width="5" height="10.5" rx="1.4" /></>,

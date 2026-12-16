@@ -36,12 +36,14 @@ fi
 
 if [ ! -f .env ]; then
   echo "==> Generating .env with random secrets"
-  umask 077
-  cat > .env <<EOF
+  (
+    umask 077
+    cat > .env <<EOF
 POSTGRES_PASSWORD=$(random_hex 16)
 JWT_SIGNING_KEY=$(random_hex 32)
 WATCHTOWER_TOKEN=$(random_hex 24)
 EOF
+  )
   chmod 600 .env
 else
   echo "==> Keeping existing .env"

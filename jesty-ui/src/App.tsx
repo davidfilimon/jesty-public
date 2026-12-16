@@ -1320,6 +1320,29 @@ function ScrollToTopButton({ target }: { target: RefObject<HTMLElement | null> }
   )
 }
 
+/** Audio ready to start in the idle deck while the current track is still audible. */
+interface PreparedCrossfadeTrack {
+  song: Song
+  index: number
+  url: string
+  gainDb: number | null
+}
+
+interface VolumeFadeStep {
+  audio: HTMLAudioElement
+  from: number
+  to: number
+}
+
+interface VolumeFade {
+  steps: VolumeFadeStep[]
+  startedAt: number
+  durationMs: number
+  timer: number | null
+  timeout: number | null
+  onDone: (() => void) | undefined
+}
+
 function LibraryScreen({
   tokens,
   songs,
@@ -1398,6 +1421,8 @@ function LibraryScreen({
   playbackRevision,
   playbackBusy,
   playbackError,
+  onPrepareCrossfadeNext,
+  onCrossfadeActivate,
   onPlaybackTime,
   onPlaybackEnded,
   canPlayNext,
@@ -1509,6 +1534,10 @@ function LibraryScreen({
   playbackRevision: number
   playbackBusy: boolean
   playbackError: string
+  /** Resolves the next queued track's audio without changing playback state. */
+  onPrepareCrossfadeNext: () => Promise<PreparedCrossfadeTrack | null>
+  /** Commits a prepared next track once its deck is actually playing. */
+  onCrossfadeActivate: (prepared: PreparedCrossfadeTrack) => boolean
   /** Reports the playback position so the listening log can count the seconds heard. */
   onPlaybackTime: (position: number) => void
   /** Called when the track reached its end, before the next one starts. */
@@ -1862,12 +1891,40 @@ function LibraryScreen({
     return () => window.clearTimeout(timer)
   }, [metadataNotice])
   const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdatePhase>({ phase: 'idle' })
+  // Two decks: the active one owns the current track and every existing
+  // transport handler keeps talking to it through audioRef. Crossfade loads the
+  // next track into the idle deck and overlaps the two during the last seconds.
+  const deckARef = useRef<HTMLAudioElement>(null)
+  const deckBRef = useRef<HTMLAudioElement>(null)
+  const activeDeckRef = useRef<'a' | 'b'>('a')
   const audioRef = useRef<HTMLAudioElement>(null)
-  // Loudness normalisation and crossfade both drive the element's volume; the
+  // Loudness normalisation and crossfade both drive the decks' volumes; the
   // target is computed from the user's volume and the analysed gain.
   const targetVolumeRef = useRef(1)
-  const fadeFrameRef = useRef<number | null>(null)
-  const fadedRevisionRef = useRef(-1)
+  const volumeRef = useRef(1)
+  const normalizeLoudnessRef = useRef(true)
+  const playbackGainDbRef = useRef<number | null>(null)
+  const deckLoadedUrlRef = useRef<{ a: string; b: string }>({ a: '', b: '' })
+  const volumeFadeRef = useRef<VolumeFade | null>(null)
+  const preparedCrossfadeRef = useRef<PreparedCrossfadeTrack | null>(null)
+  const promotedCrossfadeRef = useRef<{ url: string; songId: string } | null>(null)
+  const crossfadePendingRef = useRef<{
+    incoming: HTMLAudioElement
+    incomingKey: 'a' | 'b'
+    outgoing: HTMLAudioElement
+    prepared: PreparedCrossfadeTrack
+  } | null>(null)
+  const retiringDeckRef = useRef<HTMLAudioElement | null>(null)
+  const crossfadeTriggeredRevisionRef = useRef(-1)
+  const crossfadeTimerRef = useRef<number | null>(null)
+  const playbackRevisionRef = useRef(0)
+  const queueRef = useRef<Song[]>([])
+  const queueIndexRef = useRef(-1)
+  const crossfadeEnabledRef = useRef(false)
+  const prepareCrossfadeNextRef = useRef<() => Promise<PreparedCrossfadeTrack | null>>(
+    () => Promise.resolve(null),
+  )
+  const activateCrossfadeRef = useRef<(prepared: PreparedCrossfadeTrack) => boolean>(() => false)
   // Which song the audio element currently holds, so a freshly started track
   // cannot publish the previous track's position to a party.
   const audioSongRef = useRef<string | null>(null)
@@ -2137,37 +2194,117 @@ function LibraryScreen({
     : 1
   const targetVolume = Math.min(1, Math.max(0, volume * gainFactor))
   targetVolumeRef.current = targetVolume
+  volumeRef.current = volume
+  normalizeLoudnessRef.current = playbackSettings.normalizeLoudness
+  playbackGainDbRef.current = playbackGainDb
+  playbackRevisionRef.current = playbackRevision
+  queueRef.current = playbackQueue
+  queueIndexRef.current = playbackQueueIndex
   const crossfadeSecondsRef = useRef(playbackSettings.crossfadeSeconds)
   crossfadeSecondsRef.current = playbackSettings.crossfadeSeconds
-  const stopVolumeFade = useCallback(() => {
-    if (fadeFrameRef.current !== null) {
-      window.cancelAnimationFrame(fadeFrameRef.current)
-      fadeFrameRef.current = null
-    }
+
+  const deckForKey = (key: 'a' | 'b') => (key === 'a' ? deckARef.current : deckBRef.current)
+  const activeDeck = () => deckForKey(activeDeckRef.current)
+  const inactiveDeckKey = (): 'a' | 'b' => (activeDeckRef.current === 'a' ? 'b' : 'a')
+  const targetVolumeForGain = useCallback((gainDb: number | null) => {
+    const factor = normalizeLoudnessRef.current
+      && typeof gainDb === 'number'
+      && gainDb !== 0
+      ? Math.min(1, Math.max(0, 10 ** (gainDb / 20)))
+      : 1
+    return Math.min(1, Math.max(0, volumeRef.current * factor))
   }, [])
-  const fadeVolumeTo = useCallback((
-    audio: HTMLAudioElement,
-    target: number,
+
+  const clampVolume = (value: number) => Math.min(1, Math.max(0, value))
+
+  const finalizeVolumeFade = useCallback((fade: VolumeFade, applyFinal: boolean) => {
+    if (fade.timer !== null) {
+      window.clearInterval(fade.timer)
+      fade.timer = null
+    }
+    if (fade.timeout !== null) {
+      window.clearTimeout(fade.timeout)
+      fade.timeout = null
+    }
+    if (volumeFadeRef.current === fade) volumeFadeRef.current = null
+    if (applyFinal) {
+      for (const step of fade.steps) step.audio.volume = clampVolume(step.to)
+    }
+    fade.onDone?.()
+  }, [])
+
+  const stopVolumeFade = useCallback((restoreActive = false) => {
+    const fade = volumeFadeRef.current
+    if (fade) {
+      if (fade.timer !== null) window.clearInterval(fade.timer)
+      if (fade.timeout !== null) window.clearTimeout(fade.timeout)
+      volumeFadeRef.current = null
+    }
+    if (!restoreActive) return
+    const active = activeDeck()
+    if (active) active.volume = targetVolumeRef.current
+  }, [])
+
+  // Volume ramps are driven by timers, not requestAnimationFrame: a hidden tab or
+  // a desktop window minimised to the tray pauses animation frames, which used to
+  // leave the next track starting at volume 0. A final timeout and the focus /
+  // visibility listeners below always land the target level as well.
+  const startVolumeFade = useCallback((
+    steps: VolumeFadeStep[],
     durationMs: number,
+    onDone?: () => void,
   ) => {
     stopVolumeFade()
-    const start = audio.volume
-    if (durationMs <= 0) {
-      audio.volume = target
-      return
-    }
-    const startAt = performance.now()
-    const step = (now: number) => {
-      const progress = Math.min(1, (now - startAt) / durationMs)
-      audio.volume = Math.min(1, Math.max(0, start + (target - start) * progress))
-      if (progress < 1) {
-        fadeFrameRef.current = window.requestAnimationFrame(step)
-      } else {
-        fadeFrameRef.current = null
+    const safeDuration = Math.max(0, durationMs)
+    const apply = (progress: number) => {
+      for (const step of steps) {
+        step.audio.volume = clampVolume(step.from + (step.to - step.from) * progress)
       }
     }
-    fadeFrameRef.current = window.requestAnimationFrame(step)
-  }, [stopVolumeFade])
+    if (safeDuration <= 0) {
+      apply(1)
+      onDone?.()
+      return
+    }
+    const fade: VolumeFade = {
+      steps,
+      startedAt: performance.now(),
+      durationMs: safeDuration,
+      timer: null,
+      timeout: null,
+      onDone,
+    }
+    volumeFadeRef.current = fade
+    const tick = () => {
+      if (volumeFadeRef.current !== fade) return
+      const progress = Math.min(1, (performance.now() - fade.startedAt) / fade.durationMs)
+      apply(progress)
+      if (progress >= 1) finalizeVolumeFade(fade, false)
+    }
+    fade.timer = window.setInterval(tick, 40)
+    fade.timeout = window.setTimeout(() => {
+      if (volumeFadeRef.current === fade) finalizeVolumeFade(fade, true)
+    }, safeDuration + 60)
+  }, [finalizeVolumeFade, stopVolumeFade])
+
+  useEffect(() => {
+    const settle = () => {
+      const fade = volumeFadeRef.current
+      if (!fade) return
+      const progress = Math.min(1, (performance.now() - fade.startedAt) / fade.durationMs)
+      for (const step of fade.steps) {
+        step.audio.volume = clampVolume(step.from + (step.to - step.from) * progress)
+      }
+      if (progress >= 1) finalizeVolumeFade(fade, false)
+    }
+    const events = ['focus', 'pageshow'] as const
+    for (const name of events) window.addEventListener(name, settle)
+    document.addEventListener('visibilitychange', settle)
+    return () => {
+      for (const name of events) window.removeEventListener(name, settle)
+      document.removeEventListener('visibilitychange', settle)
+    }
+  }, [finalizeVolumeFade])
   const playlistIsOffline = activePlaylist ? offline.playlistIds.has(activePlaylist.id) : false
   const playlistOfflineProgress = activePlaylist
     && offline.progress?.playlistId === activePlaylist.id
@@ -2498,24 +2635,77 @@ function LibraryScreen({
   }, [playbackUrl])
 
   useEffect(() => {
-    if (!playbackUrl || !audioRef.current) return
+    const active = activeDeck()
+    if (!playbackUrl) {
+      if (!currentSong && active) {
+        stopVolumeFade()
+        clearCrossfadeTimer()
+        preparedCrossfadeRef.current = null
+        cancelPendingCrossfade()
+        releaseRetiredDeck()
+        if (active.getAttribute('src')) pauseIfPlaying(active)
+        active.removeAttribute('src')
+        deckLoadedUrlRef.current[activeDeckRef.current] = ''
+      }
+      return
+    }
+    if (!active) return
     audioSongRef.current = currentSong?.id ?? null
     setPlayerNotice('')
-    setIsPlaying(false)
     if (seekSliderRef.current) {
       seekSliderRef.current.value = '0'
       seekSliderRef.current.style.setProperty('--fill', '0%')
     }
     if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(0)
     reportPlaybackTime(0)
+    const promoted = promotedCrossfadeRef.current
+    if (promoted && promoted.url === playbackUrl && promoted.songId === currentSong?.id) {
+      // The crossfade already loaded and started this deck; refresh only the
+      // presentation state instead of reloading the track from the start.
+      promotedCrossfadeRef.current = null
+      setDuration(Number.isFinite(active.duration) && active.duration > 0 ? active.duration : 0)
+      setIsPlaying(!active.paused)
+      crossfadeTriggeredRevisionRef.current = -1
+      scheduleCrossfadeCheck()
+      return
+    }
+    promotedCrossfadeRef.current = null
+    // A normal track change (first play, manual skip, party follow) cancels any
+    // overlapping crossfade and loads the fresh track into the idle deck. The
+    // previous deck is released while it is no longer active, so its pause event
+    // cannot clobber the new track's playing state.
+    stopVolumeFade()
+    clearCrossfadeTimer()
+    preparedCrossfadeRef.current = null
+    cancelPendingCrossfade()
+    releaseRetiredDeck()
+    crossfadeTriggeredRevisionRef.current = -1
     setDuration(0)
+    setIsPlaying(false)
+    const previousKey = activeDeckRef.current
+    const previous = deckForKey(previousKey)
+    const nextKey = inactiveDeckKey()
+    const next = deckForKey(nextKey)
+    if (!next) return
+    if (previous) {
+      if (previous.getAttribute('src')) pauseIfPlaying(previous)
+      previous.volume = 0
+      previous.removeAttribute('src')
+      deckLoadedUrlRef.current[previousKey] = ''
+    }
+    activeDeckRef.current = nextKey
+    audioRef.current = next
+    labelActiveDeck()
+    next.volume = targetVolumeForGain(playbackGainDbRef.current)
+    next.src = playbackUrl
+    deckLoadedUrlRef.current[nextKey] = playbackUrl
     if (partyPauseAfterLoadRef.current) {
       // A guest joined while the host was paused: load the track, keep it still.
       partyPauseAfterLoadRef.current = false
-      audioRef.current.pause()
+      pauseIfPlaying(next)
     } else {
       playGuardUntilRef.current = 0
-      void audioRef.current.play().catch(() => undefined)
+      void next.play().catch(() => undefined)
     }
   }, [playbackRevision, playbackUrl, currentSong?.id])
 
@@ -2567,10 +2757,8 @@ function LibraryScreen({
       }
       case 'seek': {
         const position = command.positionSeconds
-        const audio = audioRef.current
-        if (!audio || position === null || !Number.isFinite(position)) break
-        audio.currentTime = Math.max(0, position)
-        updateTimeline(audio.currentTime)
+        if (position === null || !Number.isFinite(position)) break
+        seekActiveAudio(position)
         break
       }
       case 'playSong': {
@@ -2658,7 +2846,7 @@ function LibraryScreen({
         if (Number.isFinite(expected)
           && Number.isFinite(audio.currentTime)
           && Math.abs(audio.currentTime - expected) > 0.75) {
-          audio.currentTime = Math.max(0, expected)
+          seekActiveAudio(expected)
         }
         if (follow.isPlaying && audio.paused && !audio.ended) {
           // A blocked autoplay needs no message: the play button already shows
@@ -2747,6 +2935,366 @@ function LibraryScreen({
     partyFollowingRef.current = partyFollowing
   }, [partyIsActive, partyFollowing])
 
+  prepareCrossfadeNextRef.current = onPrepareCrossfadeNext
+  activateCrossfadeRef.current = onCrossfadeActivate
+
+  const clearCrossfadeTimer = () => {
+    if (crossfadeTimerRef.current !== null) {
+      window.clearTimeout(crossfadeTimerRef.current)
+      crossfadeTimerRef.current = null
+    }
+  }
+
+  const pauseIfPlaying = (audio: HTMLAudioElement) => {
+    if (!audio.paused) audio.pause()
+  }
+
+  const labelActiveDeck = () => {
+    for (const key of ['a', 'b'] as const) {
+      const deck = deckForKey(key)
+      if (!deck) continue
+      if (key === activeDeckRef.current) {
+        deck.setAttribute('aria-label', 'Audio player')
+        deck.removeAttribute('aria-hidden')
+        deck.removeAttribute('tabindex')
+      } else {
+        deck.removeAttribute('aria-label')
+        deck.setAttribute('aria-hidden', 'true')
+      }
+    }
+  }
+
+  const releaseRetiredDeck = () => {
+    const retired = retiringDeckRef.current
+    if (!retired) return
+    retiringDeckRef.current = null
+    pauseIfPlaying(retired)
+    retired.volume = 0
+    retired.removeAttribute('src')
+    const key = retired === deckARef.current ? 'a' : 'b'
+    deckLoadedUrlRef.current[key] = ''
+  }
+
+  function stopRetiredDeck() {
+    releaseRetiredDeck()
+    loadPreparedCrossfadeDeckIfReady()
+  }
+
+  function cancelPendingCrossfade() {
+    const pending = crossfadePendingRef.current
+    if (!pending) return
+    crossfadePendingRef.current = null
+    pauseIfPlaying(pending.incoming)
+    pending.incoming.volume = 0
+    pending.incoming.removeAttribute('src')
+    deckLoadedUrlRef.current[pending.incomingKey] = ''
+    if (crossfadeTriggeredRevisionRef.current === playbackRevisionRef.current) {
+      crossfadeTriggeredRevisionRef.current = -1
+    }
+  }
+
+  function loadPreparedCrossfadeDeck(prepared: PreparedCrossfadeTrack) {
+    if (!crossfadeEnabledRef.current) return
+    const key = inactiveDeckKey()
+    const deck = deckForKey(key)
+    if (!deck) return
+    if (retiringDeckRef.current === deck) return
+    if (crossfadePendingRef.current?.incoming === deck) return
+    if (deckLoadedUrlRef.current[key] === prepared.url) return
+    deck.pause()
+    deck.volume = 0
+    deck.src = prepared.url
+    deckLoadedUrlRef.current[key] = prepared.url
+  }
+
+  function loadPreparedCrossfadeDeckIfReady() {
+    const prepared = preparedCrossfadeRef.current
+    if (!prepared || !crossfadeEnabledRef.current) return
+    if (retiringDeckRef.current || crossfadePendingRef.current) return
+    const nextSong = queueRef.current[queueIndexRef.current + 1]
+    if (!nextSong || nextSong.id !== prepared.song.id) return
+    loadPreparedCrossfadeDeck(prepared)
+  }
+
+  function scheduleCrossfadeCheck() {
+    clearCrossfadeTimer()
+    const seconds = crossfadeSecondsRef.current
+    const audio = activeDeck()
+    if (!crossfadeEnabledRef.current || seconds <= 0 || !audio || audio.paused || audio.ended) return
+    if (crossfadeTriggeredRevisionRef.current === playbackRevisionRef.current) return
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return
+    const delay = (audio.duration - audio.currentTime - seconds) * 1000
+    crossfadeTimerRef.current = window.setTimeout(() => {
+      crossfadeTimerRef.current = null
+      maybeStartCrossfade()
+    }, Math.max(0, delay))
+  }
+
+  function maybeStartCrossfade() {
+    if (!crossfadeEnabledRef.current) return
+    const seconds = crossfadeSecondsRef.current
+    const audio = activeDeck()
+    if (seconds <= 0 || !audio || audio.paused || audio.ended) return
+    if (crossfadePendingRef.current || retiringDeckRef.current) return
+    if (crossfadeTriggeredRevisionRef.current === playbackRevisionRef.current) return
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0) return
+    const remaining = audio.duration - audio.currentTime
+    if (remaining <= 0.05) return
+    if (remaining > seconds + 0.25) {
+      scheduleCrossfadeCheck()
+      return
+    }
+    const prepared = preparedCrossfadeRef.current
+    if (!prepared) return
+    const nextSong = queueRef.current[queueIndexRef.current + 1]
+    if (!nextSong || nextSong.id !== prepared.song.id) return
+    const key = inactiveDeckKey()
+    const incoming = deckForKey(key)
+    if (!incoming) return
+    if (deckLoadedUrlRef.current[key] !== prepared.url) {
+      loadPreparedCrossfadeDeck(prepared)
+      if (deckLoadedUrlRef.current[key] !== prepared.url) return
+    }
+    crossfadeTriggeredRevisionRef.current = playbackRevisionRef.current
+    clearCrossfadeTimer()
+    incoming.volume = 0
+    crossfadePendingRef.current = { incoming, incomingKey: key, outgoing: audio, prepared }
+    void incoming.play().catch(() => {
+      if (crossfadePendingRef.current?.incoming === incoming) cancelPendingCrossfade()
+    })
+  }
+
+  function promoteCrossfade(
+    pending: NonNullable<typeof crossfadePendingRef.current>,
+    force: boolean,
+  ): boolean {
+    if (crossfadePendingRef.current !== pending) return false
+    const prepared = pending.prepared
+    const nextSong = queueRef.current[queueIndexRef.current + 1]
+    if (!nextSong || nextSong.id !== prepared.song.id) {
+      cancelPendingCrossfade()
+      return false
+    }
+    if (!activateCrossfadeRef.current(prepared)) {
+      cancelPendingCrossfade()
+      return false
+    }
+    const outgoing = pending.outgoing
+    const incoming = pending.incoming
+    crossfadePendingRef.current = null
+    preparedCrossfadeRef.current = null
+    retiringDeckRef.current = outgoing
+    activeDeckRef.current = pending.incomingKey
+    audioRef.current = incoming
+    labelActiveDeck()
+    promotedCrossfadeRef.current = { url: prepared.url, songId: prepared.song.id }
+    crossfadeTriggeredRevisionRef.current = -1
+    const target = targetVolumeForGain(prepared.gainDb)
+    audioSongRef.current = prepared.song.id
+    setPlayerNotice('')
+    setIsPlaying(true)
+    setMediaSessionPlaybackState('playing')
+    syncNativeMediaState(buildNativeMediaState(true, true))
+    if (force) {
+      incoming.volume = target
+      pauseIfPlaying(outgoing)
+      outgoing.volume = 0
+      stopRetiredDeck()
+      return true
+    }
+    incoming.volume = 0
+    const remaining = Number.isFinite(outgoing.duration)
+      ? Math.max(0, outgoing.duration - outgoing.currentTime)
+      : crossfadeSecondsRef.current
+    const durationMs = Math.max(150, Math.min(crossfadeSecondsRef.current || remaining, remaining) * 1000)
+    startVolumeFade(
+      [
+        { audio: outgoing, from: outgoing.volume, to: 0 },
+        { audio: incoming, from: 0, to: target },
+      ],
+      durationMs,
+      () => {
+        if (retiringDeckRef.current === outgoing) stopRetiredDeck()
+      },
+    )
+    return true
+  }
+
+  function seekActiveAudio(time: number) {
+    const audio = activeDeck()
+    if (!audio || !Number.isFinite(time)) return
+    // Seeking cancels a fade or crossfade in either direction and restores the
+    // active deck's level, so the track never keeps playing silent after a jump.
+    stopVolumeFade(true)
+    clearCrossfadeTimer()
+    cancelPendingCrossfade()
+    releaseRetiredDeck()
+    crossfadeTriggeredRevisionRef.current = -1
+    audio.currentTime = Math.max(0, time)
+    updateTimeline(audio.currentTime)
+    scheduleCrossfadeCheck()
+  }
+
+  function handleAudioDurationChange(audio: HTMLAudioElement) {
+    if (audio !== activeDeck()) return
+    setDuration(audio.duration)
+  }
+
+  function handleAudioEnded(audio: HTMLAudioElement) {
+    if (retiringDeckRef.current === audio) return
+    const pending = crossfadePendingRef.current
+    if (pending && pending.outgoing === audio) {
+      // The outgoing track ran out before the incoming deck signalled playing;
+      // hand over now instead of advancing the queue a second time.
+      if (promoteCrossfade(pending, true)) return
+    }
+    if (audio !== activeDeck()) return
+    // Played to the end: the listening log gets a completed play.
+    onPlaybackEnded()
+    setIsPlaying(false)
+    // A guest waits for the host's next track; advancing locally would race
+    // the host and snap back on the next poll.
+    if (partySession.party && !partySession.isHost) return
+    onPlayNext()
+  }
+
+  function handleAudioError(audio: HTMLAudioElement) {
+    if (retiringDeckRef.current === audio) return
+    if (crossfadePendingRef.current?.incoming === audio) {
+      cancelPendingCrossfade()
+      return
+    }
+    if (audio !== activeDeck()) return
+    if (playbackUrl) {
+      setPlayerNotice(isRadio
+        ? 'Could not stream this radio station.'
+        : 'Could not stream this song from the server.')
+    }
+  }
+
+  function handleAudioLoadedMetadata(audio: HTMLAudioElement) {
+    if (audio !== activeDeck()) return
+    setDuration(audio.duration)
+    const seek = pendingSeekRef.current
+    if (seek !== null) {
+      pendingSeekRef.current = null
+      // The stream may have taken a while to open; the host moved on by that
+      // much, so seek onto where it is now, not the stale snapshot.
+      const elapsed = seek.playing ? (Date.now() - seek.at) / 1000 : 0
+      const target = seek.position + elapsed
+      const limit = Number.isFinite(audio.duration)
+        ? Math.max(0, audio.duration - 0.5)
+        : target
+      audio.currentTime = Math.min(Math.max(0, target), limit)
+      crossfadeTriggeredRevisionRef.current = -1
+    }
+    scheduleCrossfadeCheck()
+  }
+
+  function handleAudioPause(audio: HTMLAudioElement) {
+    if (retiringDeckRef.current === audio) return
+    if (crossfadePendingRef.current?.incoming === audio) return
+    if (audio !== activeDeck()) return
+    // A pause during the final seconds must stop the fade/crossfade, or the track
+    // resumes at volume 0 and sounds dead until the next track starts.
+    stopVolumeFade(true)
+    clearCrossfadeTimer()
+    cancelPendingCrossfade()
+    releaseRetiredDeck()
+    setIsPlaying(false)
+    setMediaSessionPlaybackState('paused')
+    syncNativeMediaState(buildNativeMediaState(false, false))
+  }
+
+  function handleAudioPlay(audio: HTMLAudioElement) {
+    if (retiringDeckRef.current === audio) return
+    if (crossfadePendingRef.current?.incoming === audio) return
+    if (audio !== activeDeck()) return
+    if (Date.now() < playGuardUntilRef.current) {
+      // A late resume from WebKit/the OS after sleep or a hidden tab.
+      // Deliberate plays clear the guard before calling play().
+      audio.pause()
+      return
+    }
+    setIsPlaying(true)
+    setMediaSessionPlaybackState('playing')
+    syncNativeMediaState(buildNativeMediaState(true, true))
+  }
+
+  function handleAudioPlaying(audio: HTMLAudioElement) {
+    const pending = crossfadePendingRef.current
+    if (pending?.incoming === audio) {
+      promoteCrossfade(pending, false)
+      return
+    }
+    if (audio !== activeDeck()) return
+    // Starting playback is the point where the next crossfade may be scheduled;
+    // before this the track is still buffering and its duration may be unknown.
+    if (!volumeFadeRef.current) audio.volume = targetVolumeRef.current
+    scheduleCrossfadeCheck()
+  }
+
+  function handleAudioTimeUpdate(audio: HTMLAudioElement) {
+    if (audio !== activeDeck()) return
+    const position = audio.currentTime
+    onPlaybackTime(position)
+    updateTimeline(position)
+    maybeStartCrossfade()
+  }
+
+  function handleAudioSeeked(audio: HTMLAudioElement) {
+    if (audio !== activeDeck()) return
+    const seconds = crossfadeSecondsRef.current
+    const remaining = Number.isFinite(audio.duration) ? audio.duration - audio.currentTime : 0
+    if (seconds > 0 && remaining > seconds + 0.25) {
+      // Jumping back before the fade window cancels an in-flight crossfade and
+      // restores the active deck's volume instead of leaving the track silent.
+      if (crossfadePendingRef.current || retiringDeckRef.current) {
+        stopVolumeFade(true)
+        cancelPendingCrossfade()
+        releaseRetiredDeck()
+      }
+      crossfadeTriggeredRevisionRef.current = -1
+    }
+    scheduleCrossfadeCheck()
+  }
+
+  useEffect(() => {
+    const enabled = playbackSettings.crossfadeSeconds > 0 && !isRadio && !partyFollowing
+    crossfadeEnabledRef.current = enabled
+    if (enabled) return
+    clearCrossfadeTimer()
+    preparedCrossfadeRef.current = null
+    stopVolumeFade(true)
+    cancelPendingCrossfade()
+    releaseRetiredDeck()
+  }, [isRadio, partyFollowing, playbackSettings.crossfadeSeconds])
+
+  useEffect(() => {
+    if (!crossfadeEnabledRef.current) return
+    const nextSong = playbackQueue[playbackQueueIndex + 1]
+    if (!playbackUrl || !currentSong || isRadio || !nextSong) {
+      preparedCrossfadeRef.current = null
+      return
+    }
+    if (preparedCrossfadeRef.current?.song.id === nextSong.id) {
+      loadPreparedCrossfadeDeckIfReady()
+      return
+    }
+    preparedCrossfadeRef.current = null
+    let cancelled = false
+    void prepareCrossfadeNextRef.current().then((track) => {
+      if (cancelled || !track) return
+      // The queue or the current track can change while the ticket is in flight.
+      if (track.song.id !== nextSong.id || track.index !== playbackQueueIndex + 1) return
+      preparedCrossfadeRef.current = track
+      if (crossfadeEnabledRef.current) loadPreparedCrossfadeDeck(track)
+    }).catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [playbackRevision, playbackUrl, currentSong?.id, isRadio, playbackQueue, playbackQueueIndex, playbackSettings.crossfadeSeconds])
+
   // A guest's transport goes to the host, which applies it on its next tick.
   // Skip locally first so the button feels immediate; the follow above ignores
   // the host's stale state until the command lands, then takes over again.
@@ -2806,7 +3354,7 @@ function LibraryScreen({
     }
     const audio = audioRef.current
     if (!isRadio && audio && audio.currentTime > 5) {
-      audio.currentTime = 0
+      seekActiveAudio(0)
       return
     }
     onPlayPrevious()
@@ -2940,7 +3488,7 @@ function LibraryScreen({
         }
         const audio = audioRef.current
         if (!isRadioRef.current && audio && audio.currentTime > 5) {
-          audio.currentTime = 0
+          seekActiveAudio(0)
           return
         }
         previousTrackRef.current()
@@ -2959,9 +3507,7 @@ function LibraryScreen({
           }
           return
         }
-        if (audioRef.current && Number.isFinite(time)) {
-          audioRef.current.currentTime = Math.max(0, time)
-        }
+        seekActiveAudio(time)
       },
       like: (desired?: boolean) => once('like', () => {
         const song = currentSongRef.current
@@ -3090,27 +3636,23 @@ function LibraryScreen({
   }, [showNowPlaying])
 
 
-  useEffect(() => () => stopVolumeFade(), [stopVolumeFade])
+  useEffect(() => () => {
+    stopVolumeFade()
+    clearCrossfadeTimer()
+  }, [stopVolumeFade])
 
-  // Each new playback revision gets a fresh audio element. With crossfade on it
-  // starts silent and ramps up; otherwise it goes straight to the target level.
+  // Keep the active deck at the computed level. During a fade only the running
+  // fade's target is retuned for the incoming deck; the outgoing deck keeps
+  // heading to silence.
   useEffect(() => {
-    const audio = audioRef.current
-    if (!audio) return
-    const target = targetVolumeRef.current
-    fadedRevisionRef.current = -1
-    if (crossfadeSecondsRef.current > 0) {
-      audio.volume = 0
-      fadeVolumeTo(audio, target, Math.min(600, Math.max(150, crossfadeSecondsRef.current * 250)))
-    } else {
-      stopVolumeFade()
-      audio.volume = target
+    const active = activeDeck()
+    if (!active) return
+    if (!volumeFadeRef.current) {
+      active.volume = targetVolume
+      return
     }
-  }, [playbackRevision, fadeVolumeTo, stopVolumeFade])
-
-  useEffect(() => {
-    if (fadeFrameRef.current === null && audioRef.current) {
-      audioRef.current.volume = targetVolume
+    for (const step of volumeFadeRef.current.steps) {
+      if (step.audio === active && step.to > 0) step.to = targetVolume
     }
   }, [targetVolume])
 
@@ -3357,9 +3899,17 @@ function LibraryScreen({
       if (deleted) {
         setPendingSongDeletion(null)
         if (currentSong?.id === pendingSongDeletion.id) {
-          audioRef.current?.pause()
-          audioRef.current?.removeAttribute('src')
-          audioRef.current?.load()
+          stopVolumeFade()
+          clearCrossfadeTimer()
+          preparedCrossfadeRef.current = null
+          cancelPendingCrossfade()
+          releaseRetiredDeck()
+          const active = activeDeck()
+          if (active) {
+            pauseIfPlaying(active)
+            active.removeAttribute('src')
+            deckLoadedUrlRef.current[activeDeckRef.current] = ''
+          }
         }
       }
     } finally {
@@ -5003,8 +5553,11 @@ function LibraryScreen({
               style={{ '--fill': '0%' } as React.CSSProperties}
               onChange={(event) => {
                 const nextTime = Number(event.currentTarget.value)
-                if (!partyFollowing && audioRef.current) audioRef.current.currentTime = nextTime
-                updateTimeline(nextTime)
+                if (partyFollowing) {
+                  updateTimeline(nextTime)
+                  return
+                }
+                seekActiveAudio(nextTime)
               }}
               onPointerUp={(event) => {
                 if (partyFollowing) {
@@ -5091,78 +5644,41 @@ function LibraryScreen({
           </div>
         </div>
         <audio
-          key={playbackRevision}
           className="player-audio"
-          ref={audioRef}
+          ref={(element) => {
+            deckARef.current = element
+            if (activeDeckRef.current === 'a') audioRef.current = element
+          }}
           preload="auto"
           aria-label="Audio player"
-          onDurationChange={(event) => setDuration(event.currentTarget.duration)}
-          onEnded={() => {
-            // Played to the end: the listening log gets a completed play.
-            onPlaybackEnded()
-            setIsPlaying(false)
-            // A guest waits for the host's next track; advancing locally would
-            // race the host and snap back on the next poll.
-            if (partySession.party && !partySession.isHost) return
-            onPlayNext()
+          onDurationChange={(event) => handleAudioDurationChange(event.currentTarget)}
+          onEnded={(event) => handleAudioEnded(event.currentTarget)}
+          onError={(event) => handleAudioError(event.currentTarget)}
+          onLoadedMetadata={(event) => handleAudioLoadedMetadata(event.currentTarget)}
+          onPause={(event) => handleAudioPause(event.currentTarget)}
+          onPlay={(event) => handleAudioPlay(event.currentTarget)}
+          onPlaying={(event) => handleAudioPlaying(event.currentTarget)}
+          onSeeked={(event) => handleAudioSeeked(event.currentTarget)}
+          onTimeUpdate={(event) => handleAudioTimeUpdate(event.currentTarget)}
+        />
+        <audio
+          className="player-audio"
+          ref={(element) => {
+            deckBRef.current = element
+            if (activeDeckRef.current === 'b') audioRef.current = element
           }}
-          onError={() => playbackUrl && setPlayerNotice(
-            isRadio
-              ? 'Could not stream this radio station.'
-              : 'Could not stream this song from the server.'
-          )}
-          onLoadedMetadata={(event) => {
-            setDuration(event.currentTarget.duration)
-            const seek = pendingSeekRef.current
-            if (seek !== null) {
-              pendingSeekRef.current = null
-              // The stream may have taken a while to open; the host moved on by
-              // that much, so seek onto where it is now, not the stale snapshot.
-              const elapsed = seek.playing ? (Date.now() - seek.at) / 1000 : 0
-              const target = seek.position + elapsed
-              const limit = Number.isFinite(event.currentTarget.duration)
-                ? Math.max(0, event.currentTarget.duration - 0.5)
-                : target
-              event.currentTarget.currentTime = Math.min(Math.max(0, target), limit)
-            }
-          }}
-          onPause={() => {
-            setIsPlaying(false)
-            setMediaSessionPlaybackState('paused')
-            syncNativeMediaState(buildNativeMediaState(false, false))
-          }}
-          onPlay={(event) => {
-            if (Date.now() < playGuardUntilRef.current) {
-              // A late resume from WebKit/the OS after sleep or a hidden tab.
-              // Deliberate plays clear the guard before calling play().
-              event.currentTarget.pause()
-              return
-            }
-            setIsPlaying(true)
-            setMediaSessionPlaybackState('playing')
-            syncNativeMediaState(buildNativeMediaState(true, true))
-          }}
-          onTimeUpdate={(event) => {
-            const audioElement = event.currentTarget
-            const position = audioElement.currentTime
-            onPlaybackTime(position)
-            updateTimeline(position)
-            const crossfade = crossfadeSecondsRef.current
-            if (crossfade <= 0 || !Number.isFinite(audioElement.duration) || audioElement.duration <= 0) return
-            const remaining = audioElement.duration - position
-            if (remaining > crossfade) {
-              if (fadedRevisionRef.current === playbackRevision) {
-                fadedRevisionRef.current = -1
-                if (fadeFrameRef.current === null) {
-                  fadeVolumeTo(audioElement, targetVolumeRef.current, 250)
-                }
-              }
-            } else if (remaining > 0.05 && fadedRevisionRef.current !== playbackRevision) {
-              fadedRevisionRef.current = playbackRevision
-              fadeVolumeTo(audioElement, 0, Math.max(50, remaining * 1000))
-            }
-          }}
-          src={playbackUrl || undefined}
+          preload="auto"
+          aria-hidden="true"
+          tabIndex={-1}
+          onDurationChange={(event) => handleAudioDurationChange(event.currentTarget)}
+          onEnded={(event) => handleAudioEnded(event.currentTarget)}
+          onError={(event) => handleAudioError(event.currentTarget)}
+          onLoadedMetadata={(event) => handleAudioLoadedMetadata(event.currentTarget)}
+          onPause={(event) => handleAudioPause(event.currentTarget)}
+          onPlay={(event) => handleAudioPlay(event.currentTarget)}
+          onPlaying={(event) => handleAudioPlaying(event.currentTarget)}
+          onSeeked={(event) => handleAudioSeeked(event.currentTarget)}
+          onTimeUpdate={(event) => handleAudioTimeUpdate(event.currentTarget)}
         />
       </section>
       <ScrollToTopButton target={mainScrollRef} />
@@ -7188,6 +7704,79 @@ function App() {
     }
   }
 
+  /**
+   * Resolves the next queued track (audio URL and gain) so the idle deck can
+   * buffer it while the current track is still playing. Does not advance state.
+   */
+  async function prepareCrossfadeNextTrack(): Promise<PreparedCrossfadeTrack | null> {
+    if (!tokens || isRadioSong(currentSong)) return null
+    const queue = playbackQueueRef.current
+    const index = playbackQueueIndexRef.current
+    if (index < 0) return null
+    const nextSong = queue[index + 1]
+    if (!nextSong || isRadioSong(nextSong)) return null
+    try {
+      if (isSongDownloaded(nextSong.id)) {
+        const offlineAudio = await offlineSongUrl(nextSong.id)
+        if (offlineAudio) return { song: nextSong, index: index + 1, url: offlineAudio, gainDb: null }
+      }
+      const cachedAudio = getCachedAudioUrl(nextSong.id) ?? await loadCachedAudioUrl(nextSong.id)
+      if (cachedAudio) return { song: nextSong, index: index + 1, url: cachedAudio, gainDb: null }
+      const ticket = await withFreshAccessToken((accessToken) => getPlaybackTicket(accessToken, nextSong.id))
+      return {
+        song: nextSong,
+        index: index + 1,
+        url: playbackUrlFor(ticket),
+        gainDb: ticket.gainDb ?? null,
+      }
+    } catch {
+      // The normal ended handler still advances to the next track if preloading fails.
+      return null
+    }
+  }
+
+  /**
+   * Commits a track whose audio is already loaded and playing in the second
+   * deck. Mirrors startPlayback's bookkeeping without replacing the audio URL,
+   * so the crossfade is not restarted from the beginning.
+   */
+  function activateCrossfadeTrack(prepared: PreparedCrossfadeTrack): boolean {
+    if (!tokens) return false
+    const queue = playbackQueueRef.current
+    const index = playbackQueueIndexRef.current
+    if (index < 0 || prepared.index !== index + 1 || queue[prepared.index]?.id !== prepared.song.id) {
+      return false
+    }
+    const song = prepared.song
+    writeQueueIndex(prepared.index)
+    setRadioStation(null)
+    finishActivePlay()
+    setPlaybackBusy(false)
+    setPlaybackError('')
+    const sessionId = currentPlaySession()
+    activePlayRef.current = { songId: song.id, sessionId }
+    homeStale.current = true
+    const mediaGen = ++mediaTrackGenRef.current
+    const cachedArtwork = getCachedMediaArtwork(coverKeys.song(song.id))
+    setMediaSessionTrack(song, cachedArtwork)
+    if (!cachedArtwork) {
+      void withFreshAccessToken((accessToken) => loadMediaArtwork(accessToken, song.id))
+        .then((resolved) => {
+          if (mediaTrackGenRef.current !== mediaGen) return
+          if (resolved) setMediaSessionTrack(song, resolved)
+        })
+        .catch(() => undefined)
+    }
+    setMediaSessionPlaybackState('playing')
+    recordPlayOrQueue(song.id, playContextFor(song, sessionId))
+    markPlayingSong(song.id)
+    setCurrentSong(song)
+    setPlaybackUrl(prepared.url)
+    setPlaybackGainDb(prepared.gainDb)
+    setPlaybackRevision((revision) => revision + 1)
+    return true
+  }
+
   async function handlePlaySong(
     song: Song,
     queue: Song[],
@@ -7943,6 +8532,8 @@ function App() {
         playbackQueueIndex={playbackQueueIndex}
         playbackSource={playbackSourceName}
         playbackRevision={playbackRevision}
+        onPrepareCrossfadeNext={prepareCrossfadeNextTrack}
+        onCrossfadeActivate={activateCrossfadeTrack}
         onPlaybackTime={handlePlaybackTime}
         onPlaybackEnded={finishActivePlay}
         onPlayQueueIndex={handlePlayQueueIndex}

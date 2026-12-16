@@ -37,6 +37,8 @@ BRANCH=main
 INSTALL_PACKAGES=1
 UPDATE=0
 PORT_SET=0
+AUTO_UPDATE=0
+AUTO_UPDATE_SET=0
 
 usage() {
   cat <<'EOF'
@@ -54,6 +56,8 @@ Usage: sudo ./scripts/install.sh [options]
   --branch NAME      Branch to clone             (default main)
   --no-packages      Skip OS package installation
   update, --update   Rebuild and restart only; install nothing
+  --auto-update      Install a daily timer that pulls and updates the server
+  --no-auto-update   Remove the daily auto-update timer
   -h, --help         Show this help
 EOF
 }
@@ -72,6 +76,8 @@ while [[ $# -gt 0 ]]; do
     --branch) BRANCH="${2:?}"; shift 2 ;;
     --no-packages) INSTALL_PACKAGES=0; shift ;;
     update | --update) UPDATE=1; shift ;;
+    --auto-update) AUTO_UPDATE=1; AUTO_UPDATE_SET=1; shift ;;
+    --no-auto-update) AUTO_UPDATE=0; AUTO_UPDATE_SET=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -84,6 +90,12 @@ fi
 
 if [[ "$UPDATE" -eq 1 ]]; then
   INSTALL_PACKAGES=0
+fi
+
+# An existing timer keeps auto-updating across later --update runs unless the
+# caller explicitly turns it off (or --no-auto-update is passed).
+if [[ "$AUTO_UPDATE_SET" -eq 0 && -f /etc/systemd/system/jesty-update.timer ]]; then
+  AUTO_UPDATE=1
 fi
 
 # An existing setup file owns the port unless the caller named one. Read it
@@ -337,10 +349,16 @@ if [[ "$IS_CHECKOUT" -eq 1 && -n "$GIT_BIN" ]]; then
   # the helper fixes the checkout path itself and whitelists the operations.
   upsert_env "Update__GitCommand" "sudo -n $UPDATE_WRAPPER git"
   upsert_env "Update__StartCommand" "sudo -n $SYSTEMCTL_BIN --no-block start jesty-update.service"
+  # Also write the checkout path next to the published app, which the API checks
+  # when Update__SourceDir is missing from .env.
+  printf '%s\n' "$SOURCE_DIR" >"$APP_DIR/source-dir"
+  chown "root:$SERVICE_USER" "$APP_DIR/source-dir"
+  chmod 640 "$APP_DIR/source-dir"
 else
   # Nothing here can be pulled, so leave the admin card unsupported instead of
   # pointing it at a checkout that will be deleted when this run ends.
   sed -i '/^Update__SourceDir=/d;/^Update__GitCommand=/d;/^Update__StartCommand=/d' "$ENV_FILE" 2>/dev/null || true
+  rm -f "$APP_DIR/source-dir"
 fi
 
 # Git refuses to read a checkout owned by another user. The helper and the
@@ -577,6 +595,24 @@ TimeoutStartSec=0
 WantedBy=multi-user.target
 UNIT
 
+  if [[ "$AUTO_UPDATE" -eq 1 ]]; then
+    cat >/etc/systemd/system/jesty-update.timer <<UNIT
+[Unit]
+Description=Daily Jesty server update
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=3600
+Persistent=true
+Unit=jesty-update.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+  else
+    rm -f /etc/systemd/system/jesty-update.timer
+  fi
+
   if command -v sudo >/dev/null 2>&1; then
     SUDOERS_FILE=/etc/sudoers.d/jesty-update
     # sudo ignores included files whose names contain a dot, so the backup is inert.
@@ -604,11 +640,20 @@ else
   # No checkout means no pull: drop the updater and the rules older installers
   # wrote, so a stale sudo rule cannot outlive the checkout it referred to.
   rm -f /etc/systemd/system/jesty-update.service
+  rm -f /etc/systemd/system/jesty-update.timer
   rm -f /etc/sudoers.d/jesty-update
   rm -f "$UPDATE_WRAPPER" "$UPDATE_WRAPPER.conf"
 fi
 
 systemctl daemon-reload
+if [[ "$IS_CHECKOUT" -eq 1 && -n "$GIT_BIN" ]]; then
+  if [[ "$AUTO_UPDATE" -eq 1 ]]; then
+    systemctl enable --now jesty-update.timer >/dev/null 2>&1 \
+      || echo "warning: could not enable jesty-update.timer" >&2
+  else
+    systemctl disable --now jesty-update.timer >/dev/null 2>&1 || true
+  fi
+fi
 
 echo "==> Waiting for the API"
 healthy=0

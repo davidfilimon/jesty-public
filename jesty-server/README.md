@@ -77,9 +77,12 @@ sudo ./scripts/install.sh --music-from /path/to/music
 
 Useful options: `--dir` (default `/opt/jesty`), `--data` (default
 `/var/lib/jesty`), `--music`, `--user`, `--port` (default `5080`),
-`--env-file` (reuse an existing `.env`), `--tailscale`, `--repo`, `--branch`
-and `--no-packages`. Without `--env-file` the installer generates
-`POSTGRES_PASSWORD` and `Jwt__SigningKey` automatically.
+`--env-file` (reuse an existing `.env`), `--tailscale`, `--repo`, `--branch`,
+`--auto-update` / `--no-auto-update` and `--no-packages`. Without `--env-file`
+the installer generates `POSTGRES_PASSWORD` and `Jwt__SigningKey` automatically.
+With `--auto-update` the installer enables `jesty-update.timer`, which runs the
+same verified pull-and-rebuild once a day (around 04:00 with up to an hour of
+jitter).
 
 The first run seeds LAN mode on port 5080. Until the first account exists, only
 the server itself may create it: open `http://127.0.0.1:5080/` on the machine, or
@@ -140,6 +143,23 @@ If the server cannot pull from Git, copy the new source first and then run
 (for example from a downloaded copy), it builds from a temporary clone and does
 not wire up the admin update card, since there is nothing on the server to pull
 later; run the installer again to update such an install.
+
+For automatic server updates, re-run the installer once from the checkout with
+`--auto-update`:
+
+```bash
+cd jesty-public/jesty-server
+sudo ./scripts/install.sh --update --auto-update
+```
+
+This enables `jesty-update.timer`, which runs `jesty-update.service` once a day
+(around 04:00 with up to an hour of jitter) and only restarts the server when the
+checkout is a clean, fast-forwarded copy of the branch. Use `--no-auto-update` to
+remove the timer again. If the admin **Server update** card says the server was
+not installed from a git checkout, the running install predates the update
+wiring or came from a downloaded copy: run `./scripts/update.sh` once from the
+checkout (or the install command above) to refresh `/opt/jesty/.env`, the
+root-owned helper and the systemd units.
 
 The same update is available from the app: admins get a **Server update** card
 on their profile page. The installer registers `jesty-update.service` (a

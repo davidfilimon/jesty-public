@@ -60,7 +60,7 @@ public sealed class ServerUpdateService(
         if (source is null)
         {
             return Unsupported(
-                "This server was not installed from a git checkout, so it cannot update itself. Run scripts/update.sh on the server instead.");
+                "This server was not installed from a git checkout (or an older installer did not record it), so it cannot update itself. Run scripts/update.sh on the server once, or re-run scripts/install.sh --update from a checkout to enable the update card.");
         }
 
         var branch = await RunGitAsync(source, ["rev-parse", "--abbrev-ref", "HEAD"], cancellationToken);

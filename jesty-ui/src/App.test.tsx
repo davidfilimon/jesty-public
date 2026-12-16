@@ -4754,6 +4754,59 @@ describe('Jesty UI', () => {
     expect(screen.getByRole('button', { name: 'Reset all' })).toHaveProperty('disabled', true)
   })
 
+  it('crossfades the next track in a second deck over the end of the current one', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    localStorage.setItem('jesty-playback-settings', JSON.stringify({
+      normalizeLoudness: false,
+      crossfadeSeconds: 6,
+    }))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
+      streamUrl: `/api/songs/${songId}/stream`,
+      expiresAt: '2026-12-02T15:00:00Z',
+    }))
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Audio player').getAttribute('src')).toBe('/api/songs/song-1/stream'))
+    const decks = Array.from(document.querySelectorAll('audio'))
+    const first = decks.find((deck) => deck.getAttribute('src') === '/api/songs/song-1/stream')
+    if (!first) throw new Error('Current deck was not rendered')
+    // The upcoming track is prefetched into the idle deck before the boundary.
+    await waitFor(() => expect(decks.some((deck) =>
+      deck.getAttribute('src') === '/api/songs/song-2/stream')).toBe(true))
+    const second = decks.find((deck) => deck.getAttribute('src') === '/api/songs/song-2/stream')
+    if (!second) throw new Error('Next deck was not preloaded')
+
+    Object.defineProperty(first, 'duration', { configurable: true, value: 100 })
+    Object.defineProperty(first, 'paused', { configurable: true, value: false })
+    const initialVolume = first.volume
+    fireEvent.loadedMetadata(first)
+    first.currentTime = 95
+    fireEvent.timeUpdate(first)
+
+    // The incoming deck only fades in once it is actually playing.
+    fireEvent.playing(second)
+    await waitFor(() =>
+      expect(screen.getByLabelText('Audio player').getAttribute('src')).toBe('/api/songs/song-2/stream'))
+    await waitFor(() => {
+      expect(second!.volume).toBeGreaterThan(0)
+      expect(first.volume).toBeLessThan(initialVolume)
+    })
+    // Both decks overlap: the old track is still loaded while the next plays.
+    expect(first.getAttribute('src')).toBe('/api/songs/song-1/stream')
+
+    // Pausing during the overlap stops the fade and keeps the active track audible.
+    fireEvent.pause(second)
+    expect(second.volume).toBeGreaterThan(0)
+    expect(first.getAttribute('src')).toBeNull()
+  })
+
   it('does not block the library when Home fails to load', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)

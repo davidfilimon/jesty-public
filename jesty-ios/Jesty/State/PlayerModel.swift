@@ -2,7 +2,7 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
-struct QueuedSong: Identifiable {
+struct QueuedSong: Identifiable, Codable {
     let id: UUID
     let song: Song
     /// The reason the recommender gave this entry, when it came from a shelf or
@@ -42,6 +42,19 @@ private struct PersistedPlayerState: Codable {
     let song: Song
     let position: Double
     let duration: Double
+    // The queue fields are optional so a state written before the full queue
+    // was saved (only the last song) still decodes and restores as a one-track
+    // queue.
+    let queue: [QueuedSong]?
+    let queueIndex: Int?
+    let originalQueue: [QueuedSong]?
+    let isShuffleEnabled: Bool?
+    let upNextTuner: String?
+    let playNextLane: [UUID]?
+    let radioTailMode: Bool?
+    let radioTailSeed: UUID?
+    let radioTailStartedAt: Date?
+    let radioTailAvoid: [UUID]?
 }
 
 @MainActor
@@ -142,6 +155,22 @@ final class PlayerModel: ObservableObject {
     private static let interruptionResumeLimit: TimeInterval = 5 * 60
 
     private static let stateKey = "jesty.player.last-song"
+    /// The player state lives in a file next to the offline data: a large queue
+    /// would be a multi-megabyte value in UserDefaults. The key above is read as
+    /// a fallback for installs upgrading from the single-song state.
+    private static let stateURL: URL? = {
+        guard let support = try? FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        ) else {
+            return nil
+        }
+        let folder = support.appendingPathComponent("Jesty", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("player-state.json")
+    }()
     // The API uses fractional ISO dates; the cache uses the same strategy on both
     // sides so a Song round-trips through UserDefaults cleanly.
     private static let stateEncoder: JSONEncoder = {
@@ -355,6 +384,9 @@ final class PlayerModel: ObservableObject {
         } else if queueIndex != clamped {
             queueIndex = clamped
         }
+        if queueChanged, !songChanged {
+            persistState()
+        }
 
         if songChanged {
             await start(
@@ -504,6 +536,7 @@ final class PlayerModel: ObservableObject {
         }
         // Unshuffling can drop the recommendations the radio had appended.
         playNextLane = []
+        persistState()
         if radioTailMode {
             Task { await topUpRadioTail() }
         }
@@ -548,6 +581,7 @@ final class PlayerModel: ObservableObject {
         }
         await topUpRadioTail()
         schedulePrefetch()
+        persistState()
     }
 
     /// Moves a queued entry to a final index. The playing entry stays selected
@@ -607,6 +641,7 @@ final class PlayerModel: ObservableObject {
         }
         schedulePrefetch()
         party?.playbackChanged()
+        persistState()
     }
 
     /// Drops one queued track; the radio tops its tail back up by itself.
@@ -626,6 +661,7 @@ final class PlayerModel: ObservableObject {
             originalQueue = queue
         }
         schedulePrefetch()
+        persistState()
     }
 
     /// Swaps one queued track for a fresh recommendation at the same position.
@@ -680,6 +716,7 @@ final class PlayerModel: ObservableObject {
             originalQueue = queue
         }
         schedulePrefetch()
+        persistState()
     }
 
     /// Starts a live internet radio station. Nothing is persisted and there is no
@@ -747,7 +784,10 @@ final class PlayerModel: ObservableObject {
             errorMessage = nil
             let resume = clock.position
             // The listener pressed play, so the resumed segment is a real play.
-            Task { await start(song, session: session, resumeAt: resume, recordPlay: true) }
+            Task {
+                await start(song, session: session, resumeAt: resume, recordPlay: true)
+                await topUpRadioTail()
+            }
             return
         }
 
@@ -860,7 +900,10 @@ final class PlayerModel: ObservableObject {
             needsRestorePlayback = false
             errorMessage = nil
             let resume = clock.position
-            Task { await start(song, session: session, resumeAt: resume, recordPlay: true) }
+            Task {
+                await start(song, session: session, resumeAt: resume, recordPlay: true)
+                await topUpRadioTail()
+            }
             return
         }
 
@@ -954,6 +997,7 @@ final class PlayerModel: ObservableObject {
         }
         schedulePrefetch()
         party?.playbackChanged()
+        persistState()
     }
 
     func previous() {
@@ -1133,6 +1177,7 @@ final class PlayerModel: ObservableObject {
         radioTailTask = task
         let startIndex = await task.value
         schedulePrefetch()
+        persistState()
         return startIndex
     }
 
@@ -1601,43 +1646,87 @@ final class PlayerModel: ObservableObject {
         let state = PersistedPlayerState(
             song: song,
             position: clock.position,
-            duration: clock.duration
+            duration: clock.duration,
+            queue: queue,
+            queueIndex: queueIndex,
+            // When shuffle is off the queue is its own baseline, so saving a
+            // second copy would only double the file.
+            originalQueue: isShuffleEnabled ? originalQueue : nil,
+            isShuffleEnabled: isShuffleEnabled,
+            upNextTuner: upNextTuner.rawValue,
+            playNextLane: playNextLane.isEmpty ? nil : playNextLane,
+            radioTailMode: radioTailMode,
+            radioTailSeed: radioTailSeed,
+            radioTailStartedAt: radioTailStartedAt,
+            radioTailAvoid: radioTailAvoid.isEmpty ? nil : radioTailAvoid
         )
         guard let data = try? Self.stateEncoder.encode(state) else {
             return
         }
-        UserDefaults.standard.set(data, forKey: Self.stateKey)
+        if let url = Self.stateURL {
+            try? data.write(to: url, options: .atomic)
+            UserDefaults.standard.removeObject(forKey: Self.stateKey)
+        } else {
+            UserDefaults.standard.set(data, forKey: Self.stateKey)
+        }
         lastPersistAt = Date()
     }
 
     private func clearPersistedState() {
+        if let url = Self.stateURL {
+            try? FileManager.default.removeItem(at: url)
+        }
         UserDefaults.standard.removeObject(forKey: Self.stateKey)
     }
 
-    /// Fills the player bar with the last track from the previous run. The stream
-    /// itself is not opened until the user presses play, so launching does not
-    /// need a network call.
+    /// Fills the player bar with the last track and its queue from the previous
+    /// run. The stream itself is not opened until the user presses play, so
+    /// launching does not need a network call.
     private func restorePersistedStateIfNeeded() {
         guard currentSong == nil else {
             return
         }
+        let data = Self.stateURL.flatMap { try? Data(contentsOf: $0) }
+            ?? UserDefaults.standard.data(forKey: Self.stateKey)
         guard
-            let data = UserDefaults.standard.data(forKey: Self.stateKey),
+            let data,
             let state = try? Self.stateDecoder.decode(PersistedPlayerState.self, from: data)
         else {
             return
         }
 
+        var entries: [QueuedSong]
+        if let saved = state.queue, !saved.isEmpty {
+            entries = saved
+        } else {
+            entries = [QueuedSong(state.song)]
+        }
+        let restoredIndex: Int
+        if let savedIndex = state.queueIndex,
+           entries.indices.contains(savedIndex),
+           entries[savedIndex].song.id == state.song.id {
+            restoredIndex = savedIndex
+        } else if let found = entries.firstIndex(where: { $0.song.id == state.song.id }) {
+            restoredIndex = found
+        } else {
+            entries.insert(QueuedSong(state.song), at: 0)
+            restoredIndex = 0
+        }
+
         currentSong = state.song
-        let entry = QueuedSong(state.song)
-        queue = [entry]
-        originalQueue = [entry]
-        playNextLane = []
-        queueIndex = 0
+        queue = entries
+        queueIndex = restoredIndex
+        originalQueue = state.originalQueue.flatMap { $0.isEmpty ? nil : $0 } ?? entries
+        playNextLane = state.playNextLane ?? []
+        isShuffleEnabled = state.isShuffleEnabled ?? false
+        upNextTuner = state.upNextTuner.flatMap(UpNextTuner.init(rawValue:)) ?? .all
+        radioTailMode = state.radioTailMode ?? false
+        radioTailSeed = state.radioTailSeed
+        radioTailStartedAt = state.radioTailStartedAt
+        radioTailAvoid = state.radioTailAvoid ?? []
         isRadio = false
         radioStation = nil
         radioArtwork = nil
-        isShuffleEnabled = false
         isPlaying = false
         needsRestorePlayback = true
         errorMessage = nil

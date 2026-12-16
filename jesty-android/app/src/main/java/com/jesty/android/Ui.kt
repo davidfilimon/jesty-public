@@ -959,7 +959,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                         if (!player.isRadio && player.queue.isNotEmpty()) {
                             Spacer(Modifier.height(16.dp))
                             val queueRowHeightPx = with(LocalDensity.current) { 52.dp.toPx() }
-                            var draggingId by remember { mutableStateOf<String?>(null) }
+                            var draggingIndex by remember { mutableStateOf<Int?>(null) }
                             var dragTranslation by remember { mutableFloatStateOf(0f) }
                             Column(Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -974,13 +974,13 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                 Spacer(Modifier.height(8.dp))
                                 player.queue.forEachIndexed { index, queued ->
                                     val current = index == player.queueIndex
-                                    var queueMenuOpen by remember(queued.id) { mutableStateOf(false) }
+                                    var queueMenuOpen by remember(queued.id, index) { mutableStateOf(false) }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .zIndex(if (draggingId == queued.id) 1f else 0f)
+                                            .zIndex(if (draggingIndex == index) 1f else 0f)
                                             .graphicsLayer {
-                                                translationY = if (draggingId == queued.id) dragTranslation else 0f
+                                                translationY = if (draggingIndex == index) dragTranslation else 0f
                                             }
                                             .clickable { player.playQueueIndex(index) }
                                             .padding(vertical = 6.dp),
@@ -1027,7 +1027,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                                             text = { Text("Move up", color = JestyColors.Text) },
                                                             onClick = {
                                                                 queueMenuOpen = false
-                                                                player.moveQueueItem(queued.id, index - 1)
+                                                                player.moveQueueItemAt(index, index - 1)
                                                             },
                                                         )
                                                     }
@@ -1036,7 +1036,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                                             text = { Text("Move down", color = JestyColors.Text) },
                                                             onClick = {
                                                                 queueMenuOpen = false
-                                                                player.moveQueueItem(queued.id, index + 1)
+                                                                player.moveQueueItemAt(index, index + 1)
                                                             },
                                                         )
                                                     }
@@ -1064,7 +1064,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                                     .pointerInput(queued.id, index, player.queue.size) {
                                                         detectVerticalDragGestures(
                                                             onDragStart = {
-                                                                draggingId = queued.id
+                                                                draggingIndex = index
                                                                 dragTranslation = 0f
                                                             },
                                                             onVerticalDrag = { change, dragAmount ->
@@ -1074,12 +1074,12 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                                             onDragEnd = {
                                                                 val shift = (dragTranslation / queueRowHeightPx).roundToInt()
                                                                 val target = (index + shift).coerceIn(0, player.queue.size - 1)
-                                                                if (target != index) player.moveQueueItem(queued.id, target)
-                                                                draggingId = null
+                                                                if (target != index) player.moveQueueItemAt(index, target)
+                                                                draggingIndex = null
                                                                 dragTranslation = 0f
                                                             },
                                                             onDragCancel = {
-                                                                draggingId = null
+                                                                draggingIndex = null
                                                                 dragTranslation = 0f
                                                             },
                                                         )

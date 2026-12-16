@@ -735,19 +735,28 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     fun moveQueueItem(songId: String, to: Int) {
+        val from = queue.indexOfFirst { it.id == songId }
+        if (from < 0) return
+        moveQueueItemAt(from, to)
+    }
+
+    fun moveQueueItemAt(from: Int, to: Int) {
+        if (from !in queue.indices) return
         if (vm.party.isFollowing && !applyingPartyCommand) {
-            vm.party.sendCommand(action = "queueMove", songId = songId, queueIndex = to)
+            vm.party.sendCommand(action = "queueMove", songId = queue[from].id, queueIndex = to)
             return
         }
-        val currentId = currentSong?.id
         val mutable = queue.toMutableList()
-        val from = mutable.indexOfFirst { it.id == songId }
-        if (from < 0) return
         val item = mutable.removeAt(from)
         val target = to.coerceIn(0, mutable.size)
         mutable.add(target, item)
         queue = mutable
-        queueIndex = mutable.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+        queueIndex = when {
+            queueIndex == from -> target
+            from < queueIndex && target >= queueIndex -> queueIndex - 1
+            from > queueIndex && target <= queueIndex -> queueIndex + 1
+            else -> queueIndex
+        }.coerceIn(0, (mutable.size - 1).coerceAtLeast(0))
         vm.onPlaybackChanged()
     }
 

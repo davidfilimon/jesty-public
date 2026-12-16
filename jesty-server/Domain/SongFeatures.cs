@@ -18,6 +18,10 @@ public sealed class SongFeatures
     // Null on rows analysed before the analyser extracted them.
     public double[]? MfccMean { get; set; }
     public double[]? MfccStd { get; set; }
+    // EBU R128-style integrated loudness in LUFS and the sample peak (0..1+).
+    // Null on rows analysed before the analyser measured them.
+    public double? IntegratedLoudness { get; set; }
+    public double? Peak { get; set; }
     public DateTimeOffset AnalyzedAt { get; set; }
     public string AnalyzerVersion { get; set; } = string.Empty;
 }

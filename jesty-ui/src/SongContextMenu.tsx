@@ -24,6 +24,8 @@ export function SongContextMenu({
   onSimilarSongs,
   onToggleLike,
   isLiked = false,
+  rating = 0,
+  onRate,
   playlists,
   onAddToPlaylist,
   onRemoveFromPlaylist,
@@ -46,6 +48,10 @@ export function SongContextMenu({
   onSimilarSongs?: (song: Song) => void
   onToggleLike?: (song: Song) => void
   isLiked?: boolean
+  /** Current 1–5 star rating, or 0 when unrated. */
+  rating?: number
+  /** Set (1–5) or clear (0) this listener's star rating. */
+  onRate?: (song: Song, rating: number) => void
   playlists?: PlaylistSummary[]
   onAddToPlaylist?: (song: Song, playlistId: string) => void
   onRemoveFromPlaylist?: (song: Song) => void
@@ -75,6 +81,7 @@ export function SongContextMenu({
     onPlayNext !== undefined,
     onAddToQueue !== undefined,
     onToggleLike !== undefined,
+    onRate !== undefined,
     canAddToPlaylist,
     Boolean(onOpenAlbum && song.album),
     onOpenArtist !== undefined,
@@ -236,6 +243,34 @@ export function SongContextMenu({
                 {isLiked ? 'Remove from liked' : 'Like'}
               </span>
             </button>
+          )}
+          {onRate && (
+            <div
+              className="song-context-menu__rating"
+              role="group"
+              aria-label={`Rating for ${song.title}`}
+            >
+              <span className="song-context-menu__rating-label">
+                {rating > 0 ? `Rated ${rating}/5` : 'Rate'}
+              </span>
+              <span className="song-context-menu__stars">
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <button
+                    key={value}
+                    aria-label={`${value} star${value === 1 ? '' : 's'}`}
+                    aria-pressed={rating === value}
+                    className={`star-button${value <= rating ? ' star-button--on' : ''}`}
+                    onClick={() => {
+                      onRate(song, rating === value ? 0 : value)
+                      onClose()
+                    }}
+                    type="button"
+                  >
+                    ★
+                  </button>
+                ))}
+              </span>
+            </div>
           )}
           {canAddToPlaylist && (
             <button

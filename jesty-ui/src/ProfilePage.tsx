@@ -12,6 +12,7 @@ import { ServerSyncCard } from './ServerSyncCard'
 import { ConnectDeviceCard } from './ConnectDeviceCard'
 import { SessionsCard } from './SessionsCard'
 import { ScrobblingCard } from './ScrobblingCard'
+import { PlaybackSettingsCard } from './PlaybackSettingsCard'
 
 type ProfileTab = 'account' | 'downloads' | 'library' | 'server'
 
@@ -299,6 +300,7 @@ export function ProfilePage({
                 </div>
                 <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
                 <ScrobblingCard withAccessToken={withAccessToken} />
+                <PlaybackSettingsCard />
               </>
             )}
 

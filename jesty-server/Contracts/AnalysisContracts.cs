@@ -11,7 +11,10 @@ public sealed record AudioFeaturePoint(
     double Acousticness,
     // The timbre snapshot: 13 MFCC means and deviations. Older analysers omit them.
     double[]? MfccMean = null,
-    double[]? MfccStd = null);
+    double[]? MfccStd = null,
+    // Integrated loudness in LUFS and sample peak (0..1+). Null on older analysers.
+    double? IntegratedLoudness = null,
+    double? Peak = null);
 
 public sealed record AudioFeatureImport(IReadOnlyList<AudioFeaturePoint> Songs);
 

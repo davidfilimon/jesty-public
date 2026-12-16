@@ -20,6 +20,8 @@ import {
   getGenreLookup,
   getHome,
   getLikedSongs,
+  getRatings,
+  getSmartPlaylists,
   getMessageThreads,
   getConversation,
   sendChatMessage,
@@ -154,6 +156,11 @@ vi.mock('./api', async (importOriginal) => {
     getServerConnectQr: vi.fn().mockResolvedValue(null),
     importSharedPlaylist: vi.fn(),
     getLikedSongs: vi.fn(),
+    getRatings: vi.fn().mockResolvedValue([]),
+    getSmartPlaylists: vi.fn().mockResolvedValue([]),
+    getSmartPlaylist: vi.fn(),
+    rateSong: vi.fn(),
+    clearRating: vi.fn(),
     getPlaybackTicket: vi.fn(),
     getParty: vi.fn(),
     getPlaylist: vi.fn(),
@@ -328,6 +335,8 @@ beforeEach(() => {
   vi.mocked(searchRadioStations).mockResolvedValue([])
   vi.mocked(changeAccountPassword).mockResolvedValue(refreshedTokens)
   vi.mocked(getLikedSongs).mockResolvedValue([])
+  vi.mocked(getRatings).mockResolvedValue([])
+  vi.mocked(getSmartPlaylists).mockResolvedValue([])
   vi.mocked(getSongCover).mockResolvedValue(null)
   vi.mocked(getSongLyrics).mockResolvedValue(null)
   vi.mocked(getPlaylists).mockResolvedValue([])

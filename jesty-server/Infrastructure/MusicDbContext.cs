@@ -16,6 +16,7 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
     public DbSet<PlaylistSong> PlaylistSongs => Set<PlaylistSong>();
     public DbSet<PlaylistMember> PlaylistMembers => Set<PlaylistMember>();
     public DbSet<LikedSong> LikedSongs => Set<LikedSong>();
+    public DbSet<SongRating> SongRatings => Set<SongRating>();
     public DbSet<CollectionCover> CollectionCovers => Set<CollectionCover>();
     public DbSet<PlayEvent> PlayEvents => Set<PlayEvent>();
     public DbSet<RecommendationFeedback> RecommendationFeedback => Set<RecommendationFeedback>();
@@ -267,6 +268,24 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
                 .HasForeignKey(like => like.SongId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
+        modelBuilder.Entity<SongRating>(entity =>
+        {
+            entity.ToTable("song_ratings");
+            entity.HasKey(rating => new { rating.UserId, rating.SongId });
+            entity.Property(rating => rating.UserId).HasColumnName("user_id");
+            entity.Property(rating => rating.SongId).HasColumnName("song_id");
+            entity.Property(rating => rating.Rating).HasColumnName("rating").IsRequired();
+            entity.Property(rating => rating.RatedAt).HasColumnName("rated_at").IsRequired();
+            entity.HasIndex(rating => new { rating.UserId, rating.RatedAt });
+            entity.HasOne(rating => rating.User)
+                .WithMany()
+                .HasForeignKey(rating => rating.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(rating => rating.Song)
+                .WithMany()
+                .HasForeignKey(rating => rating.SongId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
         modelBuilder.Entity<CollectionCover>(entity =>
         {
             entity.ToTable("collection_covers");
@@ -390,6 +409,8 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.Property(features => features.MfccStd)
                 .HasColumnName("mfcc_std")
                 .HasColumnType("double precision[]");
+            entity.Property(features => features.IntegratedLoudness).HasColumnName("integrated_loudness");
+            entity.Property(features => features.Peak).HasColumnName("peak");
             entity.Property(features => features.AnalyzedAt).HasColumnName("analyzed_at").IsRequired();
             entity.Property(features => features.AnalyzerVersion)
                 .HasColumnName("analyzer_version")

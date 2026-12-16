@@ -37,6 +37,9 @@ struct ProfileView: View {
     @State private var listenBrainzInput = ""
     @State private var scrobblingBusy = false
     @State private var scrobblingError: String?
+    @State private var normalizeLoudness = PlaybackPreferences.normalizeLoudness
+    @State private var crossfadeSeconds = PlaybackPreferences.crossfadeSeconds
+    @State private var showRecap = false
 
     @State private var requireInvite = false
     @State private var settingsLoaded = false
@@ -160,6 +163,8 @@ struct ProfileView: View {
             accountSection
             devicesSection
             scrobblingSection
+            playbackSection
+            recapSection
         case .downloads:
             offlineSection
         case .library:
@@ -242,6 +247,9 @@ struct ProfileView: View {
                 return
             }
             Task { await uploadAvatar(item) }
+        }
+        .sheet(isPresented: $showRecap) {
+            RecapSheet()
         }
         .sheet(isPresented: $showCreateInvite) {
             CreateInviteSheet { invite in
@@ -714,6 +722,44 @@ struct ProfileView: View {
                     ) {
                         Task { await saveListenBrainz(clear: true) }
                     }
+                }
+            }
+        }
+    }
+
+    private var playbackSection: some View {
+        JestySection("Playback") {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Normalise loudness (ReplayGain)", isOn: $normalizeLoudness)
+                    .onChange(of: normalizeLoudness) { _, value in
+                        PlaybackPreferences.normalizeLoudness = value
+                    }
+                Stepper(
+                    crossfadeSeconds > 0
+                        ? "Crossfade: \(Int(crossfadeSeconds)) s"
+                        : "Crossfade: Off",
+                    value: $crossfadeSeconds,
+                    in: 0...12,
+                    step: 1
+                )
+                .onChange(of: crossfadeSeconds) { _, value in
+                    PlaybackPreferences.crossfadeSeconds = value
+                }
+                Text("Loudness normalisation uses each track's analysed loudness. Crossfade fades the end of one track into the start of the next.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    private var recapSection: some View {
+        JestySection("Year in review") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("See your most played songs, artists and genres from the last year.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                JestyPillButton(title: "Open year in review", systemImage: "calendar") {
+                    showRecap = true
                 }
             }
         }
@@ -1723,6 +1769,217 @@ private struct CreateInviteSheet: View {
             } catch {
                 isBusy = false
                 errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// The year-in-review sheet: totals, monthly bars and the top songs, artists and
+/// genres from the server's listening-log aggregation.
+private struct RecapSheet: View {
+    @EnvironmentObject private var session: Session
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var year = Calendar.current.component(.year, from: Date())
+    @State private var recap: YearRecap?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private static let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 0) {
+                JestySheetHeader(title: "\(year) wrapped", subtitle: "Year in review") {
+                    dismiss()
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        HStack(spacing: 8) {
+                            JestyPillButton(title: "\(year - 1)", kind: .secondary) {
+                                year -= 1
+                                Task { await load() }
+                            }
+                            if year < Calendar.current.component(.year, from: Date()) {
+                                JestyPillButton(title: "\(year + 1)", kind: .secondary) {
+                                    year += 1
+                                    Task { await load() }
+                                }
+                            }
+                        }
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.accent)
+                        }
+                        if isLoading && recap == nil {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                        } else if let recap {
+                            stats(recap)
+                            monthsChart(recap)
+                            topSongs(recap)
+                            topArtists(recap)
+                            topGenres(recap)
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+        .presentationDragIndicator(.hidden)
+        .task {
+            await load()
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        errorMessage = nil
+        do {
+            recap = try await session.authorized { api, token in
+                try await api.recap(year: year, token: token)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func stats(_ recap: YearRecap) -> some View {
+        let hours = recap.listeningSeconds / 3600
+        let minutes = (recap.listeningSeconds % 3600) / 60
+        return HStack(spacing: 10) {
+            statTile("\(recap.totalPlays)", "plays")
+            statTile(hours > 0 ? "\(hours) h \(minutes) m" : "\(minutes) min", "listened")
+            statTile("\(recap.uniqueSongs)", "songs")
+            statTile("\(recap.uniqueArtists)", "artists")
+        }
+    }
+
+    private func statTile(_ value: String, _ label: String) -> some View {
+        VStack(spacing: 3) {
+            Text(value)
+                .font(.headline)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(Theme.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func monthsChart(_ recap: YearRecap) -> some View {
+        let maxCount = max(1, recap.monthlyPlays.max() ?? 1)
+        return JestySection("By month") {
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(Array(recap.monthlyPlays.enumerated()), id: \.offset) { index, count in
+                    VStack(spacing: 3) {
+                        Spacer(minLength: 0)
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(count > 0 ? Theme.accent : Theme.line)
+                            .frame(height: max(2, CGFloat(count) / CGFloat(maxCount) * 80))
+                        Text(Self.months[index])
+                            .font(.system(size: 8))
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .frame(height: 110, alignment: .bottom)
+        }
+    }
+
+    private func topSongs(_ recap: YearRecap) -> some View {
+        JestySection("Top songs") {
+            if recap.topSongs.isEmpty {
+                Text("No plays in \(recap.year).")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(recap.topSongs.enumerated()), id: \.element.id) { index, item in
+                        HStack(spacing: 10) {
+                            Text("\(index + 1)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 16, alignment: .trailing)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.song.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text(item.song.artist ?? "Unknown artist")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            Text("\(item.playCount) plays")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func topArtists(_ recap: YearRecap) -> some View {
+        JestySection("Top artists") {
+            if recap.topArtists.isEmpty {
+                Text("No artists yet.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(recap.topArtists.enumerated()), id: \.element.id) { index, artist in
+                        HStack(spacing: 10) {
+                            Text("\(index + 1)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 16, alignment: .trailing)
+                            Text(artist.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            Spacer(minLength: 6)
+                            Text("\(artist.playCount) plays")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func topGenres(_ recap: YearRecap) -> some View {
+        JestySection("Top genres") {
+            if recap.topGenres.isEmpty {
+                Text("No genre tags on the songs played this year.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(recap.topGenres) { genre in
+                        HStack {
+                            Text(genre.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                            Spacer(minLength: 6)
+                            Text("\(genre.playCount) plays")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                        }
+                    }
+                }
             }
         }
     }

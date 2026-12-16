@@ -983,6 +983,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("double precision")
                         .HasColumnName("energy");
 
+                    b.Property<double?>("IntegratedLoudness")
+                        .HasColumnType("double precision")
+                        .HasColumnName("integrated_loudness");
+
                     b.PrimitiveCollection<double[]>("MfccMean")
                         .HasColumnType("double precision[]")
                         .HasColumnName("mfcc_mean");
@@ -991,6 +995,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("double precision[]")
                         .HasColumnName("mfcc_std");
 
+                    b.Property<double?>("Peak")
+                        .HasColumnType("double precision")
+                        .HasColumnName("peak");
+
                     b.Property<double>("Valence")
                         .HasColumnType("double precision")
                         .HasColumnName("valence");
@@ -998,6 +1006,33 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                     b.HasKey("SongId");
 
                     b.ToTable("song_features", (string)null);
+                });
+
+            modelBuilder.Entity("Jesty.Music.Api.Domain.SongRating", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("SongId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("song_id");
+
+                    b.Property<DateTimeOffset>("RatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("rated_at");
+
+                    b.Property<int>("Rating")
+                        .HasColumnType("integer")
+                        .HasColumnName("rating");
+
+                    b.HasKey("UserId", "SongId");
+
+                    b.HasIndex("SongId");
+
+                    b.HasIndex("UserId", "RatedAt");
+
+                    b.ToTable("song_ratings", (string)null);
                 });
 
             modelBuilder.Entity("Jesty.Music.Api.Domain.UserAccount", b =>
@@ -1354,6 +1389,25 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Song");
+                });
+
+            modelBuilder.Entity("Jesty.Music.Api.Domain.SongRating", b =>
+                {
+                    b.HasOne("Jesty.Music.Api.Domain.Song", "Song")
+                        .WithMany()
+                        .HasForeignKey("SongId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Jesty.Music.Api.Domain.UserAccount", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Song");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Jesty.Music.Api.Domain.Playlist", b =>

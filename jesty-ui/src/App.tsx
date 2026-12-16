@@ -4,6 +4,7 @@ import {
   addPlaylistMember,
   addSongToPlaylist,
   cancelAudioAnalysis,
+  clearRating,
   changeAccountPassword,
   createPlaylist,
   deleteAvatar,
@@ -26,6 +27,9 @@ import {
   getPlaybackTicket,
   getPlaylist,
   getPlaylists,
+  getRatings,
+  getSmartPlaylist,
+  getSmartPlaylists,
   getSongs,
   getUnreadMessageCount,
   playbackUrlFor,
@@ -34,6 +38,7 @@ import {
   login,
   likeSong,
   logout,
+  rateSong,
   recordPlay,
   recordListened,
   removeSongFromPlaylist,
@@ -69,6 +74,8 @@ import {
   type SongEdit,
   type PlaylistDetails,
   type PlaylistSummary,
+  type SmartPlaylistDetails,
+  type SmartPlaylistSummary,
   type PlayResult,
   type RadioStation,
   type Song,
@@ -99,6 +106,8 @@ import { LoginScreen, type AuthMode, type Theme } from './AuthScreen'
 import { ProfilePage } from './ProfilePage'
 import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
+import { RecapPage } from './RecapPage'
+import { usePlaybackSettings } from './playbackSettings'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
 import { UserProfileDialog } from './UserProfileDialog'
@@ -209,8 +218,11 @@ const upNextFilters = (filters: HomeFilters, tuner: UpNextTuner): HomeFilters =>
       return filters
   }
 }
+const smartCollectionPrefix = 'smart:'
+const isSmartCollection = (collection: string) => collection.startsWith(smartCollectionPrefix)
 const isPlaylistCollection = (collection: string) =>
-  !['home', 'library', 'liked', 'radio'].includes(collection)
+  !['home', 'library', 'liked', 'radio', 'recap'].includes(collection)
+  && !isSmartCollection(collection)
 
 const RADIO_SONG_PREFIX = 'radio:'
 
@@ -742,6 +754,8 @@ interface LibraryData {
   songs: Song[]
   likedSongs: Song[]
   playlists: PlaylistSummary[]
+  ratings: Record<string, number>
+  smartPlaylists: SmartPlaylistSummary[]
 }
 
 interface CollectionCoverInfo {
@@ -763,12 +777,17 @@ interface DuplicatePrompt {
 
 async function loadLibraryForSession(tokens: AuthTokens): Promise<LibraryData & { tokens: AuthTokens }> {
   const load = async (accessToken: string) => {
-    const [songs, likedSongs, playlists] = await Promise.all([
+    const [songs, likedSongs, playlists, ratingList, smartPlaylists] = await Promise.all([
       getSongs(accessToken),
       getLikedSongs(accessToken),
       getPlaylists(accessToken),
+      // Older servers do not have ratings or smart playlists; the library still loads.
+      getRatings(accessToken).catch(() => []),
+      getSmartPlaylists(accessToken).catch(() => []),
     ])
-    return { songs, likedSongs, playlists }
+    const ratings: Record<string, number> = {}
+    for (const item of ratingList) ratings[item.songId] = item.rating
+    return { songs, likedSongs, playlists, ratings, smartPlaylists }
   }
 
   try {
@@ -1016,6 +1035,8 @@ function NowPlayingPanel({
   onOpenAlbum,
   playlists,
   onAddToPlaylist,
+  ratings,
+  onRateSong,
   onClose,
 }: {
   currentSong: Song
@@ -1037,6 +1058,8 @@ function NowPlayingPanel({
   onOpenAlbum: (song: Song) => void
   playlists: PlaylistSummary[]
   onAddToPlaylist: (song: Song, playlistId: string) => void
+  ratings: Record<string, number>
+  onRateSong: (song: Song, rating: number) => void
   onClose: () => void
 }) {
   const [draggingIndex, setDraggingIndex] = useState<number | null>(null)
@@ -1223,6 +1246,8 @@ function NowPlayingPanel({
           onClose={() => setQueueMenu(null)}
           playlists={isRadioSong(queueMenu.song) ? undefined : playlists}
           onAddToPlaylist={isRadioSong(queueMenu.song) ? undefined : onAddToPlaylist}
+          rating={ratings[queueMenu.song.id] ?? 0}
+          onRate={isRadioSong(queueMenu.song) ? undefined : onRateSong}
           onOpenAlbum={isRadioSong(queueMenu.song) ? undefined : onOpenAlbum}
           onOpenArtist={isRadioSong(queueMenu.song)
             ? undefined
@@ -1299,6 +1324,10 @@ function LibraryScreen({
   tokens,
   songs,
   likedSongs,
+  ratings,
+  smartPlaylists,
+  selectedSmart,
+  playbackGainDb,
   playlists,
   selectedPlaylist,
   activeCollection,
@@ -1357,6 +1386,7 @@ function LibraryScreen({
   onPlayNext,
   onToggleShuffle,
   onToggleLike,
+  onRateSong,
   onAddToPlaylist,
   onAddSongsToPlaylist,
   onRemoveFromPlaylist,
@@ -1404,6 +1434,10 @@ function LibraryScreen({
   tokens: AuthTokens
   songs: Song[]
   likedSongs: Song[]
+  ratings: Record<string, number>
+  smartPlaylists: SmartPlaylistSummary[]
+  selectedSmart: SmartPlaylistDetails | null
+  playbackGainDb: number | null
   playlists: PlaylistSummary[]
   selectedPlaylist: PlaylistDetails | null
   activeCollection: string
@@ -1463,6 +1497,7 @@ function LibraryScreen({
   onPlayNext: () => void
   onToggleShuffle: () => void
   onToggleLike: (song: Song) => void
+  onRateSong: (song: Song, rating: number) => void
   onAddToPlaylist: (song: Song, playlistId: string) => Promise<void>
   onAddSongsToPlaylist: (songs: Song[], playlistId: string) => Promise<boolean>
   onRemoveFromPlaylist: (songId: string, playlistId: string) => void
@@ -1828,6 +1863,11 @@ function LibraryScreen({
   }, [metadataNotice])
   const [desktopUpdate, setDesktopUpdate] = useState<DesktopUpdatePhase>({ phase: 'idle' })
   const audioRef = useRef<HTMLAudioElement>(null)
+  // Loudness normalisation and crossfade both drive the element's volume; the
+  // target is computed from the user's volume and the analysed gain.
+  const targetVolumeRef = useRef(1)
+  const fadeFrameRef = useRef<number | null>(null)
+  const fadedRevisionRef = useRef(-1)
   // Which song the audio element currently holds, so a freshly started track
   // cannot publish the previous track's position to a party.
   const audioSongRef = useRef<string | null>(null)
@@ -2083,6 +2123,51 @@ function LibraryScreen({
   }
 
   const activePlaylist = playlists.find((playlist) => playlist.id === activeCollection)
+  const smartId = isSmartCollection(activeCollection)
+    ? activeCollection.slice(smartCollectionPrefix.length)
+    : null
+  const activeSmart = smartId && selectedSmart?.id === smartId ? selectedSmart : null
+  const smartSummary = smartId ? smartPlaylists.find((item) => item.id === smartId) : undefined
+  const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
+  const playbackSettings = usePlaybackSettings()[0]
+  const gainFactor = playbackSettings.normalizeLoudness
+    && typeof playbackGainDb === 'number'
+    && playbackGainDb !== 0
+    ? Math.min(1, Math.max(0, 10 ** (playbackGainDb / 20)))
+    : 1
+  const targetVolume = Math.min(1, Math.max(0, volume * gainFactor))
+  targetVolumeRef.current = targetVolume
+  const crossfadeSecondsRef = useRef(playbackSettings.crossfadeSeconds)
+  crossfadeSecondsRef.current = playbackSettings.crossfadeSeconds
+  const stopVolumeFade = useCallback(() => {
+    if (fadeFrameRef.current !== null) {
+      window.cancelAnimationFrame(fadeFrameRef.current)
+      fadeFrameRef.current = null
+    }
+  }, [])
+  const fadeVolumeTo = useCallback((
+    audio: HTMLAudioElement,
+    target: number,
+    durationMs: number,
+  ) => {
+    stopVolumeFade()
+    const start = audio.volume
+    if (durationMs <= 0) {
+      audio.volume = target
+      return
+    }
+    const startAt = performance.now()
+    const step = (now: number) => {
+      const progress = Math.min(1, (now - startAt) / durationMs)
+      audio.volume = Math.min(1, Math.max(0, start + (target - start) * progress))
+      if (progress < 1) {
+        fadeFrameRef.current = window.requestAnimationFrame(step)
+      } else {
+        fadeFrameRef.current = null
+      }
+    }
+    fadeFrameRef.current = window.requestAnimationFrame(step)
+  }, [stopVolumeFade])
   const playlistIsOffline = activePlaylist ? offline.playlistIds.has(activePlaylist.id) : false
   const playlistOfflineProgress = activePlaylist
     && offline.progress?.playlistId === activePlaylist.id
@@ -2111,11 +2196,16 @@ function LibraryScreen({
     ? 'Liked songs'
     : activeCollection === 'radio'
     ? 'Radio'
+    : activeCollection === 'recap'
+    ? 'Year in review'
+    : smartId
+    ? smartName
     : activePlaylist?.name ?? 'Your library'
   // What the player will call this collection: the playlist's own name, the
   // Liked collection, or the whole server library. This is the label shown as
   // "Playing from …", so it must never fall back to an album name.
-  const collectionQueueName = activePlaylist?.name
+  const collectionQueueName = (smartId ? smartName : undefined)
+    ?? activePlaylist?.name
     ?? (activeCollection === 'liked' ? 'Liked songs' : 'Your library')
   // Opens the album a library row belongs to. The album is matched by name and
   // artist (like the server groups recommendations) and ordered by file path,
@@ -2184,7 +2274,9 @@ function LibraryScreen({
     const press = longPressRef.current
     if (press) window.clearTimeout(press.timer)
   }, [])
-  const collectionSongs = activeCollection === 'liked'
+  const collectionSongs = smartId
+    ? (activeSmart?.songs ?? emptySongs)
+    : activeCollection === 'liked'
     ? likedSongs
     : activePlaylist
       ? selectedPlaylist?.id === activeCollection ? selectedPlaylist.songs : emptySongs
@@ -2210,8 +2302,11 @@ function LibraryScreen({
     ])),
     [songs],
   )
-  const orderedCollectionSongs = useMemo(() => [...collectionSongs].sort(compareSongs), [collectionSongs])
-  const queueSongs = activePlaylist ? orderedCollectionSongs : libraryQueueSongs
+  const orderedCollectionSongs = useMemo(
+    () => activeSmart ? collectionSongs : [...collectionSongs].sort(compareSongs),
+    [activeSmart, collectionSongs],
+  )
+  const queueSongs = activePlaylist || activeSmart ? orderedCollectionSongs : libraryQueueSongs
   const playlistMembers = selectedPlaylist && activePlaylist && selectedPlaylist.id === activePlaylist.id
     ? selectedPlaylist.members ?? []
     : []
@@ -2995,9 +3090,29 @@ function LibraryScreen({
   }, [showNowPlaying])
 
 
+  useEffect(() => () => stopVolumeFade(), [stopVolumeFade])
+
+  // Each new playback revision gets a fresh audio element. With crossfade on it
+  // starts silent and ramps up; otherwise it goes straight to the target level.
   useEffect(() => {
-    if (audioRef.current) audioRef.current.volume = volume
-  }, [playbackRevision, volume])
+    const audio = audioRef.current
+    if (!audio) return
+    const target = targetVolumeRef.current
+    fadedRevisionRef.current = -1
+    if (crossfadeSecondsRef.current > 0) {
+      audio.volume = 0
+      fadeVolumeTo(audio, target, Math.min(600, Math.max(150, crossfadeSecondsRef.current * 250)))
+    } else {
+      stopVolumeFade()
+      audio.volume = target
+    }
+  }, [playbackRevision, fadeVolumeTo, stopVolumeFade])
+
+  useEffect(() => {
+    if (fadeFrameRef.current === null && audioRef.current) {
+      audioRef.current.volume = targetVolume
+    }
+  }, [targetVolume])
 
   useEffect(() => {
     function handleSpacebar(event: KeyboardEvent) {
@@ -3344,6 +3459,14 @@ function LibraryScreen({
             <span>Radio</span>
           </button>
           <button
+            className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'recap' ? ' sidebar-nav__item--active' : ''}`}
+            onClick={() => selectCollection('recap')}
+            type="button"
+          >
+            <Icon name="update" size={18} />
+            <span>Year in review</span>
+          </button>
+          <button
             className={`sidebar-nav__item${showMessages ? ' sidebar-nav__item--active' : ''}`}
             onClick={onSelectMessages}
             type="button"
@@ -3353,6 +3476,31 @@ function LibraryScreen({
             <span>Messages</span>
             {messageUnread > 0 && <span className="nav-count nav-count--unread">{messageUnread}</span>}
           </button>
+
+          {smartPlaylists.length > 0 && (
+            <div className="sidebar-section">
+              <div className="sidebar-section__head">
+                <span className="sidebar-section__label">Smart playlists</span>
+              </div>
+              <div className="sidebar-playlists" role="group" aria-label="Smart playlists">
+                {smartPlaylists.map((smart) => (
+                  <button
+                    className={`sidebar-nav__item sidebar-nav__playlist${!showProfile && !showMessages && activeCollection === `${smartCollectionPrefix}${smart.id}` ? ' sidebar-nav__item--active' : ''}`}
+                    key={smart.id}
+                    onClick={() => selectCollection(`${smartCollectionPrefix}${smart.id}`)}
+                    title={smart.description}
+                    type="button"
+                  >
+                    <span className="playlist-badge" aria-hidden="true">
+                      <Icon name="refresh" size={14} />
+                    </span>
+                    <span>{smart.name}</span>
+                    <span className="nav-count">{smart.songCount}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="sidebar-section">
             <div className="sidebar-section__head">
@@ -3985,6 +4133,8 @@ function LibraryScreen({
                   onShareSong={(song) => setShareTarget({ kind: 'song', song })}
                   likedSongIds={new Set(likedSongs.map((song) => song.id))}
                   onToggleLike={onToggleLike}
+                  ratings={ratings}
+                  onRateSong={onRateSong}
                   playlists={playlists}
                   onAddToPlaylist={addToPlaylistWithSync}
                   onOpenArtist={openArtist}
@@ -4002,6 +4152,8 @@ function LibraryScreen({
               playingStationId={playingRadioId}
               playbackBusy={playbackBusy}
             />
+          ) : activeCollection === 'recap' ? (
+            <RecapPage accessToken={tokens.accessToken} withAccessToken={withAccessToken} />
           ) : (
           <>
           <section className="collection-hero">
@@ -4030,6 +4182,10 @@ function LibraryScreen({
                     </div>
                   )}
                 />
+              ) : smartId ? (
+                <div className="collection-hero__tile" aria-hidden="true">
+                  <Icon name="refresh" size={38} />
+                </div>
               ) : null}
               {heroCoverEditable && (
                 <>
@@ -4090,9 +4246,11 @@ function LibraryScreen({
             </div>
             <div className="collection-hero__body">
               <span className="collection-hero__kind">
-                {activePlaylist
-                  ? playlistIsOwned ? 'Playlist' : 'Shared playlist'
-                  : activeCollection === 'liked' ? 'Collection' : 'Library'}
+                {activeSmart || smartId
+                  ? 'Smart playlist'
+                  : activePlaylist
+                    ? playlistIsOwned ? 'Playlist' : 'Shared playlist'
+                    : activeCollection === 'liked' ? 'Collection' : 'Library'}
               </span>
               <h1 id="songs-heading">{collectionTitle}</h1>
               <p className="collection-hero__meta">
@@ -4124,6 +4282,22 @@ function LibraryScreen({
                           ? 'Duration unavailable'
                           : `${formatPlaylistDuration(playlistDurationSeconds)} total play time`}
                     </span>
+                  </>
+                ) : activeSmart || smartId ? (
+                  <>
+                    <span>{smartName}</span>
+                    <span className="meta-dot" aria-hidden="true">·</span>
+                    <span>
+                      {playlistLoading
+                        ? 'Loading…'
+                        : `${collectionSongs.length} ${collectionSongs.length === 1 ? 'song' : 'songs'}`}
+                    </span>
+                    {(activeSmart?.description ?? smartSummary?.description) && (
+                      <>
+                        <span className="meta-dot" aria-hidden="true">·</span>
+                        <span>{activeSmart?.description ?? smartSummary?.description}</span>
+                      </>
+                    )}
                   </>
                 ) : (
                   `${collectionSongs.length} ${collectionSongs.length === 1 ? 'song' : 'songs'} in this collection.`
@@ -4917,7 +5091,6 @@ function LibraryScreen({
                 const next = volume === 0 ? (volumeBeforeMute.current || 0.7) : 0
                 if (volume > 0) volumeBeforeMute.current = volume
                 setVolume(next)
-                if (audioRef.current) audioRef.current.volume = next
               }}
             >
               <Icon name={volume === 0 ? 'volumeMute' : 'volume'} size={17} />
@@ -4934,7 +5107,6 @@ function LibraryScreen({
               onChange={(event) => {
                 const nextVolume = Number(event.currentTarget.value)
                 setVolume(nextVolume)
-                if (audioRef.current) audioRef.current.volume = nextVolume
               }}
             />
           </div>
@@ -4992,9 +5164,24 @@ function LibraryScreen({
             syncNativeMediaState(buildNativeMediaState(true, true))
           }}
           onTimeUpdate={(event) => {
-            const position = event.currentTarget.currentTime
+            const audioElement = event.currentTarget
+            const position = audioElement.currentTime
             onPlaybackTime(position)
             updateTimeline(position)
+            const crossfade = crossfadeSecondsRef.current
+            if (crossfade <= 0 || !Number.isFinite(audioElement.duration) || audioElement.duration <= 0) return
+            const remaining = audioElement.duration - position
+            if (remaining > crossfade) {
+              if (fadedRevisionRef.current === playbackRevision) {
+                fadedRevisionRef.current = -1
+                if (fadeFrameRef.current === null) {
+                  fadeVolumeTo(audioElement, targetVolumeRef.current, 250)
+                }
+              }
+            } else if (remaining > 0.05 && fadedRevisionRef.current !== playbackRevision) {
+              fadedRevisionRef.current = playbackRevision
+              fadeVolumeTo(audioElement, 0, Math.max(50, remaining * 1000))
+            }
           }}
           src={playbackUrl || undefined}
         />
@@ -5022,6 +5209,8 @@ function LibraryScreen({
           }}
           playlists={playlists}
           onAddToPlaylist={addToPlaylistWithSync}
+          ratings={ratings}
+          onRateSong={onRateSong}
           queue={playbackQueue}
           queueIndex={playbackQueueIndex}
           queueName={playbackSource}
@@ -5577,6 +5766,8 @@ function LibraryScreen({
           onAddToQueue={(song) => changePartyQueue(song, 'end')}
           onToggleLike={(song) => onToggleLike(song)}
           isLiked={likedSongs.some((liked) => liked.id === songMenu.song.id)}
+          rating={ratings[songMenu.song.id] ?? 0}
+          onRate={(song, rating) => onRateSong(song, rating)}
           playlists={playlists}
           onAddToPlaylist={addToPlaylistWithSync}
           onOpenAlbum={(song) => openAlbumFor(song)}
@@ -5606,6 +5797,9 @@ function App() {
   const [songs, setSongs] = useState<Song[]>([])
   const [likedSongs, setLikedSongs] = useState<Song[]>([])
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
+  const [ratings, setRatings] = useState<Record<string, number>>({})
+  const [smartPlaylists, setSmartPlaylists] = useState<SmartPlaylistSummary[]>([])
+  const [selectedSmart, setSelectedSmart] = useState<SmartPlaylistDetails | null>(null)
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetails | null>(null)
   const [playlistCoverVersion, setPlaylistCoverVersion] = useState(0)
   const [activeCollection, setActiveCollection] = useState('home')
@@ -5656,6 +5850,7 @@ function App() {
   // repeated picks play in the order asked for instead of last-in first-out.
   const playNextLaneRef = useRef<string[]>([])
   const [playbackUrl, setPlaybackUrl] = useState('')
+  const [playbackGainDb, setPlaybackGainDb] = useState<number | null>(null)
   const [playbackRevision, setPlaybackRevision] = useState(0)
   const [playbackBusy, setPlaybackBusy] = useState(false)
   const [playbackError, setPlaybackError] = useState('')
@@ -5686,6 +5881,9 @@ function App() {
     setSongs([])
     setLikedSongs([])
     setPlaylists([])
+    setRatings({})
+    setSmartPlaylists([])
+    setSelectedSmart(null)
     setSelectedPlaylist(null)
     setHomeData(null)
     setHomeError('')
@@ -5698,6 +5896,7 @@ function App() {
     setProfile(null)
     setCurrentSong(null)
     setPlaybackUrl('')
+    setPlaybackGainDb(null)
     setPlaybackError('')
     setPlaybackQueue([])
     setPlaybackQueueIndex(-1)
@@ -5863,6 +6062,8 @@ function App() {
   const roleRefreshNeeded = useRef(sessionNeedsRoleRefresh())
   const playlistLoading = isPlaylistCollection(activeCollection)
     && shownPlaylist?.id !== activeCollection
+    || (isSmartCollection(activeCollection)
+      && selectedSmart?.id !== activeCollection.slice(smartCollectionPrefix.length))
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -5957,6 +6158,8 @@ function App() {
         setSongs(result.songs)
         setLikedSongs(result.likedSongs)
         setPlaylists(result.playlists)
+        setRatings(result.ratings)
+        setSmartPlaylists(result.smartPlaylists)
         setOfflineMode(false)
         if (result.tokens.accessToken !== tokens.accessToken) setTokens(result.tokens)
       })
@@ -6026,6 +6229,40 @@ function App() {
       }
     }
     void loadPlaylist()
+
+    return () => {
+      active = false
+    }
+  }, [activeCollection, tokens])
+
+  useEffect(() => {
+    if (!tokens || !isSmartCollection(activeCollection)) {
+      setSelectedSmart(null)
+      return
+    }
+
+    const smartId = activeCollection.slice(smartCollectionPrefix.length)
+    let active = true
+    const loadSmart = async () => {
+      try {
+        let detail: SmartPlaylistDetails
+        try {
+          detail = await getSmartPlaylist(tokens.accessToken, smartId)
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 401) throw error
+          const refreshed = await refreshTokens(tokens.refreshToken)
+          if (!active) return
+          setTokens(refreshed)
+          detail = await getSmartPlaylist(refreshed.accessToken, smartId)
+        }
+        if (active) setSelectedSmart(detail)
+      } catch (error) {
+        if (active) {
+          setLibraryError(error instanceof Error ? error.message : 'Could not load this smart playlist.')
+        }
+      }
+    }
+    void loadSmart()
 
     return () => {
       active = false
@@ -6460,6 +6697,8 @@ function App() {
       setSongs(result.songs)
       setLikedSongs(result.likedSongs)
       setPlaylists(result.playlists)
+      setRatings(result.ratings)
+      setSmartPlaylists(result.smartPlaylists)
       setOfflineMode(false)
       if (result.tokens.accessToken !== tokens.accessToken) setTokens(result.tokens)
       if (isPlaylistCollection(activeCollection)) {
@@ -6833,6 +7072,7 @@ function App() {
           recordPlayOrQueue(song.id, playContextFor(song, sessionId))
           markPlayingSong(song.id)
           setPlaybackUrl(offlineAudio)
+          setPlaybackGainDb(null)
           setPlaybackRevision((revision) => revision + 1)
           return
         }
@@ -6858,6 +7098,7 @@ function App() {
         recordPlayOrQueue(song.id, playContextFor(song, sessionId))
         markPlayingSong(song.id)
         setPlaybackUrl(prefetchedAudio)
+        setPlaybackGainDb(null)
         setPlaybackRevision((revision) => revision + 1)
         return
       }
@@ -6890,6 +7131,7 @@ function App() {
       // the prefetch warms the upcoming tracks into memory instead.
       markPlayingSong(song.id)
       setPlaybackUrl(playbackUrlFor(ticket))
+      setPlaybackGainDb(ticket.gainDb ?? null)
       setPlaybackRevision((revision) => revision + 1)
     } catch (error) {
       setPlaybackError(error instanceof Error ? error.message : 'Could not start playback.')
@@ -7383,6 +7625,27 @@ function App() {
     }
   }
 
+  async function handleRateSong(song: Song, rating: number) {
+    setActionError('')
+    try {
+      await withFreshAccessToken((accessToken) =>
+        rating > 0
+          ? rateSong(accessToken, song.id, rating)
+          : clearRating(accessToken, song.id))
+      setRatings((current) => {
+        const next = { ...current }
+        if (rating > 0) {
+          next[song.id] = rating
+        } else {
+          delete next[song.id]
+        }
+        return next
+      })
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not save that rating.')
+    }
+  }
+
   async function handleAddToPlaylist(
     song: Song,
     playlistId: string,
@@ -7557,6 +7820,10 @@ function App() {
         duplicatePrompt={duplicatePrompt}
         error={libraryError}
         likedSongs={likedSongs}
+        ratings={ratings}
+        smartPlaylists={smartPlaylists}
+        selectedSmart={selectedSmart}
+        playbackGainDb={playbackGainDb}
         loading={loading}
         offlineMode={offlineMode}
         onAddToPlaylist={(song, playlistId) => handleAddToPlaylist(song, playlistId)}
@@ -7617,6 +7884,7 @@ function App() {
         onRemoveAvatar={handleRemoveAvatar}
         withAccessToken={withFreshAccessToken}
         onToggleLike={(song) => void handleToggleLike(song)}
+        onRateSong={(song, rating) => void handleRateSong(song, rating)}
         onToggleShuffle={handleToggleShuffle}
         onToggleTheme={toggleTheme}
         canPlayNext={canPlayNext}

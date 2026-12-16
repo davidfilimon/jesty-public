@@ -13,7 +13,9 @@ struct PlaylistsView: View {
     @State private var pendingDelete: PlaylistSummary?
     @StateObject private var shared = SharedPlaylistsStore()
     @State private var selectedShared: SharedPlaylistInfo?
-    @State private var path: [PlaylistSummary] = []
+    @State private var path: [PlaylistsRoute] = []
+    @State private var smartPlaylists: [SmartPlaylistSummary] = []
+    @State private var smartError: String?
 
     /// The file types the importer accepts: the app's own JSON, plain lists,
     /// CSV exports (Exportify and similar) and M3U/M3U8/PLS playlists.
@@ -84,8 +86,13 @@ struct PlaylistsView: View {
             }
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: PlaylistSummary.self) { playlist in
-                PlaylistDetailView(playlist: playlist)
+            .navigationDestination(for: PlaylistsRoute.self) { route in
+                switch route {
+                case .playlist(let playlist):
+                    PlaylistDetailView(playlist: playlist)
+                case .smart(let smart):
+                    SmartPlaylistDetailView(summary: smart)
+                }
             }
             .sheet(isPresented: $showCreate) {
                 CreatePlaylistSheet()
@@ -94,13 +101,14 @@ struct PlaylistsView: View {
             }
             .sheet(item: $selectedShared) { info in
                 SharedPlaylistSheet(store: shared, info: info) { summary in
-                    path.append(summary)
+                    path.append(.playlist(summary))
                 }
                 .environmentObject(session)
                 .environmentObject(library)
             }
             .task {
                 await shared.load(session: session)
+                await loadSmartPlaylists()
             }
             .fileImporter(
                 isPresented: $showImporter,
@@ -195,10 +203,41 @@ struct PlaylistsView: View {
                     if info.imported,
                        let localId = info.localPlaylistId,
                        let summary = visiblePlaylists.first(where: { $0.id == localId }) {
-                        path.append(summary)
+                        path.append(.playlist(summary))
                     } else {
                         selectedShared = info
                     }
+                }
+
+                if !smartPlaylists.isEmpty {
+                    Text("Smart playlists")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.top, 12)
+                        .padding(.bottom, 4)
+                    ForEach(smartPlaylists) { smart in
+                        NavigationLink(value: PlaylistsRoute.smart(smart)) {
+                            SmartPlaylistRow(playlist: smart)
+                        }
+                        .buttonStyle(.plain)
+                        Rectangle()
+                            .fill(Theme.line)
+                            .frame(height: 0.5)
+                            .padding(.leading, 72)
+                    }
+                }
+                if let smartError {
+                    Text(smartError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                }
+
+                if !smartPlaylists.isEmpty || !visiblePlaylists.isEmpty {
+                    Text("Your playlists")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.top, 12)
+                        .padding(.bottom, 4)
                 }
 
                 if visiblePlaylists.isEmpty {
@@ -211,7 +250,7 @@ struct PlaylistsView: View {
                     .padding(.top, 40)
                 } else {
                     ForEach(visiblePlaylists) { playlist in
-                        NavigationLink(value: playlist) {
+                        NavigationLink(value: PlaylistsRoute.playlist(playlist)) {
                             PlaylistRow(
                                 playlist: playlist,
                                 isDownloaded: offline.isDownloaded(playlist.id)
@@ -240,7 +279,161 @@ struct PlaylistsView: View {
         .refreshable {
             await library.refresh(session: session)
             await shared.load(session: session)
+            await loadSmartPlaylists()
         }
+    }
+
+    private func loadSmartPlaylists() async {
+        do {
+            smartPlaylists = try await session.authorized { api, token in
+                try await api.smartPlaylists(token: token)
+            }
+            smartError = nil
+        } catch {
+            if error is CancellationError { return }
+            smartError = error.localizedDescription
+        }
+    }
+}
+
+enum PlaylistsRoute: Hashable {
+    case playlist(PlaylistSummary)
+    case smart(SmartPlaylistSummary)
+}
+
+struct SmartPlaylistRow: View {
+    let playlist: SmartPlaylistSummary
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.surface)
+                    .frame(width: 56, height: 56)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(playlist.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                Text("\(playlist.songCount) \(playlist.songCount == 1 ? "song" : "songs")")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+    }
+}
+
+struct SmartPlaylistDetailView: View {
+    let summary: SmartPlaylistSummary
+
+    @EnvironmentObject private var session: Session
+    @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var player: PlayerModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var details: SmartPlaylistDetails?
+    @State private var isLoading = true
+    @State private var errorMessage: String?
+
+    private var songs: [Song] {
+        details?.songs ?? []
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            JestyPageHeader(
+                title: details?.name ?? summary.name,
+                subtitle: "\(songs.count) \(songs.count == 1 ? "song" : "songs")",
+                onBack: { dismiss() }
+            )
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 16)
+            }
+            if isLoading && details == nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if songs.isEmpty {
+                EmptyStateView(
+                    icon: "sparkles",
+                    title: "Nothing here yet",
+                    message: details?.description ?? summary.description
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if let description = details?.description {
+                            Text(description)
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                                .padding(.bottom, 10)
+                        }
+                        ForEach(songs) { song in
+                            SongRow(
+                                song: song,
+                                isCurrent: player.currentSong?.id == song.id,
+                                isLiked: library.isLiked(song)
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                Task { await player.play(song, in: songs, session: session) }
+                            }
+                            .accessibilityAddTraits(.isButton)
+                            .songSwipeActions(song)
+                            .contextMenu {
+                                SongContextMenuContent(
+                                    song: song,
+                                    queue: songs,
+                                    session: session,
+                                    library: library,
+                                    player: player
+                                )
+                            }
+                            Rectangle()
+                                .fill(Theme.line)
+                                .frame(height: 0.5)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .refreshable {
+                    await load()
+                }
+            }
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .task {
+            await load()
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        do {
+            details = try await session.authorized { api, token in
+                try await api.smartPlaylist(id: summary.id, token: token)
+            }
+            errorMessage = nil
+        } catch {
+            if error is CancellationError { return }
+            errorMessage = error.localizedDescription
+        }
+        isLoading = false
     }
 }
 

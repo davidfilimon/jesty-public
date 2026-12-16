@@ -5,6 +5,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var songs: [Song] = []
     @Published private(set) var playlists: [PlaylistSummary] = []
     @Published private(set) var likedSongIds: Set<UUID> = []
+    @Published private(set) var ratings: [UUID: Int] = [:]
     @Published private(set) var isLoading = false
     @Published private(set) var isOffline = false
     @Published private(set) var errorMessage: String?
@@ -29,11 +30,12 @@ final class LibraryStore: ObservableObject {
         isLoading = true
         errorMessage = nil
         do {
-            let (songs, playlists, liked) = try await session.authorized { api, token in
+            let (songs, playlists, liked, ratingList) = try await session.authorized { api, token in
                 async let songs = api.songs(token: token)
                 async let playlists = api.playlists(token: token)
                 async let liked = api.likedSongs(token: token)
-                return try await (songs, playlists, liked)
+                async let ratings = api.ratings(token: token)
+                return try await (songs, playlists, liked, ratings)
             }
             // Sorting thousands of titles with locale-aware comparison is too
             // expensive for the main thread, especially right after sign-in.
@@ -45,9 +47,14 @@ final class LibraryStore: ObservableObject {
             let likedIds = await Task.detached(priority: .userInitiated) {
                 Set(liked.map(\.id))
             }.value
+            var ratingMap: [UUID: Int] = [:]
+            for item in ratingList {
+                ratingMap[item.songId] = item.rating
+            }
             self.songs = sortedSongs
             self.playlists = playlists
             self.likedSongIds = likedIds
+            self.ratings = ratingMap
             self.isOffline = false
             loadedFor = session.tokens?.userId
             persistCache()
@@ -73,6 +80,7 @@ final class LibraryStore: ObservableObject {
                     songs = cached.songs
                     playlists = cached.playlists
                     likedSongIds = Set(cached.likedSongIds)
+                    ratings = cached.ratings ?? [:]
                     loadedFor = userId
                 }
             }
@@ -98,6 +106,7 @@ final class LibraryStore: ObservableObject {
         songs = []
         playlists = []
         likedSongIds = []
+        ratings = [:]
         loadedFor = nil
         errorMessage = nil
         isLoading = false
@@ -109,6 +118,37 @@ final class LibraryStore: ObservableObject {
 
     func isLiked(_ song: Song) -> Bool {
         likedSongIds.contains(song.id)
+    }
+
+    func rating(for song: Song) -> Int {
+        ratings[song.id] ?? 0
+    }
+
+    /// Sets (1–5) or clears (0) this listener's star rating, optimistically.
+    func setRating(_ rating: Int, for song: Song, session: Session) async {
+        let previous = ratings[song.id]
+        if rating > 0 {
+            ratings[song.id] = rating
+        } else {
+            ratings.removeValue(forKey: song.id)
+        }
+        do {
+            try await session.authorized { api, token in
+                if rating > 0 {
+                    try await api.rateSong(songId: song.id, rating: rating, token: token)
+                } else {
+                    try await api.clearRating(songId: song.id, token: token)
+                }
+            }
+            persistCache()
+        } catch {
+            if let previous {
+                ratings[song.id] = previous
+            } else {
+                ratings.removeValue(forKey: song.id)
+            }
+            actionError = error.localizedDescription
+        }
     }
 
     func toggleLike(_ song: Song, session: Session) async {
@@ -317,6 +357,7 @@ final class LibraryStore: ObservableObject {
         let songs: [Song]
         let playlists: [PlaylistSummary]
         let likedSongIds: [UUID]
+        let ratings: [UUID: Int]?
     }
 
     private nonisolated static func cacheKey(for userId: UUID) -> URL {
@@ -338,7 +379,8 @@ final class LibraryStore: ObservableObject {
         let cached = CachedLibrary(
             songs: songs,
             playlists: playlists,
-            likedSongIds: Array(likedSongIds)
+            likedSongIds: Array(likedSongIds),
+            ratings: ratings
         )
         let url = Self.cacheKey(for: userId)
         // Encoding the whole library and writing it is too expensive for the main

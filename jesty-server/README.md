@@ -775,7 +775,7 @@ each song's duration and file size, and the summed duration for playlists.
 | `DELETE /api/songs/{id}` | Admin: permanently delete the audio file under `Music__Root`, remove it from playlists and likes, and remove empty parent folders without deleting the music root |
 | `POST /api/songs/scan` | Admin: index/update supported audio files under `Music__Root`; return discovered, added, updated, and removed counts. With `?ifCountChanged=true`, only perform the full scan when a supported file path is not yet indexed; also remove missing entries and their playlist/like references |
 | `POST /api/songs/import` | Authenticated: copy supported audio files from multipart `files` fields (one per song, 250 MB per request) into the local `Music__Root` without overwriting existing files, then index them; analysis starts automatically when the import finishes |
-| `POST /api/songs/{id}/playback` | Authenticated: issue a short-lived, song-scoped HttpOnly playback cookie and return a stream URL |
+| `POST /api/songs/{id}/playback` | Authenticated: issue a short-lived, song-scoped HttpOnly playback cookie and return a stream URL plus the ReplayGain-style `gainDb` from analysed loudness |
 | `GET /api/songs/{id}/stream` | Authenticated with the playback cookie: stream the local audio file and support HTTP byte ranges/seeking |
 | `PUT /api/songs/{id}` | Admin: edit `{ title, artist, album, genre, year }`; edited songs are not overwritten by rescans |
 | `POST /api/songs/{id}/played` | Authenticated: record a play for recommendations |
@@ -792,6 +792,12 @@ each song's duration and file size, and the summed duration for playlists.
 | `GET /api/songs/liked` | Authenticated: list the current user's liked songs |
 | `PUT /api/songs/{id}/like` | Authenticated: like a song; repeated requests are safe |
 | `DELETE /api/songs/{id}/like` | Authenticated: remove a like; repeated requests are safe |
+| `GET /api/ratings` | Authenticated: list this user's 1–5 star song ratings |
+| `PUT /api/songs/{id}/rating` | Authenticated: set a rating from `{ "rating": 1..5 }` |
+| `DELETE /api/songs/{id}/rating` | Authenticated: clear a rating |
+| `GET /api/smart-playlists` | Authenticated: computed collections with descriptions and song counts |
+| `GET /api/smart-playlists/{id}` | Authenticated: one computed collection (`recently-added`, `recently-played`, `on-repeat`, `forgotten-favourites`, `top-rated`, `never-played`) |
+| `GET /api/recap?year=` | Authenticated: year-in-review totals, monthly plays and top songs, artists and genres from the listening log |
 | `GET /api/playlists` | Authenticated: list the current user's playlists and track counts, including playlists shared with this user (`isShared`, `ownerUsername`) |
 | `POST /api/playlists` | Authenticated: create a playlist from `{ "name": "...", "isPublic": true }` (public by default) |
 | `GET /api/playlists/{id}` | Authenticated: return a playlist the user owns or can edit, including songs, members, `canEdit` and `isPublic` |

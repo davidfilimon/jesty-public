@@ -42,6 +42,29 @@ class AnalyzeAudioTests(unittest.TestCase):
         self.assertTrue(all(np.isfinite(value) for value in means + deviations))
         self.assertTrue(all(value >= 0 for value in deviations))
 
+    def test_loudness_follows_the_signal_level(self):
+        t = np.arange(analyzer.SAMPLE_RATE * 2) / analyzer.SAMPLE_RATE
+        quiet = 0.1 * np.sin(2 * np.pi * 1000 * t)
+        loud = 0.5 * np.sin(2 * np.pi * 1000 * t)
+
+        quiet_loudness = analyzer.integrated_loudness(quiet)
+        loud_loudness = analyzer.integrated_loudness(loud)
+
+        self.assertIsNotNone(quiet_loudness)
+        self.assertIsNotNone(loud_loudness)
+        # 0.1 amplitude is roughly -23 dBFS RMS, close to -24 LUFS at 1 kHz.
+        self.assertAlmostEqual(quiet_loudness, -23.7, delta=2.0)
+        # Five times the amplitude is about +14 LU louder.
+        self.assertAlmostEqual(loud_loudness - quiet_loudness, 13.98, delta=1.0)
+        self.assertAlmostEqual(analyzer.peak_level(quiet), 0.1, delta=0.005)
+        self.assertAlmostEqual(analyzer.peak_level(loud), 0.5, delta=0.005)
+
+    def test_silence_has_no_loudness_and_no_peak(self):
+        silence = np.zeros(analyzer.SAMPLE_RATE)
+
+        self.assertIsNone(analyzer.integrated_loudness(silence))
+        self.assertEqual(analyzer.peak_level(silence), 0.0)
+
     def test_a_checkpoint_is_always_complete_json(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "features.json")

@@ -125,6 +125,14 @@ final class PlayerModel: ObservableObject {
     private var radioTailGeneration = 0
     /// The fill in flight, shared so two callers ask the server only once.
     private var radioTailTask: Task<Int?, Never>?
+    /// The next track's stream URL fetched while the current one is still
+    /// playing, so advancing needs no ticket round trip (gapless handoff).
+    private var preloadedNext: (songId: UUID, url: URL, gainDb: Double?)?
+    /// Base volume for this track after loudness normalisation; crossfade fades
+    /// the player down to zero from this level.
+    private var baseVolume: Float = 1
+    private var fadeTask: Task<Void, Never>?
+    private var fadeOutStarted = false
 
     /// The play the server opened for the current track, and how much of it was
     /// actually heard. Sent back as `listened` when the track ends or is skipped.
@@ -740,6 +748,11 @@ final class PlayerModel: ObservableObject {
         originalQueue = []
         playNextLane = []
         isRadio = true
+        fadeTask?.cancel()
+        fadeOutStarted = false
+        preloadedNext = nil
+        baseVolume = 1
+        player.volume = 1
         radioStation = station
         radioArtwork = nil
         currentSong = station.playerSong
@@ -792,6 +805,7 @@ final class PlayerModel: ObservableObject {
         }
 
         if isPlaying {
+            fadeTask?.cancel()
             player.pause()
             isPlaying = false
             // Pausing from the lock screen or another app means the listener left,
@@ -805,6 +819,12 @@ final class PlayerModel: ObservableObject {
             activateAudioSession()
             player.play()
             isPlaying = true
+            if fadeOutStarted, clock.duration > 0 {
+                let remaining = clock.duration - clock.position
+                if remaining > 0.05 {
+                    fadePlayerVolume(to: 0, over: remaining)
+                }
+            }
             if needsNewPlayOnResume, let song = currentSong {
                 needsNewPlayOnResume = false
                 beginActivePlay(for: song, at: clock.position)
@@ -1041,11 +1061,17 @@ final class PlayerModel: ObservableObject {
         }
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
         clock.position = clamped
+        fadeTask?.cancel()
+        fadeOutStarted = false
+        player.volume = baseVolume
         updateNowPlayingInfo()
         party?.playbackChanged()
     }
 
     func stop() {
+        fadeTask?.cancel()
+        fadeOutStarted = false
+        preloadedNext = nil
         clearInterruptionResume()
         partySyncAnchor = nil
         finishActivePlay()
@@ -1322,6 +1348,8 @@ final class PlayerModel: ObservableObject {
         // response for an older track can't override the newer one.
         loadGeneration += 1
         let generation = loadGeneration
+        fadeTask?.cancel()
+        fadeOutStarted = false
 
         self.session = session
         activateAudioSession()
@@ -1363,6 +1391,8 @@ final class PlayerModel: ObservableObject {
             observeEnd(of: item)
             observeStatus(of: item)
             updateNowPlayingInfo()
+            beginVolume(gainDb: nil)
+            preloadNextTrack(after: song, session: session, generation: generation)
             if recordPlay {
                 beginActivePlay(for: song, at: resumeAt)
             }
@@ -1370,44 +1400,51 @@ final class PlayerModel: ObservableObject {
         }
 
         do {
-            let ticket = try await session.authorized { api, token in
-                try await api.playbackTicket(songId: song.id, token: token)
-            }
-            guard generation == loadGeneration else {
-                return
+            let stream: (url: URL, gainDb: Double?)
+            if let preloaded = preloadedNext, preloaded.songId == song.id {
+                preloadedNext = nil
+                stream = (preloaded.url, preloaded.gainDb)
+            } else {
+                let ticket = try await session.authorized { api, token in
+                    try await api.playbackTicket(songId: song.id, token: token)
+                }
+                guard generation == loadGeneration else {
+                    return
+                }
+
+                // `streamUrl` comes back as a server-relative path. Resolve it against
+                // the API base URL and keep the absolute form, otherwise AVPlayer gets
+                // a host-less URL when the components are rebuilt.
+                guard
+                    let baseURL = session.api?.baseURL,
+                    let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+                    var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
+                    components.host != nil
+                else {
+                    errorMessage = "The server returned an invalid stream address."
+                    isPlaying = false
+                    return
+                }
+
+                if let token = ticket.ticket, !token.isEmpty {
+                    var items = components.queryItems ?? []
+                    items.removeAll { $0.name == "ticket" }
+                    items.append(URLQueryItem(name: "ticket", value: token))
+                    components.queryItems = items
+                }
+                guard let url = components.url else {
+                    errorMessage = "The server returned an invalid stream address."
+                    isPlaying = false
+                    return
+                }
+
+                guard generation == loadGeneration else {
+                    return
+                }
+                stream = (url, ticket.gainDb)
             }
 
-            // `streamUrl` comes back as a server-relative path. Resolve it against
-            // the API base URL and keep the absolute form, otherwise AVPlayer gets
-            // a host-less URL when the components are rebuilt.
-            guard
-                let baseURL = session.api?.baseURL,
-                let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
-                var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
-                components.host != nil
-            else {
-                errorMessage = "The server returned an invalid stream address."
-                isPlaying = false
-                return
-            }
-
-            if let token = ticket.ticket, !token.isEmpty {
-                var items = components.queryItems ?? []
-                items.removeAll { $0.name == "ticket" }
-                items.append(URLQueryItem(name: "ticket", value: token))
-                components.queryItems = items
-            }
-            guard let url = components.url else {
-                errorMessage = "The server returned an invalid stream address."
-                isPlaying = false
-                return
-            }
-
-            guard generation == loadGeneration else {
-                return
-            }
-
-            let item = AVPlayerItem(url: url)
+            let item = AVPlayerItem(url: stream.url)
             player.replaceCurrentItem(with: item)
             activateAudioSession()
             // A pause pressed while the ticket was loading must win over autoplay.
@@ -1426,6 +1463,8 @@ final class PlayerModel: ObservableObject {
             observeEnd(of: item)
             observeStatus(of: item)
             updateNowPlayingInfo()
+            beginVolume(gainDb: stream.gainDb)
+            preloadNextTrack(after: song, session: session, generation: generation)
 
             if recordPlay {
                 beginActivePlay(for: song, at: resumeAt)
@@ -1437,6 +1476,75 @@ final class PlayerModel: ObservableObject {
             isPlaying = false
             errorMessage = error.localizedDescription
             updateNowPlayingInfo()
+        }
+    }
+
+    /// Sets the normalised volume for a newly started track. With crossfade on
+    /// it starts silent and ramps up instead of popping in at full level.
+    private func beginVolume(gainDb: Double?) {
+        fadeTask?.cancel()
+        let target = PlaybackPreferences.volume(for: gainDb)
+        baseVolume = target
+        if PlaybackPreferences.crossfadeSeconds > 0, isPlaying {
+            player.volume = 0
+            fadePlayerVolume(to: target, over: min(0.5, PlaybackPreferences.crossfadeSeconds * 0.25))
+        } else {
+            player.volume = target
+        }
+    }
+
+    private func fadePlayerVolume(to target: Float, over duration: Double) {
+        fadeTask?.cancel()
+        let start = player.volume
+        let totalSteps = max(1, Int(duration * 20))
+        let stepDuration = max(0.01, duration / Double(totalSteps))
+        fadeTask = Task { @MainActor [weak self] in
+            for step in 1...totalSteps {
+                if Task.isCancelled { return }
+                let progress = Float(step) / Float(totalSteps)
+                self?.player.volume = start + (target - start) * progress
+                try? await Task.sleep(for: .seconds(stepDuration))
+            }
+        }
+    }
+
+    /// Fetches the next queued track's stream URL in the background. The ticket
+    /// stays valid for 30 minutes, so the next transition can start without
+    /// waiting on the server. It is also kept for loudness gain.
+    private func preloadNextTrack(after song: Song, session: Session, generation: Int) {
+        let nextIndex = queueIndex + 1
+        guard queue.indices.contains(nextIndex), generation == loadGeneration else {
+            return
+        }
+        let nextSong = queue[nextIndex].song
+        if preloadedNext?.songId == nextSong.id { return }
+        if offline?.localURL(for: nextSong.id) != nil
+            || PlaybackCache.shared.localURL(for: nextSong) != nil {
+            preloadedNext = nil
+            return
+        }
+        Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            guard let ticket = try? await session.authorized({ api, token in
+                try await api.playbackTicket(songId: nextSong.id, token: token)
+            }) else { return }
+            guard
+                generation == self.loadGeneration,
+                self.queue.indices.contains(nextIndex),
+                self.queue[nextIndex].song.id == nextSong.id,
+                let baseURL = session.api?.baseURL,
+                let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+                var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
+                components.host != nil
+            else { return }
+            if let token = ticket.ticket, !token.isEmpty {
+                var items = components.queryItems ?? []
+                items.removeAll { $0.name == "ticket" }
+                items.append(URLQueryItem(name: "ticket", value: token))
+                components.queryItems = items
+            }
+            guard let url = components.url else { return }
+            self.preloadedNext = (nextSong.id, url, ticket.gainDb)
         }
     }
 
@@ -1597,6 +1705,21 @@ final class PlayerModel: ObservableObject {
            itemDuration.isFinite,
            itemDuration > 0 {
             clock.duration = itemDuration
+        }
+        // Crossfade: ramp the current track down over its final seconds. Seeking
+        // back out of the window restores the normal level.
+        let crossfade = PlaybackPreferences.crossfadeSeconds
+        if isPlaying, !isRadio, crossfade > 0, clock.duration > 0, seconds.isFinite {
+            let remaining = clock.duration - seconds
+            if remaining > 0.05, remaining <= crossfade {
+                if !fadeOutStarted {
+                    fadeOutStarted = true
+                    fadePlayerVolume(to: 0, over: remaining)
+                }
+            } else if remaining > crossfade, fadeOutStarted {
+                fadeOutStarted = false
+                fadePlayerVolume(to: baseVolume, over: 0.25)
+            }
         }
         // Keep the cache fresh without writing to UserDefaults every tick.
         if isPlaying, !isRadio, Date().timeIntervalSince(lastPersistAt) > 5 {

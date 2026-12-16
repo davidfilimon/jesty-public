@@ -51,7 +51,12 @@ public sealed record PlaylistDetails(
     PlaylistMemberInfo[] Members,
     bool IsPublic);
 
-public sealed record PlaybackResponse(string StreamUrl, DateTimeOffset ExpiresAt, string? Ticket = null);
+public sealed record PlaybackResponse(
+    string StreamUrl,
+    DateTimeOffset ExpiresAt,
+    string? Ticket = null,
+    // ReplayGain-style volume adjustment in dB derived from analysed loudness.
+    double? GainDb = null);
 
 public sealed record UpdateSongRequest(
     string Title,

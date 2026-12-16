@@ -5,8 +5,10 @@ Offline audio feature extraction for Jesty.
 The server stores the result and uses it for the "mood" controls on Home.
 Features are intentionally simple and local: tempo, energy, brightness,
 acousticness and a valence estimate derived from the detected key mode and
-the spectral/tempo profile. No external service and no genre tags are needed,
-so tracks that predate this feature can be analysed as well.
+the spectral/tempo profile. An EBU R128-style gated loudness and peak are
+measured too, so clients can normalise playback volume (ReplayGain-style).
+No external service and no genre tags are needed, so tracks that predate
+this feature can be analysed as well.
 
 Requires ffmpeg (already installed by the server installer) and numpy:
 
@@ -112,6 +114,110 @@ def timbre(magnitude: np.ndarray) -> tuple[list[float], list[float]]:
         [round(float(value), 3) for value in coefficients.mean(axis=0)],
         [round(float(value), 3) for value in coefficients.std(axis=0)],
     )
+
+
+def biquad_coefficients(sample_rate: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """BS.1770 K-weighting: a +4 dB high shelf at 1.5 kHz and a 38 Hz high-pass.
+
+    The coefficients are derived for whatever sample rate the decoder uses,
+    instead of reusing the fixed 48 kHz table.
+    """
+    shelf_gain = 4.0
+    shelf_q = 0.7
+    shelf_fc = 1_500.0
+    a = 10.0 ** (shelf_gain / 40.0)
+    w0 = 2.0 * math.pi * shelf_fc / sample_rate
+    alpha = math.sin(w0) / (2.0 * shelf_q)
+    cos_w0 = math.cos(w0)
+    sqrt_a = math.sqrt(a)
+    shelf_b = np.array([
+        a * ((a + 1.0) + (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha),
+        -2.0 * a * ((a - 1.0) + (a + 1.0) * cos_w0),
+        a * ((a + 1.0) + (a - 1.0) * cos_w0 - 2.0 * sqrt_a * alpha),
+    ]) / ((a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha)
+    shelf_a = np.array([
+        1.0,
+        2.0 * ((a - 1.0) - (a + 1.0) * cos_w0) / ((a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha),
+        ((a + 1.0) - (a - 1.0) * cos_w0 - 2.0 * sqrt_a * alpha) / ((a + 1.0) - (a - 1.0) * cos_w0 + 2.0 * sqrt_a * alpha),
+    ])
+
+    highpass_q = 0.5
+    highpass_fc = 38.0
+    w0 = 2.0 * math.pi * highpass_fc / sample_rate
+    alpha = math.sin(w0) / (2.0 * highpass_q)
+    cos_w0 = math.cos(w0)
+    highpass_b = np.array([
+        (1.0 + cos_w0) / 2.0,
+        -(1.0 + cos_w0),
+        (1.0 + cos_w0) / 2.0,
+    ]) / (1.0 + alpha)
+    highpass_a = np.array([
+        1.0,
+        -2.0 * cos_w0 / (1.0 + alpha),
+        (1.0 - alpha) / (1.0 + alpha),
+    ])
+    return [(shelf_b, shelf_a), (highpass_b, highpass_a)]
+
+
+def apply_biquad(samples: np.ndarray, b: np.ndarray, a: np.ndarray) -> np.ndarray:
+    """Filters the whole block in the frequency domain.
+
+    A recursive Python loop over tens of seconds of audio is far too slow, and
+    the biquad is linear, so its frequency response can be applied with one
+    FFT and an inverse FFT instead.
+    """
+    count = samples.size
+    if count == 0:
+        return samples.astype(np.float64)
+    spectrum = np.fft.rfft(samples.astype(np.float64))
+    frequencies = np.fft.rfftfreq(count)
+    z = np.exp(-2j * np.pi * frequencies)
+    response = (b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)
+    return np.fft.irfft(spectrum * response, n=count)
+
+
+def integrated_loudness(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> float | None:
+    """Gated integrated loudness in LUFS (BS.1770-style, mono).
+
+    Returns None for silence: there is no useful gain for a track that produces
+    no sound, and a fabricated number would make playback turn it up forever.
+    """
+    if samples.size == 0:
+        return None
+    weighted = samples.astype(np.float64)
+    for b, a in biquad_coefficients(sample_rate):
+        weighted = apply_biquad(weighted, b, a)
+
+    block = int(round(0.4 * sample_rate))
+    step = int(round(0.1 * sample_rate))
+    if weighted.size < block:
+        padded = np.zeros(block, dtype=np.float64)
+        padded[: weighted.size] = weighted
+        weighted = padded
+    squared = np.concatenate(([0.0], np.cumsum(weighted * weighted)))
+    starts = np.arange(0, weighted.size - block + 1, step)
+    if starts.size == 0:
+        starts = np.array([0])
+    mean_square = (squared[starts + block] - squared[starts]) / block
+
+    # Absolute gate at -70 LUFS, then a relative gate 10 LU below the ungated
+    # average, exactly like BS.1770's loudness range.
+    absolute_gate = 10.0 ** ((-70.0 + 0.691) / 10.0)
+    above_absolute = mean_square[mean_square > absolute_gate]
+    if above_absolute.size == 0:
+        return None
+    relative_gate = (np.mean(above_absolute)) * (10.0 ** (-10.0 / 10.0))
+    gated = mean_square[(mean_square > absolute_gate) & (mean_square > relative_gate)]
+    if gated.size == 0:
+        return None
+    return float(-0.691 + 10.0 * math.log10(float(np.mean(gated))))
+
+
+def peak_level(samples: np.ndarray) -> float:
+    """Highest absolute sample in the decoded signal."""
+    if samples.size == 0:
+        return 0.0
+    return float(np.max(np.abs(samples)))
 
 
 def collect_files(root: str) -> list[str]:
@@ -245,6 +351,8 @@ def analyze(path: str, max_seconds: int) -> dict:
     danceability = clamp(0.45 + 0.35 * tempo_norm + 0.20 * beat_strength)
     acousticness = clamp(0.95 - 0.90 * energy - 0.15 * beat_strength)
     mfcc_mean, mfcc_std = timbre(magnitude)
+    loudness = integrated_loudness(samples)
+    peak = peak_level(samples)
 
     return {
         "filePath": os.path.abspath(path),
@@ -256,6 +364,8 @@ def analyze(path: str, max_seconds: int) -> dict:
         "acousticness": round(acousticness, 3),
         "mfccMean": mfcc_mean,
         "mfccStd": mfcc_std,
+        "integratedLoudness": round(loudness, 2) if loudness is not None else None,
+        "peak": round(peak, 4),
     }
 
 

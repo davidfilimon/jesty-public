@@ -916,9 +916,9 @@ open jesty-ios/Jesty.xcodeproj       # then run on a device or simulator
 | --- | --- |
 | Auth | `POST /api/auth/login`, `/register`, `/refresh`, `/logout`, `GET /api/auth/registration` |
 | Account | `GET /api/account/profile`, `PUT …/email`, `PUT …/password`, `PUT/DELETE /api/account/avatar`, `GET /api/account/avatar/{userId}` |
-| Library | `GET /api/songs`, `POST /api/songs/scan`, `POST /api/songs/import`, `GET /api/songs/liked` |
+| Library | `GET /api/songs`, `POST /api/songs/scan`, `POST /api/songs/import`, `GET /api/songs/liked`, `GET /api/ratings`, `PUT/DELETE /api/songs/{id}/rating`, `GET /api/smart-playlists`, `GET /api/smart-playlists/{id}`, `GET /api/recap?year=` |
 | Collection covers | `GET /api/collections/covers` (state), `GET/PUT/DELETE /api/collections/library/cover` (PUT/DELETE admin), `GET/PUT/DELETE /api/collections/liked/cover` (per listener) |
-| Playback | `POST /api/songs/{id}/playback`, `GET …/stream`, `POST …/played`, `POST …/listened` |
+| Playback | `POST /api/songs/{id}/playback` (includes ReplayGain `gainDb`), `GET …/stream`, `POST …/played`, `POST …/listened` |
 | Playlists | `GET/POST /api/playlists`, `GET/DELETE /api/playlists/{id}`, `…/visibility`, `…/songs/{songId}`, `…/members`, `…/cover` |
 | Home | `GET /api/home?preset=&familiarity=&hideRecent=&likedArtistsOnly=&genre=&yearFrom=&yearTo=&energy=&valence=&refresh=` |
 | Messages | `GET /api/messages/threads`, `GET /api/messages?withUserId=`, `POST /api/messages`, `POST /api/messages/read`, `GET /api/messages/unread`, `GET /api/messages/{id}/playlist`, `POST /api/messages/{id}/playlist/copy`, `GET /api/messages/{id}/playlist/cover` |

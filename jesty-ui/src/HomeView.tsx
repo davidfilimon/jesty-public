@@ -248,6 +248,8 @@ export function HomeView({
   onSimilarSongs,
   likedSongIds,
   onToggleLike,
+  ratings = {},
+  onRateSong,
   playlists,
   onAddToPlaylist,
   onOpenArtist,
@@ -276,6 +278,8 @@ export function HomeView({
   onSimilarSongs?: (song: Song) => void
   likedSongIds: Set<string>
   onToggleLike: (song: Song) => void
+  ratings?: Record<string, number>
+  onRateSong?: (song: Song, rating: number) => void
   playlists: PlaylistSummary[]
   onAddToPlaylist: (song: Song, playlistId: string) => void
   onOpenArtist: (artist: string) => void
@@ -812,6 +816,8 @@ export function HomeView({
           onShare={onShareSong}
           onToggleLike={onToggleLike}
           isLiked={likedSongIds.has(songMenu.song.id)}
+          rating={ratings[songMenu.song.id] ?? 0}
+          onRate={onRateSong}
           playlists={playlists}
           onAddToPlaylist={onAddToPlaylist}
           onMoreLikeThis={(song) => onRecommendationFeedback(song, 'more')}

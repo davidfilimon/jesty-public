@@ -228,6 +228,54 @@ export interface PlaybackTicket {
   streamUrl: string
   ticket?: string
   expiresAt: string
+  /** ReplayGain-style volume adjustment in dB from the analysed loudness. */
+  gainDb?: number | null
+}
+
+export interface SongRatingInfo {
+  songId: string
+  rating: number
+}
+
+export interface SmartPlaylistSummary {
+  id: string
+  name: string
+  description: string
+  songCount: number
+}
+
+export interface SmartPlaylistDetails extends SmartPlaylistSummary {
+  songs: Song[]
+}
+
+export interface RecapSong {
+  song: Song
+  playCount: number
+  listeningSeconds: number
+}
+
+export interface RecapArtist {
+  name: string
+  playCount: number
+  listeningSeconds: number
+}
+
+export interface RecapGenre {
+  name: string
+  playCount: number
+}
+
+export interface YearRecap {
+  year: number
+  totalPlays: number
+  completedPlays: number
+  listeningSeconds: number
+  uniqueSongs: number
+  uniqueArtists: number
+  monthlyPlays: number[]
+  topSongs: RecapSong[]
+  topArtists: RecapArtist[]
+  topGenres: RecapGenre[]
 }
 
 // MARK: - Listening parties
@@ -1687,6 +1735,42 @@ export function startServerUpdate(accessToken: string): Promise<{ message?: stri
 
 export function getLikedSongs(accessToken: string): Promise<Song[]> {
   return request('/api/songs/liked', authorizedRequest(accessToken))
+}
+
+export function getRatings(accessToken: string): Promise<SongRatingInfo[]> {
+  return request('/api/ratings', authorizedRequest(accessToken))
+}
+
+export function rateSong(accessToken: string, songId: string, rating: number): Promise<void> {
+  return request(`/api/songs/${encodeURIComponent(songId)}/rating`, {
+    ...jsonRequest('PUT', { rating }, accessToken),
+  })
+}
+
+export function clearRating(accessToken: string, songId: string): Promise<void> {
+  return request(`/api/songs/${encodeURIComponent(songId)}/rating`, {
+    ...authorizedRequest(accessToken),
+    method: 'DELETE',
+  })
+}
+
+export function getSmartPlaylists(accessToken: string): Promise<SmartPlaylistSummary[]> {
+  return request('/api/smart-playlists', authorizedRequest(accessToken))
+}
+
+export function getSmartPlaylist(
+  accessToken: string,
+  playlistId: string,
+): Promise<SmartPlaylistDetails> {
+  return request(
+    `/api/smart-playlists/${encodeURIComponent(playlistId)}`,
+    authorizedRequest(accessToken),
+  )
+}
+
+export function getRecap(accessToken: string, year?: number): Promise<YearRecap> {
+  const query = year ? `?year=${year}` : ''
+  return request(`/api/recap${query}`, authorizedRequest(accessToken))
 }
 
 export function getPlaylists(accessToken: string): Promise<PlaylistSummary[]> {

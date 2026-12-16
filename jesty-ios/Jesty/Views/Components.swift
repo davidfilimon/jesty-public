@@ -617,6 +617,32 @@ struct SongContextMenuContent: View {
             )
         }
 
+        Menu {
+            ForEach(1...5, id: \.self) { stars in
+                Button {
+                    Task { await library.setRating(stars, for: song, session: session) }
+                } label: {
+                    Label(
+                        String(repeating: "★", count: stars),
+                        systemImage: library.rating(for: song) == stars ? "checkmark" : "star"
+                    )
+                }
+            }
+            if library.rating(for: song) > 0 {
+                Button(role: .destructive) {
+                    Task { await library.setRating(0, for: song, session: session) }
+                } label: {
+                    Label("Clear rating", systemImage: "xmark")
+                }
+            }
+        } label: {
+            let current = library.rating(for: song)
+            Label(
+                current > 0 ? "Rating: \(current)/5" : "Rate",
+                systemImage: current > 0 ? "star.fill" : "star"
+            )
+        }
+
         if !library.playlists.isEmpty {
             Menu {
                 ForEach(library.playlists) { playlist in

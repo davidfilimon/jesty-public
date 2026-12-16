@@ -986,6 +986,45 @@ struct JestyAPI {
         _ = try await send("/api/songs/\(songId.uuidString)/like", method: "DELETE", token: token)
     }
 
+    func ratings(token: String) async throws -> [SongRatingInfo] {
+        let data = try await send("/api/ratings", token: token)
+        return try JestyJSON.decoder.decode([SongRatingInfo].self, from: data)
+    }
+
+    func rateSong(songId: UUID, rating: Int, token: String) async throws {
+        let body = try JSONEncoder().encode(["rating": rating])
+        _ = try await send(
+            "/api/songs/\(songId.uuidString)/rating",
+            method: "PUT",
+            token: token,
+            body: body
+        )
+    }
+
+    func clearRating(songId: UUID, token: String) async throws {
+        _ = try await send(
+            "/api/songs/\(songId.uuidString)/rating",
+            method: "DELETE",
+            token: token
+        )
+    }
+
+    func smartPlaylists(token: String) async throws -> [SmartPlaylistSummary] {
+        let data = try await send("/api/smart-playlists", token: token)
+        return try JestyJSON.decoder.decode([SmartPlaylistSummary].self, from: data)
+    }
+
+    func smartPlaylist(id: String, token: String) async throws -> SmartPlaylistDetails {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let data = try await send("/api/smart-playlists/\(encoded)", token: token)
+        return try JestyJSON.decoder.decode(SmartPlaylistDetails.self, from: data)
+    }
+
+    func recap(year: Int, token: String) async throws -> YearRecap {
+        let data = try await send("/api/recap?year=\(year)", token: token)
+        return try JestyJSON.decoder.decode(YearRecap.self, from: data)
+    }
+
     func addSongToPlaylist(
         playlistId: UUID,
         songId: UUID,

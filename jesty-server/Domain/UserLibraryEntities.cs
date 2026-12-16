@@ -46,6 +46,17 @@ public sealed class LikedSong
     public DateTimeOffset LikedAt { get; set; }
 }
 
+/// <summary>A 1–5 star rating a listener gave a song. One row per listener and track.</summary>
+public sealed class SongRating
+{
+    public Guid UserId { get; set; }
+    public UserAccount User { get; set; } = null!;
+    public Guid SongId { get; set; }
+    public Song Song { get; set; } = null!;
+    public int Rating { get; set; }
+    public DateTimeOffset RatedAt { get; set; }
+}
+
 /// <summary>
 /// A custom image for one of the fixed collections. The shared library cover is
 /// stored with an empty user id so every listener sees it; the liked cover is

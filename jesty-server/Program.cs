@@ -109,6 +109,8 @@ builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();
 builder.Services.AddScoped<RecommendationService>();
+builder.Services.AddScoped<SmartPlaylistService>();
+builder.Services.AddScoped<RecapService>();
 builder.Services.AddSingleton<ScrobbleQueue>();
 builder.Services.AddHttpClient(ListenBrainzScrobbler.ClientName, client =>
 {
@@ -1918,7 +1920,14 @@ app.MapPost("/api/songs/{id:guid}/playback", async (
         return Results.NotFound();
     }
 
+    var features = await database.SongFeatures
+        .AsNoTracking()
+        .SingleOrDefaultAsync(item => item.SongId == id, cancellationToken);
     var (token, response) = playbackTokens.CreateTicket(userId.Value, id);
+    response = response with
+    {
+        GainDb = LoudnessNormalizer.GainDb(features?.IntegratedLoudness, features?.Peak)
+    };
     context.Response.Cookies.Append(
         PlaybackTokenService.CookieName(id),
         token,
@@ -2003,6 +2012,104 @@ app.MapDelete("/api/songs/{id:guid}/like", async (
 
     await library.UnlikeSongAsync(userId.Value, id, cancellationToken);
     return Results.NoContent();
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/ratings", async (
+    ClaimsPrincipal user,
+    UserLibraryService library,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    return userId is null
+        ? Results.Unauthorized()
+        : Results.Ok(await library.GetRatingsAsync(userId.Value, cancellationToken));
+}).RequireAuthorization("UserAccess");
+
+app.MapPut("/api/songs/{id:guid}/rating", async (
+    Guid id,
+    RateSongRequest request,
+    ClaimsPrincipal user,
+    UserLibraryService library,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (request.Rating is < 1 or > 5)
+    {
+        return Results.BadRequest(new { error = "A rating must be between 1 and 5." });
+    }
+
+    return await library.RateSongAsync(userId.Value, id, request.Rating, cancellationToken)
+        ? Results.NoContent()
+        : Results.NotFound();
+}).RequireAuthorization("UserAccess");
+
+app.MapDelete("/api/songs/{id:guid}/rating", async (
+    Guid id,
+    ClaimsPrincipal user,
+    UserLibraryService library,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    await library.ClearRatingAsync(userId.Value, id, cancellationToken);
+    return Results.NoContent();
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/smart-playlists", async (
+    ClaimsPrincipal user,
+    SmartPlaylistService smartPlaylists,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    return userId is null
+        ? Results.Unauthorized()
+        : Results.Ok(await smartPlaylists.GetSummariesAsync(userId.Value, null, cancellationToken));
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/smart-playlists/{id}", async (
+    string id,
+    ClaimsPrincipal user,
+    SmartPlaylistService smartPlaylists,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var playlist = await smartPlaylists.GetAsync(userId.Value, id, null, cancellationToken);
+    return playlist is null ? Results.NotFound() : Results.Ok(playlist);
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/recap", async (
+    int? year,
+    ClaimsPrincipal user,
+    RecapService recap,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var selectedYear = year ?? DateTimeOffset.UtcNow.Year;
+    if (selectedYear is < 2000 or > 2100)
+    {
+        return Results.BadRequest(new { error = "The year is out of range." });
+    }
+
+    return Results.Ok(await recap.GetAsync(userId.Value, selectedYear, cancellationToken));
 }).RequireAuthorization("UserAccess");
 
 app.MapGet("/api/playlists", async (

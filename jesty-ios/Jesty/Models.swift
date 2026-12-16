@@ -217,6 +217,90 @@ struct PlaybackTicket: Codable {
     let streamUrl: String
     let expiresAt: Date
     let ticket: String?
+    /// ReplayGain-style volume adjustment in dB from the analysed loudness.
+    let gainDb: Double?
+}
+
+// MARK: - Ratings, smart playlists and the year recap
+
+struct SongRatingInfo: Codable {
+    let songId: UUID
+    let rating: Int
+}
+
+struct SmartPlaylistSummary: Codable, Identifiable, Hashable {
+    let id: String
+    let name: String
+    let description: String
+    let songCount: Int
+}
+
+struct SmartPlaylistDetails: Codable, Identifiable {
+    let id: String
+    let name: String
+    let description: String
+    let songs: [Song]
+}
+
+struct RecapSong: Codable, Identifiable {
+    let song: Song
+    let playCount: Int
+    let listeningSeconds: Int
+
+    var id: UUID { song.id }
+}
+
+struct RecapArtist: Codable, Identifiable {
+    let name: String
+    let playCount: Int
+    let listeningSeconds: Int
+
+    var id: String { name }
+}
+
+struct RecapGenre: Codable, Identifiable {
+    let name: String
+    let playCount: Int
+
+    var id: String { name }
+}
+
+struct YearRecap: Codable {
+    let year: Int
+    let totalPlays: Int
+    let completedPlays: Int
+    let listeningSeconds: Int
+    let uniqueSongs: Int
+    let uniqueArtists: Int
+    let monthlyPlays: [Int]
+    let topSongs: [RecapSong]
+    let topArtists: [RecapArtist]
+    let topGenres: [RecapGenre]
+}
+
+/// Device-local playback preferences, stored in UserDefaults like the web settings.
+enum PlaybackPreferences {
+    private static let crossfadeKey = "jesty-crossfade-seconds"
+    private static let normalizeKey = "jesty-normalize-loudness"
+
+    static var crossfadeSeconds: Double {
+        get { UserDefaults.standard.object(forKey: crossfadeKey) as? Double ?? 0 }
+        set { UserDefaults.standard.set(max(0, min(12, newValue)), forKey: crossfadeKey) }
+    }
+
+    static var normalizeLoudness: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: normalizeKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: normalizeKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: normalizeKey) }
+    }
+
+    /// Linear volume for a ReplayGain-style gain in dB.
+    static func volume(for gainDb: Double?) -> Float {
+        guard normalizeLoudness, let gainDb, gainDb.isFinite else { return 1 }
+        return Float(min(1, max(0, pow(10, gainDb / 20))))
+    }
 }
 
 struct ServerSettings: Codable {

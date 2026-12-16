@@ -21,7 +21,7 @@ public sealed class AudioAnalysisService(
     private const string ProgressPrefix = "[jesty] ";
     // Bump when the script starts emitting new features: cached rows from an older
     // version are re-analysed on the next run.
-    private const string AnalyzerVersion = "2";
+    private const string AnalyzerVersion = "3";
     private static readonly TimeSpan FinishedDisplayWindow = TimeSpan.FromSeconds(60);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -436,6 +436,8 @@ public sealed class AudioAnalysisService(
             features.Acousticness = Clamp(point.Acousticness);
             features.MfccMean = Timbre(point.MfccMean);
             features.MfccStd = Timbre(point.MfccStd);
+            features.IntegratedLoudness = Loudness(point.IntegratedLoudness);
+            features.Peak = Peak(point.Peak);
             features.AnalyzedAt = now;
             features.AnalyzerVersion = AnalyzerVersion;
             imported++;
@@ -530,6 +532,16 @@ public sealed class AudioAnalysisService(
     /// <summary>Keeps a 13-coefficient timbre snapshot, dropping anything malformed.</summary>
     private static double[]? Timbre(double[]? values) =>
         values is { Length: 13 } && Array.TrueForAll(values, double.IsFinite) ? values : null;
+
+    private static double? Loudness(double? value) =>
+        value is { } loudness && double.IsFinite(loudness) && loudness is >= -70 and <= 0
+            ? Math.Round(loudness, 2)
+            : null;
+
+    private static double? Peak(double? value) =>
+        value is { } peak && double.IsFinite(peak) && peak is >= 0 and <= 4
+            ? Math.Round(peak, 4)
+            : null;
 
     private sealed record AnalysisProgress(int Processed, int Total);
 

@@ -914,6 +914,73 @@ public sealed class UserLibraryService(MusicDbContext database)
         await database.SaveChangesAsync(cancellationToken);
     }
 
+    public Task<SongRatingInfo[]> GetRatingsAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default) =>
+        database.SongRatings
+            .AsNoTracking()
+            .Where(rating => rating.UserId == userId)
+            .OrderByDescending(rating => rating.RatedAt)
+            .Select(rating => new SongRatingInfo(rating.SongId, rating.Rating))
+            .ToArrayAsync(cancellationToken);
+
+    public async Task<bool> RateSongAsync(
+        Guid userId,
+        Guid songId,
+        int ratingValue,
+        CancellationToken cancellationToken = default)
+    {
+        if (ratingValue is < 1 or > 5)
+        {
+            throw new ArgumentOutOfRangeException(nameof(ratingValue), "A rating must be between 1 and 5.");
+        }
+
+        var songExists = await database.Songs.AnyAsync(song => song.Id == songId, cancellationToken);
+        if (!songExists)
+        {
+            return false;
+        }
+
+        var rating = await database.SongRatings.SingleOrDefaultAsync(
+            item => item.UserId == userId && item.SongId == songId,
+            cancellationToken);
+        if (rating is null)
+        {
+            database.SongRatings.Add(new SongRating
+            {
+                UserId = userId,
+                SongId = songId,
+                Rating = ratingValue,
+                RatedAt = DateTimeOffset.UtcNow
+            });
+        }
+        else
+        {
+            rating.Rating = ratingValue;
+            rating.RatedAt = DateTimeOffset.UtcNow;
+        }
+
+        await database.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    public async Task ClearRatingAsync(
+        Guid userId,
+        Guid songId,
+        CancellationToken cancellationToken = default)
+    {
+        var rating = await database.SongRatings.SingleOrDefaultAsync(
+            item => item.UserId == userId && item.SongId == songId,
+            cancellationToken);
+        if (rating is null)
+        {
+            return;
+        }
+
+        database.SongRatings.Remove(rating);
+        await database.SaveChangesAsync(cancellationToken);
+    }
+
     private Task<Song[]> LoadSongsAsync(Guid playlistId, CancellationToken cancellationToken) =>
         database.PlaylistSongs
             .AsNoTracking()

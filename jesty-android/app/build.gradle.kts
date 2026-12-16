@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
-val jestyVersionName: String = System.getenv("JESTY_VERSION_NAME") ?: "1.0"
-val jestyVersionCode: Int = System.getenv("JESTY_VERSION_CODE")?.toIntOrNull() ?: 1
+val jestyVersionName: String = System.getenv("JESTY_VERSION_NAME") ?: "1.0.0"
+val jestyVersionCode: Int = System.getenv("JESTY_VERSION_CODE")?.toIntOrNull() ?: 10000
 val releaseKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
 val releaseKeystoreFile = releaseKeystorePath?.takeIf { it.isNotBlank() }?.let { file(it) }
 val hasReleaseKeystore = releaseKeystoreFile != null && releaseKeystoreFile.exists()

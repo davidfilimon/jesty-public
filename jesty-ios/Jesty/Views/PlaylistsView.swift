@@ -15,6 +15,18 @@ struct PlaylistsView: View {
     @State private var selectedShared: SharedPlaylistInfo?
     @State private var path: [PlaylistSummary] = []
 
+    /// The file types the importer accepts: the app's own JSON, plain lists,
+    /// CSV exports (Exportify and similar) and M3U/M3U8/PLS playlists.
+    private static let importTypes: [UTType] = {
+        var types: [UTType] = [.json, .plainText, .commaSeparatedText]
+        for ext in ["m3u", "m3u8", "pls"] {
+            if let type = UTType(filenameExtension: ext) {
+                types.append(type)
+            }
+        }
+        return types
+    }()
+
     /// Downloaded playlists are always merged into the server list, so they keep
     /// showing up when the server is down, when it answers with an older or
     /// partial list, or when the list comes from the on-device cache.
@@ -92,7 +104,7 @@ struct PlaylistsView: View {
             }
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.json, .plainText]
+                allowedContentTypes: Self.importTypes
             ) { result in
                 handleImport(result)
             }

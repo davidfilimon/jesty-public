@@ -3364,7 +3364,7 @@ function LibraryScreen({
                 <Icon name="upload" size={15} />
                 <span className="sr-only">Import a playlist file</span>
                 <input
-                  accept=".json,.txt,application/json,text/plain"
+                  accept=".json,.txt,.csv,.m3u,.m3u8,.pls,application/json,text/plain,text/csv,audio/x-mpegurl,audio/mpegurl,application/pls+xml"
                   aria-label="Import a playlist file"
                   className="sr-only"
                   onChange={(event) => {

@@ -62,6 +62,69 @@ describe('portable playlist files', () => {
     ])
   })
 
+  it('reads an Exportify-style CSV and keeps quoted commas', () => {
+    const csv = [
+      '"Track URI","Track Name","Artist Name(s)","Album Name","Added At"',
+      '"spotify:track:1","First Train","City Lights","Night Lines, Vol. 1","2026-01-01"',
+      '"spotify:track:2","Quiet Orbit","Soft Circuits","","2026-01-02"',
+    ].join('\n')
+
+    expect(parsePlaylistFile(csv, 'road-trip')).toEqual({
+      name: 'road-trip',
+      songs: [
+        { title: 'First Train', artist: 'City Lights', album: 'Night Lines, Vol. 1' },
+        { title: 'Quiet Orbit', artist: 'Soft Circuits', album: null },
+      ],
+    })
+  })
+
+  it('reads a semicolon-separated CSV', () => {
+    const file = parsePlaylistFile('Title;Artist\nFirst Train;City Lights\n', 'mix')
+
+    expect(file.songs).toEqual([
+      { title: 'First Train', artist: 'City Lights', album: null },
+    ])
+  })
+
+  it('reads an M3U playlist and keeps its EXTINF titles and playlist name', () => {
+    const m3u = [
+      '#EXTM3U',
+      '#PLAYLIST:Evening mix',
+      '#EXTINF:123,City Lights - First Train',
+      '/music/City Lights - First Train.mp3',
+      '#EXTINF:-1,Quiet Orbit',
+      '/music/Soft Circuits - Quiet Orbit.flac',
+    ].join('\n')
+
+    expect(parsePlaylistFile(m3u)).toEqual({
+      name: 'Evening mix',
+      songs: [
+        { title: 'First Train', artist: 'City Lights', album: null },
+        { title: 'Quiet Orbit', artist: 'Soft Circuits', album: null },
+      ],
+    })
+  })
+
+  it('reads a PLS playlist and falls back to the file name for a missing title', () => {
+    const pls = [
+      '[playlist]',
+      'NumberOfEntries=2',
+      'File1=/music/City Lights - First Train.mp3',
+      'Title1=First Train',
+      'Artist1=City Lights',
+      'File2=/music/Soft Circuits - Quiet Orbit.flac',
+      'Length2=200',
+    ].join('\n')
+
+    expect(parsePlaylistFile(pls, 'road-trip')).toEqual({
+      name: 'road-trip',
+      songs: [
+        { title: 'First Train', artist: 'City Lights', album: null },
+        { title: 'Quiet Orbit', artist: 'Soft Circuits', album: null },
+      ],
+    })
+  })
+
   it('rejects an empty file and bad JSON', () => {
     expect(() => parsePlaylistFile('  ')).toThrow('The file is empty.')
     expect(() => parsePlaylistFile('{ "songs": [')).toThrow('The file is not valid JSON.')

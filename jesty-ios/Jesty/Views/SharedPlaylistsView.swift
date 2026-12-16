@@ -146,26 +146,37 @@ struct SharedPlaylistSheet: View {
     @ViewBuilder
     private var actions: some View {
         if imported {
-            Text("Already in your playlists.")
-                .font(.footnote)
-                .foregroundStyle(Theme.secondary)
+            Label("Already in your playlists", systemImage: "checkmark.circle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.accent)
         } else {
-            HStack(spacing: 10) {
+            VStack(spacing: 10) {
                 JestyPillButton(
                     title: "Add to my library",
                     systemImage: "plus",
                     busy: busy,
-                    disabled: (details?.availableSongCount ?? info.availableSongCount) == 0
+                    disabled: (details?.availableSongCount ?? info.availableSongCount) == 0,
+                    expands: true
                 ) {
                     Task { await add() }
                 }
 
                 if dismissed {
-                    JestyPillButton(title: "Restore", systemImage: "arrow.uturn.backward", kind: .secondary) {
+                    JestyPillButton(
+                        title: "Restore to list",
+                        systemImage: "arrow.uturn.backward",
+                        kind: .secondary,
+                        expands: true
+                    ) {
                         Task { await store.restore(info.id, session: session) }
                     }
                 } else {
-                    JestyPillButton(title: "Not for me", kind: .secondary) {
+                    JestyPillButton(
+                        title: "Not for me",
+                        systemImage: "hand.thumbsdown",
+                        kind: .secondary,
+                        expands: true
+                    ) {
                         Task { await store.dismiss(info.id, session: session) }
                     }
                 }

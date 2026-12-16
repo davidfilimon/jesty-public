@@ -302,21 +302,22 @@ struct PlaylistDetailView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             PlaylistArtworkView(
                 playlistId: playlist.id,
                 hasCover: hasCover,
                 size: 190,
                 version: coverVersion + Int((details?.updatedAt ?? playlist.updatedAt).timeIntervalSince1970)
             )
-            .padding(.top, 4)
+            .shadow(color: .black.opacity(0.24), radius: 16, y: 8)
+            .padding(.top, 6)
 
             HStack(spacing: 10) {
                 JestyPillButton(
                     title: "Play all",
                     systemImage: "play.fill",
                     disabled: songs.isEmpty,
-                    iconOnly: true
+                    expands: true
                 ) {
                     guard let first = songs.first else {
                         return
@@ -329,11 +330,15 @@ struct PlaylistDetailView: View {
                     systemImage: "shuffle",
                     kind: .secondary,
                     disabled: songs.isEmpty,
-                    iconOnly: true
+                    expands: true
                 ) {
                     Task { await player.shufflePlay(songs, session: session) }
                 }
+            }
 
+            // Secondary actions keep fixed slots so the row never jumps sideways
+            // when the cover is added or removed.
+            HStack(spacing: 10) {
                 JestyPillButton(
                     title: downloadTitle,
                     systemImage: downloadIcon,
@@ -367,19 +372,28 @@ struct PlaylistDetailView: View {
                     }
                 }
 
-                JestyIconButton(
-                    systemName: isUploadingCover ? "clock" : "photo",
-                    help: "Change cover"
+                JestyPillButton(
+                    title: "Change cover",
+                    systemImage: "photo",
+                    kind: .secondary,
+                    busy: isUploadingCover,
+                    iconOnly: true
                 ) {
                     showCoverPicker = true
                 }
-                .disabled(isUploadingCover)
 
-                if hasCover {
-                    JestyIconButton(systemName: "trash", help: "Remove cover") {
-                        confirmRemoveCover = true
-                    }
+                JestyPillButton(
+                    title: "Remove cover",
+                    systemImage: "trash",
+                    kind: .secondary,
+                    disabled: !hasCover,
+                    iconOnly: true
+                ) {
+                    confirmRemoveCover = true
                 }
+                .opacity(hasCover ? 1 : 0)
+                .disabled(!hasCover)
+                .accessibilityHidden(!hasCover)
             }
         }
     }
@@ -617,10 +631,8 @@ private struct AddSongsSheet: View {
             Theme.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if !isSearching {
-                    JestySheetHeader(title: "Add songs", subtitle: "Tap a song to add it") {
-                        dismiss()
-                    }
+                JestySheetHeader(title: "Add songs", subtitle: "Tap a song to add it") {
+                    dismiss()
                 }
 
                 HStack(spacing: 10) {
@@ -641,7 +653,6 @@ private struct AddSongsSheet: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.top, isSearching ? 12 : 0)
                 .padding(.bottom, 8)
 
                 if let errorMessage {

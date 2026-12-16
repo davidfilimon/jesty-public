@@ -145,24 +145,27 @@ struct PlaylistArtworkView: View {
                 image = nil
                 return
             }
-            // A new version means the playlist changed elsewhere: drop the cached
-            // image so the fresh cover is fetched, but keep showing the old one
-            // until the new one arrives. Only react to a real change, so the disk
-            // cache survives the first appearance of every row.
-            if let previous = appliedVersion, previous != version {
-                ArtworkStore.shared.clearPlaylistCover(playlistId)
-            }
+            // A new version means the playlist changed elsewhere. Fetch the fresh
+            // cover in the background but keep showing the cached one until the
+            // new image arrives: wiping the cache first made covers vanish for
+            // good whenever the refresh failed or the row was cancelled.
+            let refresh = appliedVersion.map { $0 != version } ?? false
             appliedVersion = version
-            if let cached = ArtworkStore.shared.cachedPlaylist(playlistId) {
+            if !refresh, let cached = ArtworkStore.shared.cachedPlaylist(playlistId) {
                 image = cached
                 return
             }
-            if let disk = await ArtworkStore.shared.cachedPlaylistOnDisk(playlistId) {
+            if image == nil,
+               let disk = await ArtworkStore.shared.cachedPlaylistOnDisk(playlistId) {
                 guard !Task.isCancelled else { return }
                 image = disk
-                return
             }
-            let loaded = await ArtworkStore.shared.playlistImage(for: playlistId, session: session)
+            let loaded = await ArtworkStore.shared.playlistImage(
+                for: playlistId,
+                session: session,
+                revision: version,
+                forceRefresh: refresh
+            )
             guard !Task.isCancelled else {
                 return
             }

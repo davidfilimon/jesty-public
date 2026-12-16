@@ -38,8 +38,15 @@ struct HomeView: View {
     /// Downloaded playlists stay visible when the server is unreachable, like
     /// the Playlists tab does.
     private var homePlaylists: [PlaylistSummary] {
-        let downloaded = offline.playlists.map(\.summary)
-        let downloadedIds = Set(downloaded.map(\.id))
+        // Prefer the server's metadata for downloaded playlists so a cover added
+        // after the download shows up without waiting for the offline sync.
+        let serverById = Dictionary(
+            uniqueKeysWithValues: library.playlists.map { ($0.id, $0) }
+        )
+        let downloaded = offline.playlists.map { record in
+            serverById[record.id] ?? record.summary
+        }
+        let downloadedIds = Set(offline.playlists.map(\.id))
         return downloaded + library.playlists.filter { !downloadedIds.contains($0.id) }
     }
 

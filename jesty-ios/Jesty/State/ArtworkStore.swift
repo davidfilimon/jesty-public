@@ -77,6 +77,7 @@ final class ArtworkStore: ObservableObject {
     private var songTasks: [UUID: Task<UIImage?, Never>] = [:]
     private var fullImageTasks: [UUID: Task<UIImage?, Never>] = [:]
     private var playlistTasks: [UUID: Task<UIImage?, Never>] = [:]
+    private var playlistTaskRevision: [UUID: Int] = [:]
     private var avatarTasks: [UUID: Task<UIImage?, Never>] = [:]
     private var prefetchTask: Task<Void, Never>?
     private var avatarFetchedAt: [UUID: Date] = [:]
@@ -285,6 +286,9 @@ final class ArtworkStore: ObservableObject {
     func clearPlaylistCover(_ id: UUID) {
         playlistCache.removeObject(forKey: id.uuidString as NSString)
         playlistFetchedAt[id] = nil
+        playlistTasks[id]?.cancel()
+        playlistTasks[id] = nil
+        playlistTaskRevision[id] = nil
         Self.removeDisk("playlist", id)
     }
 
@@ -333,21 +337,42 @@ final class ArtworkStore: ObservableObject {
         return image
     }
 
-    func playlistImage(for id: UUID, session: Session) async -> UIImage? {
-        if let fresh = freshPlaylist(id) {
+    func playlistImage(
+        for id: UUID,
+        session: Session,
+        revision: Int = 0,
+        forceRefresh: Bool = false
+    ) async -> UIImage? {
+        if !forceRefresh, let fresh = freshPlaylist(id) {
             return fresh
         }
-        if let task = playlistTasks[id] {
+        if let task = playlistTasks[id], playlistTaskRevision[id] == revision {
             return await task.value
         }
+        // A newer cover version supersedes a fetch of the previous one.
+        if playlistTaskRevision[id] != revision {
+            playlistTasks[id]?.cancel()
+            playlistTasks[id] = nil
+        }
 
-        let task = Task<UIImage?, Never> {
+        let task = Task<UIImage?, Never> { [weak self] in
             do {
                 let data = try await session.authorized { api, token in
-                    try await api.playlistCover(playlistId: id, token: token)
+                    try await api.playlistCover(
+                        playlistId: id,
+                        token: token,
+                        revision: forceRefresh ? revision : nil
+                    )
+                }
+                guard !Task.isCancelled else {
+                    return nil
                 }
                 let image = await Self.decodeThumbnail(data, size: CGSize(width: 512, height: 512))
-                if let image {
+                guard !Task.isCancelled else {
+                    return nil
+                }
+                // Do not let a slow old request overwrite the newer cover on disk.
+                if let image, self?.playlistTaskRevision[id] == revision {
                     Self.writeDisk("playlist", id, image: image)
                 }
                 return image
@@ -356,11 +381,15 @@ final class ArtworkStore: ObservableObject {
             }
         }
         playlistTasks[id] = task
+        playlistTaskRevision[id] = revision
         let image = await task.value
-        playlistTasks[id] = nil
-        if let image {
-            playlistCache.setObject(image, forKey: id.uuidString as NSString)
-            playlistFetchedAt[id] = Date()
+        if playlistTaskRevision[id] == revision {
+            playlistTasks[id] = nil
+            playlistTaskRevision[id] = nil
+            if let image {
+                playlistCache.setObject(image, forKey: id.uuidString as NSString)
+                playlistFetchedAt[id] = Date()
+            }
         }
         return image
     }

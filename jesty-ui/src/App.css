@@ -1101,7 +1101,7 @@ label {
 .shared-playlists__list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1110,13 +1110,29 @@ label {
 .shared-playlist {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 4px;
-  border-radius: 10px;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .shared-playlist:hover {
+  border-color: var(--line-strong);
   background: var(--surface-hover);
+}
+
+.shared-playlist__art {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 .shared-playlist__text {
@@ -1145,7 +1161,7 @@ label {
   width: min(100%, 560px);
   max-height: min(84vh, 680px);
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .shared-dialog__list,
@@ -1154,33 +1170,54 @@ label {
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   overflow-y: auto;
 }
 
 .shared-dialog__head {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .shared-dialog__head strong {
-  font-size: 16px;
+  font-size: 17px;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
 }
 
 .shared-dialog__head span {
-  display: block;
-  margin-top: 2px;
-  color: var(--text-muted);
-  font-size: 12px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
 }
 
+/* Both decisions are buttons of equal width on a stable row, so replacing
+   "Not for me" with "Restore to suggestions" never reshuffles the header. */
 .shared-dialog__actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: stretch;
   gap: 8px;
+}
+
+.shared-dialog__actions > button,
+.shared-dialog__actions > .shared-dialog__state {
+  flex: 1 1 180px;
+  height: 38px;
+}
+
+.shared-dialog__state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 600;
 }
 
 .dialog__note {
@@ -1204,20 +1241,31 @@ label {
 }
 
 .shared-playlist__open strong {
-  font-size: 13.5px;
+  overflow: hidden;
+  font-size: 14px;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .shared-playlist__open span {
-  color: var(--text-muted);
-  font-size: 11.5px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .shared-playlist__badge {
-  padding: 3px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
   border-radius: 999px;
   background: var(--surface-hover);
-  color: var(--text-muted);
-  font-size: 11px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
   white-space: nowrap;
 }
 
@@ -1227,15 +1275,20 @@ label {
 }
 
 .shared-playlist__add {
-  padding: 6px 12px;
-  font-size: 12px;
+  height: 32px;
+  flex: none;
+  padding: 0 16px;
+  font-size: 12.5px;
 }
 
 .shared-tracks {
   display: flex;
   flex-direction: column;
   margin: 0;
-  padding: 0;
+  padding: 2px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
   list-style: none;
 }
 
@@ -1243,7 +1296,7 @@ label {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 4px;
+  padding: 9px 2px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -3861,33 +3914,40 @@ button,
 .playlist-picker__menu {
   position: absolute;
   z-index: 16;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
   display: flex;
-  min-width: 190px;
-  max-height: 240px;
+  min-width: 210px;
+  max-height: 260px;
   flex-direction: column;
+  gap: 2px;
   overflow-y: auto;
-  padding: 5px;
+  padding: 6px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--surface-elevated);
   box-shadow: var(--shadow-dialog);
 }
 
 .playlist-picker__menu button {
-  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   background: none;
-  font-size: 13px;
+  color: var(--text);
+  font-size: 13.5px;
   text-align: left;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .playlist-picker__menu button:hover {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--surface-hover);
+  color: var(--accent);
 }
 
 /* A menu opened on a row near the bottom of the window flips above its trigger

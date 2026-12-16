@@ -36,6 +36,9 @@ struct JestyPillButton: View {
     /// Icon-only buttons are used where a row of labels would be squeezed into
     /// a single clipped letter. The title still becomes the accessibility label.
     var iconOnly = false
+    /// Stretches the pill to the width the parent offers, so stacked actions in a
+    /// sheet line up instead of each having its own length.
+    var expands = false
     let action: () -> Void
 
     private var foreground: Color {
@@ -77,6 +80,7 @@ struct JestyPillButton: View {
             }
             .foregroundStyle(foreground)
             .padding(.horizontal, iconOnly ? 0 : 18)
+            .frame(maxWidth: expands && !iconOnly ? .infinity : nil)
             .frame(width: iconOnly ? 40 : nil, height: 40)
             .background(background, in: Capsule())
             .overlay(

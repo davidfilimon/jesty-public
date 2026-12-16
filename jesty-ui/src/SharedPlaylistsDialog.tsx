@@ -42,7 +42,7 @@ export function SharedPlaylistsDialog({
   const [selectedId, setSelectedId] = useState<string | null>(initialId)
   const [details, setDetails] = useState<SharedPlaylistDetails | null>(null)
   const [loadingDetails, setLoadingDetails] = useState(Boolean(initialId))
-  const [busy, setBusy] = useState('')
+  const [busy, setBusy] = useState<{ id: string; kind: 'add' | 'dismiss' | 'restore' } | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -113,7 +113,7 @@ export function SharedPlaylistsDialog({
 
   async function add(item: SharedPlaylistDetails | SharedPlaylistInfo) {
     if (busy) return
-    setBusy('add')
+    setBusy({ id: item.id, kind: 'add' })
     setError('')
     setNotice('')
     try {
@@ -124,29 +124,30 @@ export function SharedPlaylistsDialog({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not add that playlist.')
     } finally {
-      setBusy('')
+      setBusy(null)
     }
   }
 
   async function dismiss(item: SharedPlaylistDetails | SharedPlaylistInfo) {
     if (busy) return
-    setBusy('dismiss')
+    setBusy({ id: item.id, kind: 'dismiss' })
     setError('')
     setNotice('')
     try {
       await withAccessToken((token) => dismissSharedPlaylist(token, item.id))
       patchPlaylist(item.id, { dismissed: true })
+      setNotice('Hidden from your suggestions.')
       onChanged()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not hide that playlist.')
     } finally {
-      setBusy('')
+      setBusy(null)
     }
   }
 
   async function restore(item: SharedPlaylistDetails | SharedPlaylistInfo) {
     if (busy) return
-    setBusy('restore')
+    setBusy({ id: item.id, kind: 'restore' })
     setError('')
     setNotice('')
     try {
@@ -157,7 +158,7 @@ export function SharedPlaylistsDialog({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not restore that playlist.')
     } finally {
-      setBusy('')
+      setBusy(null)
     }
   }
 
@@ -205,51 +206,61 @@ export function SharedPlaylistsDialog({
             {details && (
               <>
                 <div className="shared-dialog__head">
-                  <div>
-                    <strong>{details.name}</strong>
-                    <span>
-                      {details.peerName} · {details.availableSongCount} of {details.songCount} songs copied
+                  <strong>{details.name}</strong>
+                  <span>
+                    {details.peerName} · {details.availableSongCount} of {details.songCount} songs copied
+                  </span>
+                </div>
+
+                <div className="shared-dialog__actions">
+                  {details.imported && details.localPlaylistId ? (
+                    <button
+                      className="primary-button"
+                      type="button"
+                      onClick={() => onOpenPlaylist(details.localPlaylistId ?? '')}
+                    >
+                      <Icon name="play" size={14} />
+                      Open playlist
+                    </button>
+                  ) : details.imported ? (
+                    <span className="shared-dialog__state">
+                      <Icon name="check" size={14} />
+                      Already in your playlists
                     </span>
-                  </div>
-                  <div className="shared-dialog__actions">
-                    {details.imported && details.localPlaylistId ? (
-                      <button
-                        className="primary-button"
-                        type="button"
-                        onClick={() => onOpenPlaylist(details.localPlaylistId ?? '')}
-                      >
-                        Open playlist
-                      </button>
-                    ) : (
-                      <button
-                        className="primary-button"
-                        type="button"
-                        disabled={Boolean(busy) || details.availableSongCount === 0}
-                        onClick={() => void add(details)}
-                      >
-                        {busy === 'add' ? 'Adding…' : 'Add to my library'}
-                      </button>
-                    )}
-                    {!details.imported && (details.dismissed ? (
-                      <button
-                        className="text-button"
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={() => void restore(details)}
-                      >
-                        {busy === 'restore' ? 'Restoring…' : 'Restore to suggestions'}
-                      </button>
-                    ) : (
-                      <button
-                        className="text-button"
-                        type="button"
-                        disabled={Boolean(busy)}
-                        onClick={() => void dismiss(details)}
-                      >
-                        {busy === 'dismiss' ? 'Hiding…' : 'Not for me'}
-                      </button>
-                    ))}
-                  </div>
+                  ) : (
+                    <button
+                      className="primary-button"
+                      type="button"
+                      disabled={Boolean(busy) || details.availableSongCount === 0}
+                      onClick={() => void add(details)}
+                    >
+                      <Icon name="plus" size={14} />
+                      {busy?.id === details.id && busy.kind === 'add' ? 'Adding…' : 'Add to my library'}
+                    </button>
+                  )}
+                  {!details.imported && (details.dismissed ? (
+                    <button
+                      className="dialog-secondary"
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => void restore(details)}
+                    >
+                      {busy?.id === details.id && busy.kind === 'restore'
+                        ? 'Restoring…'
+                        : 'Restore to suggestions'}
+                    </button>
+                  ) : (
+                    <button
+                      className="dialog-secondary"
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => void dismiss(details)}
+                    >
+                      {busy?.id === details.id && busy.kind === 'dismiss'
+                        ? 'Hiding…'
+                        : 'Not for me'}
+                    </button>
+                  ))}
                 </div>
 
                 {details.availableSongCount === 0 && (
@@ -294,6 +305,9 @@ export function SharedPlaylistsDialog({
             <ul className="shared-playlists__list">
               {visiblePlaylists.map((item) => (
                 <li key={item.id} className="shared-playlist">
+                  <span className="shared-playlist__art" aria-hidden="true">
+                    <Icon name="music" size={16} />
+                  </span>
                   <button
                     className="shared-playlist__open"
                     type="button"
@@ -305,7 +319,10 @@ export function SharedPlaylistsDialog({
                     </span>
                   </button>
                   {item.imported ? (
-                    <span className="shared-playlist__badge shared-playlist__badge--added">Added</span>
+                    <span className="shared-playlist__badge shared-playlist__badge--added">
+                      <Icon name="check" size={12} />
+                      Added
+                    </span>
                   ) : (
                     <button
                       className="primary-button shared-playlist__add"
@@ -313,7 +330,7 @@ export function SharedPlaylistsDialog({
                       disabled={Boolean(busy) || item.availableSongCount === 0}
                       onClick={() => void add(item)}
                     >
-                      {busy === 'add' ? 'Adding…' : 'Add'}
+                      {busy?.id === item.id && busy.kind === 'add' ? 'Adding…' : 'Add'}
                     </button>
                   )}
                 </li>

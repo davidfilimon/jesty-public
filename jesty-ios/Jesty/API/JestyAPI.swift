@@ -334,8 +334,12 @@ struct JestyAPI {
         try await send("/api/songs/\(songId.uuidString)/cover", token: token)
     }
 
-    func playlistCover(playlistId: UUID, token: String) async throws -> Data {
-        try await send("/api/playlists/\(playlistId.uuidString)/cover", token: token)
+    func playlistCover(playlistId: UUID, token: String, revision: Int? = nil) async throws -> Data {
+        var path = "/api/playlists/\(playlistId.uuidString)/cover"
+        if let revision {
+            path += "?v=\(revision)"
+        }
+        return try await send(path, token: token)
     }
 
     func activity(token: String) async throws -> [ActivityUser] {

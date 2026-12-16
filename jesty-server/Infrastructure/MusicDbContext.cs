@@ -117,6 +117,9 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
                 .HasColumnName("avatar_content_type")
                 .HasColumnType("character varying(64)");
             entity.Property(user => user.AvatarData).HasColumnName("avatar_data");
+            entity.Property(user => user.ListenBrainzToken)
+                .HasColumnName("listenbrainz_token")
+                .HasColumnType("character varying(200)");
         });
         modelBuilder.Entity<RefreshToken>(entity =>
         {

@@ -1037,6 +1037,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("last_seen_at");
 
+                    b.Property<string>("ListenBrainzToken")
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("listenbrainz_token");
+
                     b.Property<DateTimeOffset?>("LockoutEnd")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("lockout_end");

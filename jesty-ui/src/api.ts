@@ -1270,6 +1270,10 @@ export function changeAccountPassword(
   )
 }
 
+export interface ScrobblingSettings {
+  listenBrainzConnected: boolean
+}
+
 export function getSessions(accessToken: string): Promise<SessionInfo[]> {
   return request('/api/auth/sessions', authorizedRequest(accessToken))
 }
@@ -1279,6 +1283,20 @@ export function revokeSession(accessToken: string, id: string): Promise<void> {
     ...authorizedRequest(accessToken),
     method: 'DELETE',
   })
+}
+
+export function getScrobbling(accessToken: string): Promise<ScrobblingSettings> {
+  return request('/api/account/scrobbling', authorizedRequest(accessToken))
+}
+
+export function updateScrobbling(
+  accessToken: string,
+  listenBrainzToken: string | null,
+): Promise<ScrobblingSettings> {
+  return request(
+    '/api/account/scrobbling',
+    jsonRequest('PUT', { listenBrainzToken }, accessToken),
+  )
 }
 
 export async function logout(refreshToken: string): Promise<void> {

@@ -20,7 +20,10 @@ namespace Jesty.Music.Api.Services;
 /// it with the outcome, so the data needed to evaluate the recommendations is captured
 /// even when the listener never finishes the track.
 /// </remarks>
-public sealed class RecommendationService(MusicDbContext database, IMemoryCache? cache = null)
+public sealed class RecommendationService(
+    MusicDbContext database,
+    IMemoryCache? cache = null,
+    ScrobbleQueue? scrobbles = null)
 {
     /// <summary>How many tracks the shelf asks for; the five presets share it.</summary>
     private const int RecommendationCount = 12;
@@ -152,6 +155,32 @@ public sealed class RecommendationService(MusicDbContext database, IMemoryCache?
         }
 
         await database.SaveChangesAsync(cancellationToken);
+
+        if (play.Completed == true && scrobbles is not null)
+        {
+            var song = await database.Songs
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == songId)
+                .Select(candidate => new { candidate.Title, candidate.Artist, candidate.Album })
+                .FirstOrDefaultAsync(cancellationToken);
+            var token = await database.Users
+                .AsNoTracking()
+                .Where(candidate => candidate.Id == userId)
+                .Select(candidate => candidate.ListenBrainzToken)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (song is not null && !string.IsNullOrWhiteSpace(token))
+            {
+                scrobbles.Enqueue(new ScrobbleRequest(
+                    userId,
+                    token.Trim(),
+                    string.IsNullOrWhiteSpace(song.Artist) ? "Unknown artist" : song.Artist,
+                    song.Title,
+                    song.Album,
+                    play.PlayedAt,
+                    play.DurationSeconds));
+            }
+        }
+
         return true;
     }
 

@@ -33,6 +33,10 @@ struct ProfileView: View {
     @State private var sessions: [AccountSession] = []
     @State private var sessionsError: String?
     @State private var sessionBusyId: UUID?
+    @State private var listenBrainzConnected = false
+    @State private var listenBrainzInput = ""
+    @State private var scrobblingBusy = false
+    @State private var scrobblingError: String?
 
     @State private var requireInvite = false
     @State private var settingsLoaded = false
@@ -155,6 +159,7 @@ struct ProfileView: View {
             avatarSection
             accountSection
             devicesSection
+            scrobblingSection
         case .downloads:
             offlineSection
         case .library:
@@ -672,6 +677,71 @@ struct ProfileView: View {
             sessionsError = error.localizedDescription
         }
         sessionBusyId = nil
+    }
+
+    private var scrobblingSection: some View {
+        JestySection("ListenBrainz") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(listenBrainzConnected
+                    ? "Scrobbling is on. Completed plays are sent to ListenBrainz."
+                    : "Paste your ListenBrainz user token to scrobble completed plays.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                if let scrobblingError {
+                    Text(scrobblingError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent)
+                }
+                JestyField(
+                    label: "User token",
+                    placeholder: "Paste your ListenBrainz token",
+                    text: $listenBrainzInput,
+                    secure: true
+                )
+                JestyPillButton(
+                    title: listenBrainzConnected ? "Update token" : "Connect",
+                    systemImage: "checkmark.circle",
+                    busy: scrobblingBusy,
+                    disabled: listenBrainzInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ) {
+                    Task { await saveListenBrainz(clear: false) }
+                }
+                if listenBrainzConnected {
+                    JestyPillButton(
+                        title: "Disconnect",
+                        kind: .secondary,
+                        disabled: scrobblingBusy
+                    ) {
+                        Task { await saveListenBrainz(clear: true) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func saveListenBrainz(clear: Bool) async {
+        scrobblingBusy = true
+        scrobblingError = nil
+        notice = nil
+        let value = listenBrainzInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let settings = try await session.authorized { api, token in
+                try await api.updateScrobbling(
+                    listenBrainzToken: clear || value.isEmpty ? nil : value,
+                    token: token
+                )
+            }
+            listenBrainzConnected = settings.listenBrainzConnected
+            if settings.listenBrainzConnected {
+                listenBrainzInput = ""
+            }
+            notice = settings.listenBrainzConnected
+                ? "ListenBrainz scrobbling is on."
+                : "ListenBrainz scrobbling is off."
+        } catch {
+            scrobblingError = error.localizedDescription
+        }
+        scrobblingBusy = false
     }
 
     private var accountSection: some View {
@@ -1463,6 +1533,9 @@ struct ProfileView: View {
             sessions = (try? await session.authorized { api, token in
                 try await api.sessions(token: token)
             }) ?? []
+            listenBrainzConnected = (try? await session.authorized { api, token in
+                try await api.scrobbling(token: token)
+            })?.listenBrainzConnected ?? false
             if fetched.role == "admin" {
                 invites = (try? await session.authorized { api, token in
                     try await api.invites(token: token)

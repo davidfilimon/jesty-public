@@ -64,6 +64,46 @@ public sealed class RecommendationServiceTests
     }
 
     [Fact]
+    public async Task CompletedPlayEnqueuesAListenBrainzScrobbleWhenTheAccountHasAToken()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        database.Users.Add(new UserAccount
+        {
+            Id = userId,
+            Username = "listener",
+            Email = "listener@example.com",
+            PasswordHash = "hash",
+            CreatedAt = DateTimeOffset.UtcNow,
+            ListenBrainzToken = " token-123 "
+        });
+        var song = AddSong(
+            database,
+            "First Train",
+            "City Lights",
+            durationSeconds: 240,
+            album: "Night Lines");
+        await database.SaveChangesAsync();
+
+        var queue = new ScrobbleQueue();
+        var service = new RecommendationService(database, null, queue);
+        Assert.True(await service.RecordPlayAsync(userId, song.Id));
+        Assert.True(await service.RecordResultAsync(
+            userId,
+            song.Id,
+            new PlayResultRequest(ListenedSeconds: 200, Completed: true, Skipped: false)));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await using var enumerator = queue.ReadAllAsync(timeout.Token).GetAsyncEnumerator(timeout.Token);
+        Assert.True(await enumerator.MoveNextAsync());
+        var scrobble = enumerator.Current;
+        Assert.Equal("token-123", scrobble.Token);
+        Assert.Equal("City Lights", scrobble.Artist);
+        Assert.Equal("First Train", scrobble.Title);
+        Assert.Equal("Night Lines", scrobble.Album);
+    }
+
+    [Fact]
     public async Task RecordPlayCountsAReplayInTheSameSessionOnce()
     {
         await using var database = CreateDatabase();

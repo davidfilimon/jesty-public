@@ -20,6 +20,8 @@ public sealed class UserAccount
     public Guid? CurrentSongId { get; set; }
     public string? AvatarContentType { get; set; }
     public byte[]? AvatarData { get; set; }
+    /// <summary>Per-account ListenBrainz token; null means scrobbling is off.</summary>
+    public string? ListenBrainzToken { get; set; }
     public ICollection<RefreshToken> RefreshTokens { get; } = new List<RefreshToken>();
     public ICollection<Playlist> Playlists { get; } = new List<Playlist>();
     public ICollection<LikedSong> LikedSongs { get; } = new List<LikedSong>();

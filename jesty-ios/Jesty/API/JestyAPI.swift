@@ -143,6 +143,25 @@ struct JestyAPI {
         _ = try await send("/api/auth/sessions/\(id.uuidString)", method: "DELETE", token: token)
     }
 
+    func scrobbling(token: String) async throws -> ScrobblingSettings {
+        let data = try await send("/api/account/scrobbling", token: token)
+        return try JestyJSON.decoder.decode(ScrobblingSettings.self, from: data)
+    }
+
+    func updateScrobbling(
+        listenBrainzToken: String?,
+        token: String
+    ) async throws -> ScrobblingSettings {
+        let body = try JSONEncoder().encode(UpdateScrobblingBody(listenBrainzToken: listenBrainzToken))
+        let data = try await send(
+            "/api/account/scrobbling",
+            method: "PUT",
+            token: token,
+            body: body
+        )
+        return try JestyJSON.decoder.decode(ScrobblingSettings.self, from: data)
+    }
+
     /// Revokes the refresh token server-side so it cannot be replayed after sign-out.
     func logout(refreshToken: String) async throws {
         let body = try JSONEncoder().encode(["refreshToken": refreshToken])

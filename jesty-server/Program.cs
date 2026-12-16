@@ -109,6 +109,12 @@ builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();
 builder.Services.AddScoped<RecommendationService>();
+builder.Services.AddSingleton<ScrobbleQueue>();
+builder.Services.AddHttpClient(ListenBrainzScrobbler.ClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+builder.Services.AddHostedService<ListenBrainzScrobbler>();
 builder.Services.AddScoped<ReleaseNotificationService>();
 builder.Services.AddSingleton<IPushSender, ApnsPushSender>();
 builder.Services.AddHostedService<ReleaseRefreshService>();
@@ -1396,6 +1402,56 @@ app.MapGet("/api/account/profile", async (
 
     var profile = await authentication.GetAccountProfileAsync(userId.Value, cancellationToken);
     return profile is null ? Results.NotFound() : Results.Ok(profile);
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/account/scrobbling", async (
+    ClaimsPrincipal user,
+    MusicDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var token = await database.Users
+        .AsNoTracking()
+        .Where(candidate => candidate.Id == userId.Value)
+        .Select(candidate => candidate.ListenBrainzToken)
+        .FirstOrDefaultAsync(cancellationToken);
+    return Results.Ok(new ScrobblingSettings(!string.IsNullOrWhiteSpace(token)));
+}).RequireAuthorization("UserAccess");
+
+app.MapPut("/api/account/scrobbling", async (
+    UpdateScrobblingRequest request,
+    ClaimsPrincipal user,
+    MusicDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var account = await database.Users.SingleOrDefaultAsync(
+        candidate => candidate.Id == userId.Value,
+        cancellationToken);
+    if (account is null)
+    {
+        return Results.NotFound();
+    }
+
+    var token = request.ListenBrainzToken?.Trim();
+    if (token is { Length: > 200 })
+    {
+        return Results.BadRequest(new { error = "That ListenBrainz token is too long." });
+    }
+
+    account.ListenBrainzToken = string.IsNullOrEmpty(token) ? null : token;
+    await database.SaveChangesAsync(cancellationToken);
+    return Results.Ok(new ScrobblingSettings(account.ListenBrainzToken is not null));
 }).RequireAuthorization("UserAccess");
 
 app.MapPut("/api/account/profile/email", async (

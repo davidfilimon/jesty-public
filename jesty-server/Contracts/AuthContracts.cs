@@ -48,6 +48,10 @@ public sealed record LogoutRequest(string RefreshToken);
 
 public sealed record RegistrationStatus(bool RegistrationOpen, bool RequiresInvite);
 
+public sealed record ScrobblingSettings(bool ListenBrainzConnected);
+
+public sealed record UpdateScrobblingRequest(string? ListenBrainzToken);
+
 public sealed record CreateInviteRequest(string? Note, int? ExpiresInDays, int? MaxUses = null);
 
 public sealed record InviteResponse(

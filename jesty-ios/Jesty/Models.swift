@@ -759,6 +759,14 @@ struct AccountSession: Codable, Identifiable, Hashable {
     let current: Bool
 }
 
+struct ScrobblingSettings: Codable {
+    let listenBrainzConnected: Bool
+}
+
+struct UpdateScrobblingBody: Encodable {
+    let listenBrainzToken: String?
+}
+
 /// One account as the admin list shows it.
 struct AdminUserSummary: Codable, Identifiable, Hashable {
     let id: UUID

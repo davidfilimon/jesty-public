@@ -11,6 +11,7 @@ import { LibraryLocationCard } from './LibraryLocationCard'
 import { ServerSyncCard } from './ServerSyncCard'
 import { ConnectDeviceCard } from './ConnectDeviceCard'
 import { SessionsCard } from './SessionsCard'
+import { ScrobblingCard } from './ScrobblingCard'
 
 type ProfileTab = 'account' | 'downloads' | 'library' | 'server'
 
@@ -297,6 +298,7 @@ export function ProfilePage({
                 </form>
                 </div>
                 <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
+                <ScrobblingCard withAccessToken={withAccessToken} />
               </>
             )}
 

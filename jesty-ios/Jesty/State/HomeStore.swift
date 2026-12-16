@@ -14,8 +14,30 @@ final class HomeStore: ObservableObject {
     @Published private(set) var libraryVersion = 0
 
     private var loadedFor: UUID?
+    private var hydratedFor: UUID?
+    private var inFlightLoad: Task<Void, Never>?
     /// Sent as the Home `refresh` nonce so "Refresh picks" re-rolls the shelf.
     private var refreshNonce: String?
+
+    private struct CachedHomeBox: @unchecked Sendable {
+        let data: HomeData
+    }
+
+    /// Reads the last saved Home snapshot off the main thread so a cold start
+    /// paints real shelves immediately while the fresh feed loads in the background.
+    func hydrateCache(for userId: UUID) async {
+        guard data == nil, hydratedFor != userId else {
+            return
+        }
+        hydratedFor = userId
+        let cached = await Task.detached(priority: .userInitiated) {
+            Self.readCache(userId: userId).map(CachedHomeBox.init)
+        }.value
+        guard data == nil, let cached else {
+            return
+        }
+        data = cached.data
+    }
 
     /// Rebuild the shelves the next time Home appears. A listened track changes
     /// what the recommender learned, so the cached shelf must not survive it.
@@ -27,19 +49,33 @@ final class HomeStore: ObservableObject {
         if loadedFor == session.tokens?.userId, data != nil {
             return
         }
+        if let inFlightLoad {
+            await inFlightLoad.value
+            return
+        }
         await load(session: session)
     }
 
     func load(session: Session) async {
-        guard session.tokens != nil else {
+        guard let userId = session.tokens?.userId else {
             return
         }
-        if data == nil {
-            isLoading = true
+        if let inFlightLoad {
+            await inFlightLoad.value
+            return
         }
-        await loadHome(session: session)
-        isLoading = false
-        loadedFor = session.tokens?.userId
+        let task = Task { [weak self] in
+            guard let self else { return }
+            if self.data == nil {
+                self.isLoading = true
+            }
+            await self.loadHome(session: session, userId: userId)
+            self.isLoading = false
+            self.loadedFor = userId
+        }
+        inFlightLoad = task
+        await task.value
+        inFlightLoad = nil
     }
 
     func refresh(session: Session) async {
@@ -55,6 +91,8 @@ final class HomeStore: ObservableObject {
     }
 
     func reset() {
+        inFlightLoad?.cancel()
+        inFlightLoad = nil
         data = nil
         filters = HomeFilters()
         isLoading = false
@@ -63,6 +101,7 @@ final class HomeStore: ObservableObject {
         errorMessage = nil
         notice = nil
         loadedFor = nil
+        hydratedFor = nil
         refreshNonce = nil
     }
 
@@ -174,18 +213,51 @@ final class HomeStore: ObservableObject {
         }
     }
 
-    private func loadHome(session: Session) async {
+    private func loadHome(session: Session, userId: UUID? = nil) async {
         do {
             let result = try await session.authorized { api, token in
                 try await api.home(token: token, filters: filters, refresh: refreshNonce)
             }
             data = result
             errorMessage = nil
+            if let owner = userId ?? session.tokens?.userId, filters == HomeFilters() {
+                persistCache(result, userId: owner)
+            }
         } catch {
             if data == nil {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    private nonisolated static func cacheURL(for userId: UUID) -> URL {
+        let support = (try? FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let directory = support.appendingPathComponent("Jesty", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appendingPathComponent("home-\(userId.uuidString).json")
+    }
+
+    private func persistCache(_ snapshot: HomeData, userId: UUID) {
+        let box = CachedHomeBox(data: snapshot)
+        Task.detached(priority: .utility) {
+            let url = Self.cacheURL(for: userId)
+            guard let encoded = try? JestyJSON.encoder.encode(box.data) else {
+                return
+            }
+            try? encoded.write(to: url, options: .atomic)
+        }
+    }
+
+    private nonisolated static func readCache(userId: UUID) -> HomeData? {
+        guard let raw = try? Data(contentsOf: cacheURL(for: userId)) else {
+            return nil
+        }
+        return try? JestyJSON.decoder.decode(HomeData.self, from: raw)
     }
 
     nonisolated private static func contentType(for pathExtension: String) -> String {

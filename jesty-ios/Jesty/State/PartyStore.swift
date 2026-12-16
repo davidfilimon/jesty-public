@@ -51,7 +51,11 @@ final class PartyStore: ObservableObject {
         self.session = session
         self.player = player
         self.library = library
-        Task { await restore() }
+        Task {
+            // Defer party restore slightly so Home and Library own the first handshake.
+            try? await Task.sleep(for: .milliseconds(800))
+            await restore()
+        }
     }
 
     /// Clears any local state without touching the server, used on sign-out.

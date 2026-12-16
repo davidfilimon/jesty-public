@@ -64,7 +64,11 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -132,6 +136,20 @@ fun JestyRoot(viewModel: JestyViewModel) {
     }
 }
 
+private fun formatServerHost(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "Set server"
+    return try {
+        val uri = Uri.parse(trimmed)
+        val host = uri.host
+        if (!host.isNullOrBlank()) {
+            if (uri.port > 0) "$host:${uri.port}" else host
+        } else trimmed
+    } catch (_: Exception) {
+        trimmed
+    }
+}
+
 @Composable
 fun LoginScreen(viewModel: JestyViewModel) {
     var server by remember { mutableStateOf(viewModel.serverUrl) }
@@ -140,17 +158,27 @@ fun LoginScreen(viewModel: JestyViewModel) {
     var email by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
+    var showServerEditor by remember { mutableStateOf(viewModel.serverUrl.isBlank()) }
 
     LaunchedEffect(viewModel.pendingConnectUrl, viewModel.pendingConnectInvite) {
         val url = viewModel.pendingConnectUrl
         if (!url.isNullOrBlank()) {
             server = url
+            showServerEditor = true
             val inviteCode = viewModel.pendingConnectInvite
             if (!inviteCode.isNullOrBlank()) {
                 invite = inviteCode
                 creating = true
             }
             viewModel.consumeConnectUrl()
+        }
+    }
+
+    LaunchedEffect(viewModel.authError) {
+        val err = viewModel.authError?.lowercase().orEmpty()
+        if ("server" in err || "connect" in err || "host" in err) {
+            showServerEditor = true
         }
     }
 
@@ -164,6 +192,7 @@ fun LoginScreen(viewModel: JestyViewModel) {
                     val inviteCode = uri.getQueryParameter("invite")
                     if (!url.isNullOrBlank()) {
                         server = url
+                        showServerEditor = true
                         if (!inviteCode.isNullOrBlank()) {
                             invite = inviteCode
                             creating = true
@@ -176,109 +205,251 @@ fun LoginScreen(viewModel: JestyViewModel) {
         }
     }
 
+    val fieldShape = RoundedCornerShape(8.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = JestyColors.Background,
+        unfocusedContainerColor = JestyColors.Surface,
+        focusedBorderColor = JestyColors.Accent,
+        unfocusedBorderColor = JestyColors.Line,
+        focusedTextColor = JestyColors.Text,
+        unfocusedTextColor = JestyColors.Text,
+        cursorColor = JestyColors.Accent,
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(JestyColors.Background)
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(horizontal = 24.dp, vertical = 52.dp),
+        horizontalAlignment = Alignment.Start,
     ) {
-        Spacer(Modifier.height(48.dp))
-        JestyLogo(64.dp)
-        Spacer(Modifier.height(12.dp))
-        Text("Jesty", color = JestyColors.Text, fontSize = 30.sp, fontWeight = FontWeight.Black)
-        Text("Your music, on your server.", color = JestyColors.Secondary, fontSize = 13.sp)
-        Spacer(Modifier.height(28.dp))
-        OutlinedTextField(
-            value = server,
-            onValueChange = { server = it },
-            label = { Text("Server address") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
+        JestyLogo(34.dp)
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = if (creating) "Create account" else "Sign in",
+            color = JestyColors.Text,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold,
         )
-        Spacer(Modifier.height(8.dp))
-        PillButton(
-            text = "Scan QR code",
-            secondary = true,
-            onClick = {
-                val options = ScanOptions()
-                options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                options.setPrompt("Scan the Jesty connect QR")
-                options.setBeepEnabled(false)
-                options.setOrientationLocked(false)
-                scanner.launch(options)
-            },
+        Spacer(Modifier.height(18.dp))
+
+        // Sign in / Create account segmented switcher matching desktop.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(JestyColors.Surface)
+                .border(1.dp, JestyColors.Line, RoundedCornerShape(8.dp))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(false to "Sign in", true to "Create account").forEach { (isCreate, title) ->
+                val selected = creating == isCreate
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) JestyColors.SurfaceElevated else Color.Transparent)
+                        .clickable { creating = isCreate }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = title,
+                        color = if (selected) JestyColors.Text else JestyColors.Secondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+        Text(
+            text = if (creating) "Username" else "Username or email",
+            color = JestyColors.Secondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = username,
             onValueChange = { username = it },
-            label = { Text("Username") },
+            placeholder = { Text("Your username", color = JestyColors.Muted) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
+            shape = fieldShape,
+            colors = fieldColors,
         )
+
         if (creating) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("Email", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
-                label = { Text("Email (optional)") },
+                placeholder = { Text("you@example.com", color = JestyColors.Muted) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
             )
-            Spacer(Modifier.height(10.dp))
+
+            Spacer(Modifier.height(12.dp))
+            Text("Invite code (optional)", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(6.dp))
             OutlinedTextField(
                 value = invite,
                 onValueChange = { invite = it },
-                label = { Text("Invite code (optional)") },
+                placeholder = { Text("Ask the server admin for a code", color = JestyColors.Muted) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
             )
         }
-        Spacer(Modifier.height(10.dp))
+
+        Spacer(Modifier.height(12.dp))
+        Text("Password", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
         OutlinedTextField(
             value = password,
             onValueChange = { password = it },
-            label = { Text("Password") },
+            placeholder = {
+                Text(
+                    if (creating) "At least 12 characters" else "Your password",
+                    color = JestyColors.Muted,
+                )
+            },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+            shape = fieldShape,
+            colors = fieldColors,
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (showPassword) "Hide password" else "Show password",
+                        tint = JestyColors.Secondary,
+                    )
+                }
+            },
         )
+
         viewModel.authError?.let { message ->
             Spacer(Modifier.height(10.dp))
-            Text(message, color = JestyColors.Accent, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Text(message, color = JestyColors.Accent, fontSize = 12.sp)
         }
+
         Spacer(Modifier.height(18.dp))
-        if (viewModel.signingIn) {
-            CircularProgressIndicator(color = JestyColors.Accent)
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(50))
-                    .background(JestyColors.Accent)
-                    .clickable {
-                        viewModel.updateServerUrl(server)
-                        if (creating) {
-                            viewModel.register(username, email, password, invite)
-                        } else {
-                            viewModel.login(username, password)
-                        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (viewModel.signingIn) JestyColors.Accent.copy(alpha = 0.6f) else JestyColors.Accent)
+                .clickable(enabled = !viewModel.signingIn) {
+                    viewModel.updateServerUrl(server)
+                    if (creating) {
+                        viewModel.register(username, email, password, invite)
+                    } else {
+                        viewModel.login(username, password)
                     }
-                    .padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(if (creating) "Create account" else "Sign in", color = Color.White, fontWeight = FontWeight.Bold)
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (viewModel.signingIn) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Text(
+                    text = if (creating) "Create account" else "Sign in",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = if (creating) "I already have an account" else "Create an account",
-            color = JestyColors.Secondary,
-            fontSize = 13.sp,
-            modifier = Modifier.clickable { creating = !creating },
-        )
+
+        Spacer(Modifier.height(22.dp))
+        HorizontalDivider(color = JestyColors.Line)
+        Spacer(Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Server",
+                color = JestyColors.Secondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.clickable {
+                    val options = ScanOptions()
+                    options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                    options.setPrompt("Scan the Jesty connect QR")
+                    options.setBeepEnabled(false)
+                    options.setOrientationLocked(false)
+                    scanner.launch(options)
+                },
+            ) {
+                Icon(
+                    Icons.Default.QrCodeScanner,
+                    contentDescription = null,
+                    tint = JestyColors.Accent,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text("Scan QR", color = JestyColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(JestyColors.Surface)
+                .border(1.dp, JestyColors.Line, RoundedCornerShape(8.dp))
+                .clickable { showServerEditor = !showServerEditor }
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatServerHost(server),
+                color = JestyColors.Text,
+                fontSize = 13.sp,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (showServerEditor) "Done" else "Change",
+                color = JestyColors.Secondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (showServerEditor) {
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = server,
+                onValueChange = { server = it },
+                placeholder = { Text("https://my-server.example", color = JestyColors.Muted) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                shape = fieldShape,
+                colors = fieldColors,
+            )
+        }
     }
 }
 
@@ -2024,17 +2195,31 @@ fun RadioScreen(viewModel: JestyViewModel) {
     }
 }
 
+private enum class ProfileTab(val label: String) {
+    Account("Account"),
+    Downloads("Downloads"),
+    Library("Library"),
+    Server("Server"),
+}
+
 @Composable
 fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
     val tokens = viewModel.tokens
     val context = LocalContext.current
     val profile = viewModel.accountProfile
+    val isAdmin = tokens?.role == "admin"
+    val tabs = remember(isAdmin) {
+        if (isAdmin) ProfileTab.entries else listOf(ProfileTab.Account, ProfileTab.Downloads)
+    }
+    var selectedTab by remember { mutableStateOf(ProfileTab.Account) }
+    val activeTab = if (selectedTab in tabs) selectedTab else ProfileTab.Account
+
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) viewModel.uploadAvatar(uri)
     }
     LaunchedEffect(Unit) {
         viewModel.loadAccountProfile()
-        if (tokens?.role == "admin") {
+        if (isAdmin) {
             viewModel.loadGenreLookup()
             viewModel.loadAudioAnalysis()
             viewModel.loadLibraryLocation()
@@ -2048,200 +2233,258 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        JestyTopBar(title = "Profile", subtitle = tokens?.username ?: "")
-        Card(
+        JestyTopBar(title = "Profile", subtitle = "")
+
+        // Flat horizontal identity header matching desktop & iOS.
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    UserAvatar(
-                        viewModel = viewModel,
-                        userId = profile?.userId ?: tokens?.userId,
-                        hasAvatar = profile?.hasAvatar == true,
-                        size = 52.dp,
-                        contentDescription = "Profile photo",
+            UserAvatar(
+                viewModel = viewModel,
+                userId = profile?.userId ?: tokens?.userId,
+                hasAvatar = profile?.hasAvatar == true,
+                size = 64.dp,
+                contentDescription = "Profile photo",
+            )
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = profile?.username ?: tokens?.username ?: "",
+                        color = JestyColors.Text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        maxLines = 1,
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text(tokens?.username ?: "", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(
+                        text = if (isAdmin) "Administrator" else "Member",
+                        color = if (isAdmin) JestyColors.Accent else JestyColors.Secondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (isAdmin) JestyColors.Accent.copy(alpha = 0.14f) else JestyColors.Surface)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                profile?.email?.takeIf { it.isNotBlank() }?.let { email ->
+                    Text(email, color = JestyColors.Muted, fontSize = 12.sp, maxLines = 1)
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(top = 4.dp),
+                ) {
+                    Text(
+                        text = "Change photo",
+                        color = JestyColors.Accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { avatarPicker.launch("image/*") },
+                    )
+                    if (profile?.hasAvatar == true) {
                         Text(
-                            text = if (tokens?.role == "admin") "Administrator" else "User",
+                            text = "Remove",
                             color = JestyColors.Secondary,
                             fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.clickable { viewModel.removeAvatar() },
                         )
-                        profile?.email?.takeIf { it.isNotBlank() }?.let { email ->
-                            Text(email, color = JestyColors.Secondary, fontSize = 12.sp)
-                        }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PillButton(text = "Change photo", onClick = { avatarPicker.launch("image/*") }, secondary = true)
-                    if (profile?.hasAvatar == true) {
-                        PillButton(text = "Remove", onClick = { viewModel.removeAvatar() }, secondary = true)
-                    }
-                }
-                Text("Server: ${viewModel.serverUrl}", color = JestyColors.Secondary, fontSize = 12.sp)
             }
         }
-        SectionTitle("Playback")
-        Card(
+
+        Spacer(Modifier.height(6.dp))
+
+        // Underline tab bar matching desktop & iOS.
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Normalise loudness (ReplayGain)", color = JestyColors.Text, fontSize = 14.sp)
-                        Text("Use each track's analysed loudness.", color = JestyColors.Secondary, fontSize = 11.sp)
+            tabs.forEach { item ->
+                val selected = activeTab == item
+                Column(
+                    modifier = Modifier.clickable { selectedTab = item },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = item.label,
+                        color = if (selected) JestyColors.Text else JestyColors.Secondary,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier.padding(vertical = 10.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(2.dp)
+                            .background(if (selected) JestyColors.Accent else Color.Transparent),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = JestyColors.Line)
+
+        when (activeTab) {
+            ProfileTab.Account -> {
+                ProfileSectionBlock("Account") {
+                    ProfileKeyValueRow("Username", profile?.username ?: tokens?.username ?: "—")
+                    HorizontalDivider(color = JestyColors.Line)
+                    ProfileKeyValueRow("Email", profile?.email?.takeIf { it.isNotBlank() } ?: "No email")
+                    HorizontalDivider(color = JestyColors.Line)
+                    ProfileKeyValueRow("Server", viewModel.serverUrl)
+                }
+                ProfileSectionBlock("Playback") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Normalise loudness (ReplayGain)", color = JestyColors.Text, fontSize = 14.sp)
+                            Text("Use each track's analysed loudness.", color = JestyColors.Secondary, fontSize = 12.sp)
+                        }
+                        Switch(
+                            checked = viewModel.normalizeLoudness,
+                            onCheckedChange = { viewModel.updateNormalizeLoudness(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = JestyColors.Accent,
+                            ),
+                        )
                     }
-                    Switch(
-                        checked = viewModel.normalizeLoudness,
-                        onCheckedChange = { viewModel.updateNormalizeLoudness(it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = JestyColors.Accent,
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Crossfade", color = JestyColors.Text, fontSize = 14.sp)
+                        Text(
+                            text = if (viewModel.crossfadeSeconds == 0) "Off" else "${viewModel.crossfadeSeconds} s",
+                            color = JestyColors.Secondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = viewModel.crossfadeSeconds.toFloat(),
+                        onValueChange = { viewModel.updateCrossfadeSeconds(it.roundToInt()) },
+                        valueRange = 0f..12f,
+                        steps = 11,
+                        colors = SliderDefaults.colors(
+                            thumbColor = JestyColors.Text,
+                            activeTrackColor = JestyColors.Accent,
+                            inactiveTrackColor = JestyColors.Line,
                         ),
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Crossfade: ${if (viewModel.crossfadeSeconds == 0) "Off" else "${viewModel.crossfadeSeconds} s"}",
-                    color = JestyColors.Text,
-                    fontSize = 14.sp,
-                )
-                Slider(
-                    value = viewModel.crossfadeSeconds.toFloat(),
-                    onValueChange = { viewModel.updateCrossfadeSeconds(it.roundToInt()) },
-                    valueRange = 0f..12f,
-                    steps = 11,
-                    colors = SliderDefaults.colors(
-                        thumbColor = JestyColors.Text,
-                        activeTrackColor = JestyColors.Accent,
-                        inactiveTrackColor = JestyColors.Line,
-                    ),
-                )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        DownloadsSection(viewModel)
-        Spacer(Modifier.height(14.dp))
-        DevicesSection(viewModel)
-        Spacer(Modifier.height(14.dp))
-        SessionsSection(viewModel)
-        Spacer(Modifier.height(14.dp))
-        ScrobblingSection(viewModel)
-        Spacer(Modifier.height(14.dp))
-        SectionTitle("Year in review")
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenRecap)
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Open year in review", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Your most played songs, artists and genres.", color = JestyColors.Secondary, fontSize = 12.sp)
+                ScrobblingSection(viewModel)
+                DevicesSection(viewModel)
+                SessionsSection(viewModel)
+                ProfileSectionBlock("Year in review") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenRecap)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Open year in review", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Your most played songs, artists and genres.", color = JestyColors.Secondary, fontSize = 12.sp)
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
+                    }
                 }
-                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = JestyColors.Muted)
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        SectionTitle("Updates")
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            colors = CardDefaults.cardColors(containerColor = JestyColors.Surface),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Jesty ${viewModel.currentVersionName()}",
-                    color = JestyColors.Text,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                )
-                val update = viewModel.availableUpdate
-                if (update != null) {
+                ProfileSectionBlock("Updates") {
                     Text(
-                        text = "Version ${update.version} is available.",
-                        color = JestyColors.Secondary,
-                        fontSize = 12.sp,
+                        text = "Jesty ${viewModel.currentVersionName()}",
+                        color = JestyColors.Text,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
                     )
-                    if (viewModel.updateDownloading) {
-                        LinearProgressIndicator(
-                            progress = { viewModel.updateProgress },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = JestyColors.Accent,
-                            trackColor = JestyColors.Line,
-                        )
-                    }
-                    if (viewModel.needsInstallPermission) {
+                    val update = viewModel.availableUpdate
+                    if (update != null) {
                         Text(
-                            text = "Allow Jesty to install updates in the system settings, then tap the update button again.",
+                            text = "Version ${update.version} is available.",
                             color = JestyColors.Secondary,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                         )
+                        if (viewModel.updateDownloading) {
+                            LinearProgressIndicator(
+                                progress = { viewModel.updateProgress },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = JestyColors.Accent,
+                                trackColor = JestyColors.Line,
+                            )
+                        }
+                        if (viewModel.needsInstallPermission) {
+                            Text(
+                                text = "Allow Jesty to install updates in the system settings, then tap the update button again.",
+                                color = JestyColors.Secondary,
+                                fontSize = 11.sp,
+                            )
+                            PillButton(
+                                text = "Allow app installs",
+                                onClick = {
+                                    viewModel.clearInstallPermissionPrompt()
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:${context.packageName}"),
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                },
+                                secondary = true,
+                            )
+                        }
                         PillButton(
-                            text = "Allow app installs",
-                            onClick = {
-                                viewModel.clearInstallPermissionPrompt()
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                    Uri.parse("package:${context.packageName}"),
-                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(intent)
-                            },
+                            text = if (viewModel.updateDownloading) "Downloading…" else "Download & update",
+                            onClick = { viewModel.updateAction() },
+                            icon = Icons.Default.Download,
+                            enabled = !viewModel.updateDownloading,
+                        )
+                    } else {
+                        PillButton(
+                            text = if (viewModel.updateChecking) "Checking…" else "Check for updates",
+                            onClick = { viewModel.checkForUpdates() },
                             secondary = true,
+                            enabled = !viewModel.updateChecking,
                         )
                     }
-                    PillButton(
-                        text = if (viewModel.updateDownloading) "Downloading…" else "Download & update",
-                        onClick = { viewModel.updateAction() },
-                        icon = Icons.Default.Download,
-                        enabled = !viewModel.updateDownloading,
-                    )
-                } else {
-                    PillButton(
-                        text = if (viewModel.updateChecking) "Checking…" else "Check for updates",
-                        onClick = { viewModel.checkForUpdates() },
-                        secondary = true,
-                        enabled = !viewModel.updateChecking,
-                    )
+                    ErrorNote(viewModel.updateError)
+                    NoticeNote(viewModel.updateNotice)
                 }
-                ErrorNote(viewModel.updateError)
-                NoticeNote(viewModel.updateNotice)
+            }
+
+            ProfileTab.Downloads -> {
+                DownloadsSection(viewModel)
+            }
+
+            ProfileTab.Library -> {
+                AdminLibrarySections(viewModel)
+            }
+
+            ProfileTab.Server -> {
+                AdminServerSections(viewModel)
+                AdminServerSettingsSection(viewModel)
+                AdminInvitesSection(viewModel)
+                AdminAccountsSection(viewModel)
             }
         }
-        Spacer(Modifier.height(14.dp))
-        AdminLibrarySections(viewModel)
-        Spacer(Modifier.height(14.dp))
-        AdminServerSections(viewModel)
-        Spacer(Modifier.height(14.dp))
-        AdminServerSettingsSection(viewModel)
-        Spacer(Modifier.height(14.dp))
-        AdminInvitesSection(viewModel)
-        Spacer(Modifier.height(14.dp))
-        AdminAccountsSection(viewModel)
-        Spacer(Modifier.height(18.dp))
-        PillButton(
-            text = "Sign out",
-            onClick = { viewModel.signOut() },
-            secondary = true,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Spacer(Modifier.height(24.dp))
+
+        Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)) {
+            PillButton(
+                text = "Sign out",
+                onClick = { viewModel.signOut() },
+                secondary = true,
+            )
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 

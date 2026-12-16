@@ -117,41 +117,38 @@ struct ProfileView: View {
     }
 
     private var tabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(tabs) { item in
-                    Button {
-                        withAnimation(.easeOut(duration: 0.16)) {
+        VStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 22) {
+                    ForEach(tabs) { item in
+                        let isSelected = activeTab == item
+                        Button {
                             tab = item
+                        } label: {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: item.icon)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(isSelected ? Theme.accent : Theme.muted)
+                                    Text(item.label)
+                                        .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? Theme.text : Theme.secondary)
+                                }
+                                .padding(.vertical, 10)
+
+                                Rectangle()
+                                    .fill(isSelected ? Theme.accent : .clear)
+                                    .frame(height: 2)
+                            }
+                            .contentShape(Rectangle())
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(item.label)
-                                .font(.footnote.weight(.semibold))
-                        }
-                        .foregroundStyle(activeTab == item ? Theme.accent : Theme.secondary)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule().fill(
-                                activeTab == item ? Theme.accent.opacity(0.14) : Theme.surface
-                            )
-                        )
-                        .overlay(
-                            Capsule().stroke(
-                                activeTab == item ? Theme.accent.opacity(0.6) : Theme.line,
-                                lineWidth: 0.8
-                            )
-                        )
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(activeTab == item ? .isSelected : [])
                 }
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 10)
+            divider
         }
     }
 
@@ -159,27 +156,37 @@ struct ProfileView: View {
     private func tabContent(_ tab: ProfileTab) -> some View {
         switch tab {
         case .account:
-            avatarSection
             accountSection
-            devicesSection
-            scrobblingSection
+            divider
             playbackSection
+            divider
+            scrobblingSection
+            divider
+            devicesSection
+            divider
             recapSection
         case .downloads:
             offlineSection
         case .library:
             if isAdmin {
                 importSection
+                divider
                 librarySection
+                divider
                 genreSection
+                divider
                 analysisSection
             }
         case .server:
             if isAdmin {
-                connectSection
                 updateSection
+                divider
+                connectSection
+                divider
                 serverSection
+                divider
                 invitesSection
+                divider
                 accountsSection
             }
         }
@@ -190,49 +197,59 @@ struct ProfileView: View {
             Theme.background.ignoresSafeArea()
 
             VStack(spacing: 0) {
-                JestySheetHeader(title: "Profile", subtitle: profile?.username) {
+                JestySheetHeader(title: "Profile", subtitle: nil) {
                     dismiss()
                 }
 
-                tabBar
-
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if let notice {
-                            Text(notice)
-                                .font(.caption)
-                                .foregroundStyle(Theme.accent)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if let errorMessage {
-                            Text(errorMessage)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                    VStack(alignment: .leading, spacing: 0) {
+                        avatarSection
+                            .padding(.horizontal, 20)
+                            .padding(.top, 4)
+                            .padding(.bottom, 18)
 
-                        if isLoading && profile == nil {
-                            ProgressView()
-                                .tint(Theme.accent)
-                                .frame(maxWidth: .infinity)
-                        }
+                        tabBar
 
-                        tabContent(activeTab)
+                        VStack(alignment: .leading, spacing: 20) {
+                            if let notice {
+                                Text(notice)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.accent)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            if let errorMessage {
+                                Text(errorMessage)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
 
-                        JestyPillButton(
-                            title: "Sign out",
-                            systemImage: "rectangle.portrait.and.arrow.right",
-                            kind: .danger
-                        ) {
-                            Task {
-                                await session.signOut()
-                                dismiss()
+                            if isLoading && profile == nil {
+                                ProgressView()
+                                    .tint(Theme.accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 16)
+                            }
+
+                            tabContent(activeTab)
+
+                            divider
+
+                            JestyPillButton(
+                                title: "Sign out",
+                                systemImage: "rectangle.portrait.and.arrow.right",
+                                kind: .danger
+                            ) {
+                                Task {
+                                    await session.signOut()
+                                    dismiss()
+                                }
                             }
                         }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 20)
+                        .padding(.bottom, 36)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                    .padding(.bottom, 32)
                 }
             }
         }
@@ -285,79 +302,90 @@ struct ProfileView: View {
         .task {
             await load()
             if isAdmin {
-                await checkServerUpdate()
-                await refreshAnalysis()
-                await loadLibraryLocation()
+                async let updateCheck: Void = checkServerUpdate()
+                async let analysisLoad: Void = refreshAnalysis()
+                async let locationLoad: Void = loadLibraryLocation()
+                _ = await (updateCheck, analysisLoad, locationLoad)
             }
         }
     }
 
     private var avatarSection: some View {
-        VStack(spacing: 12) {
-            ZStack(alignment: .bottomTrailing) {
-                AvatarView(
-                    userId: profile?.userId ?? session.tokens?.userId ?? UUID(),
-                    hasAvatar: profile?.hasAvatar ?? true,
-                    size: 100
-                )
-                .id(avatarVersion)
+        HStack(alignment: .center, spacing: 16) {
+            Button {
+                showAvatarPicker = true
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    AvatarView(
+                        userId: profile?.userId ?? session.tokens?.userId ?? UUID(),
+                        hasAvatar: profile?.hasAvatar ?? true,
+                        size: 68
+                    )
+                    .id(avatarVersion)
+                    .overlay(Circle().stroke(Theme.line, lineWidth: 1))
 
-                Button {
-                    showAvatarPicker = true
-                } label: {
                     Image(systemName: "camera.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(Theme.accent))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Theme.surfaceElevated))
                         .overlay(Circle().stroke(Theme.background, lineWidth: 2))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Change profile photo")
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Change profile photo")
 
-            if let profile {
-                Text(profile.role == "admin" ? "Administrator" : "User")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(Theme.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Theme.surfaceElevated))
-            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(profile?.username ?? session.tokens?.username ?? "Account")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
 
-            HStack(spacing: 10) {
-                JestyPillButton(
-                    title: isUploadingAvatar ? "Uploading…" : "Change photo",
-                    systemImage: "photo",
-                    kind: .secondary,
-                    busy: isUploadingAvatar
-                ) {
-                    showAvatarPicker = true
-                }
-
-                if profile?.hasAvatar == true {
-                    JestyPillButton(title: "Remove", systemImage: "trash", kind: .secondary) {
-                        confirmRemoveAvatar = true
+                    if let profile {
+                        let admin = profile.role == "admin"
+                        Text(admin ? "Administrator" : "Member")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(admin ? Theme.accent : Theme.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(admin ? Theme.accent.opacity(0.14) : Theme.surface)
+                            )
                     }
                 }
+
+                if let email = profile?.email, !email.isEmpty {
+                    Text(email)
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+
+                HStack(spacing: 14) {
+                    Button(isUploadingAvatar ? "Uploading…" : "Change photo") {
+                        showAvatarPicker = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain)
+                    .disabled(isUploadingAvatar)
+
+                    if profile?.hasAvatar == true {
+                        Button("Remove") {
+                            confirmRemoveAvatar = true
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 2)
             }
+
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [Theme.accent.opacity(0.16), Theme.surface, Theme.surface],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(Theme.line, lineWidth: 0.5)
-                )
-        )
     }
 
     private var genreSection: some View {
@@ -402,11 +430,6 @@ struct ProfileView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -470,11 +493,6 @@ struct ProfileView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
         .task(id: analysis?.running) {
             guard analysis?.running == true else {
@@ -584,11 +602,6 @@ struct ProfileView: View {
                     }
                 }
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -614,9 +627,11 @@ struct ProfileView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                 } else {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 0) {
+                        divider
                         ForEach(sessions) { item in
                             sessionRow(item)
+                            divider
                         }
                     }
                 }
@@ -659,11 +674,7 @@ struct ProfileView: View {
                 .accessibilityLabel("Sign out \(label)")
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.surface)
-        )
+        .padding(.vertical, 11)
     }
 
     private func revokeSession(_ item: AccountSession) async {
@@ -793,18 +804,13 @@ struct ProfileView: View {
     private var accountSection: some View {
         JestySection("Account") {
             VStack(spacing: 0) {
+                divider
                 infoRow("Username", profile?.username ?? session.tokens?.username ?? "—")
                 divider
                 infoRow("Email", profile?.email ?? "No email")
                 divider
                 infoRow("Role", (profile?.role ?? "—").capitalized)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -880,10 +886,14 @@ struct ProfileView: View {
                     Text(updateActionTitle)
                         .font(.footnote.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
+                        .frame(height: 40)
                         .background(
-                            updateAvailable ? Theme.success : Theme.surfaceElevated,
-                            in: Capsule()
+                            updateAvailable ? Theme.success : Theme.surface,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(updateAvailable ? .clear : Theme.line, lineWidth: 1)
                         )
                         .foregroundStyle(updateAvailable ? .white : Theme.text)
                 }
@@ -891,11 +901,6 @@ struct ProfileView: View {
                 .disabled(updateBusy || updateUnsupported || (updateAvailable && updateBlocked))
                 .opacity(updateBusy || updateUnsupported ? 0.55 : 1)
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -993,11 +998,6 @@ struct ProfileView: View {
                         .foregroundStyle(.red)
                 }
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -1017,7 +1017,7 @@ struct ProfileView: View {
                         .frame(maxWidth: 200, maxHeight: 200)
                         .padding(12)
                         .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color.white)
                         )
                         .frame(maxWidth: .infinity)
@@ -1062,11 +1062,6 @@ struct ProfileView: View {
                         .foregroundStyle(.red)
                 }
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -1171,11 +1166,6 @@ struct ProfileView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
         .fileImporter(
             isPresented: $showFileImporter,
@@ -1250,11 +1240,6 @@ struct ProfileView: View {
                         .foregroundStyle(.red)
                 }
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Theme.surface)
-            )
         }
     }
 
@@ -1329,9 +1314,11 @@ struct ProfileView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                 } else {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 0) {
+                        divider
                         ForEach(invites) { invite in
                             inviteRow(invite)
+                            divider
                         }
                     }
                 }
@@ -1386,11 +1373,7 @@ struct ProfileView: View {
                 .foregroundStyle(Theme.muted)
                 .lineLimit(2)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.surface)
-        )
+        .padding(.vertical, 10)
     }
 
     private func inviteDetail(_ invite: Invite) -> String {
@@ -1477,9 +1460,11 @@ struct ProfileView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
                 } else {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 0) {
+                        divider
                         ForEach(accounts) { user in
                             accountRow(user)
+                            divider
                         }
                     }
                 }
@@ -1519,11 +1504,7 @@ struct ProfileView: View {
                 }
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.surface)
-        )
+        .padding(.vertical, 10)
     }
 
     private func accountDetail(_ user: AdminUserSummary) -> String {

@@ -22,17 +22,24 @@ private enum ArtworkDisk {
         return directory
     }()
 
-    static let queue = DispatchQueue(label: "com.jesty.artwork.disk", qos: .utility)
+    static let queue = DispatchQueue(
+        label: "com.jesty.artwork.disk",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
 
     static func url(_ kind: String, _ id: UUID) -> URL? {
         directory?.appendingPathComponent("\(kind)-\(id.uuidString)")
     }
 
     static func read(_ kind: String, _ id: UUID) -> UIImage? {
-        guard let url = url(kind, id), let data = try? Data(contentsOf: url) else {
+        guard let url = url(kind, id),
+              let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data) else {
             return nil
         }
-        return UIImage(data: data)
+        // Decompress off the main thread so the first scroll frame never hitches.
+        return image.preparingForDisplay() ?? image
     }
 
     static func readAsync(_ kind: String, _ id: UUID) async -> UIImage? {
@@ -48,7 +55,7 @@ private enum ArtworkDisk {
             return
         }
         let source = UncheckedSendable(value: image)
-        queue.async {
+        queue.async(flags: .barrier) {
             guard let data = source.value.jpegData(compressionQuality: 0.8) else {
                 return
             }
@@ -60,7 +67,7 @@ private enum ArtworkDisk {
         guard let url = url(kind, id) else {
             return
         }
-        queue.async {
+        queue.async(flags: .barrier) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -89,9 +96,32 @@ final class ArtworkStore: ObservableObject {
     private let avatarMissTTL: TimeInterval = 120
 
     private init() {
+        songCache.countLimit = 200
+        playlistCache.countLimit = 60
+        avatarCache.countLimit = 80
         // Lock-screen tiles are large; bound how many stay resident.
         nowPlayingCache.countLimit = 6
         nowPlayingCache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    /// Loads already-cached thumbnails from disk into memory in parallel without
+    /// hitting the network, used to make cold launch instant.
+    func warmFromDisk(songIds: [UUID]) async {
+        let missing = songIds.filter { cachedSong($0) == nil }
+        guard !missing.isEmpty else { return }
+        await withTaskGroup(of: (UUID, UncheckedSendable<UIImage?>).self) { group in
+            for id in missing {
+                group.addTask {
+                    let image = await ArtworkDisk.readAsync("song", id)
+                    return (id, UncheckedSendable(value: image))
+                }
+            }
+            for await (id, wrapped) in group {
+                if let image = wrapped.value {
+                    songCache.setObject(image, forKey: id.uuidString as NSString)
+                }
+            }
+        }
     }
 
     // Thumbnails are also kept on disk, so a cold start paints covers from the

@@ -61,16 +61,15 @@ struct RootView: View {
                 await warmFirstScreen()
             }
 
-            // Keep the splash brief: the sign-in form only needs a short beat to
-            // settle (a long artificial delay reads as a slow launch), and a
-            // signed-in start waits for artwork only for as long as it is useful.
-            let minimum: TimeInterval = signedIn ? 0.5 : 0.6
+            // Keep the splash crisp: cached Home + artwork hydrate off-main in
+            // tens of milliseconds, so there is no reason to hold a long splash.
+            let minimum: TimeInterval = signedIn ? 0.15 : 0.25
             let elapsed = Date().timeIntervalSince(startedAt)
             if elapsed < minimum {
                 try? await Task.sleep(for: .milliseconds(Int((minimum - elapsed) * 1000)))
             }
 
-            withAnimation(.easeOut(duration: 0.3)) {
+            withAnimation(.easeOut(duration: 0.2)) {
                 isBooting = false
             }
         }
@@ -107,33 +106,41 @@ struct RootView: View {
         }
     }
 
-    /// Fills the artwork cache for the first library page while the splash is up,
-    /// so the list does not open on placeholder tiles.
+    /// Hydrates cached Home + Library data and pre-warms visible Home artwork
+    /// from disk while the splash is up, so the first frame opens populated
+    /// instead of waiting behind an artificial timer or warming off-screen tabs.
     private func warmFirstScreen() async {
-        let store = library
-        let activeSession = session
+        guard let userId = session.tokens?.userId else { return }
 
-        let waitDeadline = Date().addingTimeInterval(0.8)
-        while store.songs.isEmpty && Date() < waitDeadline {
-            try? await Task.sleep(for: .milliseconds(60))
+        async let homeHydration: Void = home.hydrateCache(for: userId)
+        async let libraryHydration: Void = library.hydrateCache(for: userId)
+        _ = await (homeHydration, libraryHydration)
+
+        var coverIds: [UUID] = []
+        var seen = Set<UUID>()
+        func collect(_ id: UUID) {
+            if seen.insert(id).inserted {
+                coverIds.append(id)
+            }
+        }
+        if let homeData = home.data {
+            for item in homeData.recommended.prefix(8) { collect(item.song.id) }
+            for song in homeData.recentlyPlayed.prefix(8) { collect(song.id) }
+            for album in (homeData.recommendedAlbums ?? []).prefix(6) { collect(album.coverSongId) }
+        }
+        if coverIds.isEmpty {
+            for song in library.songs.prefix(12) { collect(song.id) }
         }
 
-        let songs = Array(store.songs.prefix(24))
-        guard !songs.isEmpty else { return }
+        let idsToWarm = Array(coverIds.prefix(12))
+        guard !idsToWarm.isEmpty else { return }
 
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor in
-                await withTaskGroup(of: Void.self) { covers in
-                    for song in songs {
-                        covers.addTask { @MainActor in
-                            _ = await ArtworkStore.shared.image(for: song.id, session: activeSession)
-                        }
-                    }
-                }
-            }
-            // Never hold the splash for artwork that is not coming.
             group.addTask {
-                try? await Task.sleep(for: .milliseconds(600))
+                await ArtworkStore.shared.warmFromDisk(songIds: idsToWarm)
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(250))
             }
             await group.next()
             group.cancelAll()

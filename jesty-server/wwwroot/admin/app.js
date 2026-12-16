@@ -1,7 +1,46 @@
 /* Jesty Server admin panel. Plain JavaScript, served by the API itself. */
 
 const TOKENS_KEY = 'jesty.admin.tokens';
+const THEME_KEY = 'jesty-theme';
 const numberFormat = new Intl.NumberFormat();
+
+function applyTheme(theme) {
+  const resolved = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = resolved;
+  const toggle = document.querySelector('#theme-toggle');
+  if (toggle) {
+    const label = resolved === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    toggle.setAttribute('aria-label', label);
+    toggle.setAttribute('title', label);
+  }
+}
+
+function initTheme() {
+  let saved = 'dark';
+  try {
+    saved = localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark';
+  } catch {
+    /* private mode */
+  }
+  applyTheme(saved);
+  const toggle = document.querySelector('#theme-toggle');
+  if (toggle) {
+    toggle.addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch {
+        /* ignore */
+      }
+      if (state.stats && state.page === 'overview') {
+        renderStats(state.stats);
+      }
+    });
+  }
+}
+
+initTheme();
 
 const state = {
   tokens: loadTokens(),
@@ -807,41 +846,81 @@ function drawChart(name, values, color) {
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.clearRect(0, 0, width, height);
 
+  const isLight = document.documentElement.dataset.theme === 'light';
+  const gridColor = isLight ? 'rgba(0, 0, 0, 0.065)' : 'rgba(255, 255, 255, 0.06)';
+  const padX = 6;
+  const padTop = 10;
+  const padBottom = 8;
+  const plotHeight = Math.max(1, height - padTop - padBottom);
+
+  context.strokeStyle = gridColor;
+  context.lineWidth = 1;
+  for (let i = 0; i < 3; i++) {
+    const gy = Math.round(padTop + (plotHeight * i) / 2) + 0.5;
+    context.beginPath();
+    context.moveTo(padX, gy);
+    context.lineTo(width - padX, gy);
+    context.stroke();
+  }
+
   if (!values.length) {
     return;
   }
 
-  const pad = 8;
   const max = Math.max(...values, 1);
   const min = Math.min(...values, 0);
   const range = max - min || 1;
-  const step = (width - pad * 2) / Math.max(values.length - 1, 1);
-  const y = (value) => pad + (height - pad * 2) * (1 - (value - min) / range);
+  const step = (width - padX * 2) / Math.max(values.length - 1, 1);
+  const points = values.map((value, index) => ({
+    x: padX + index * step,
+    y: padTop + plotHeight * (1 - (value - min) / range)
+  }));
 
-  context.beginPath();
-  values.forEach((value, index) => {
-    const x = pad + index * step;
-    if (index === 0) {
-      context.moveTo(x, y(value));
-    } else {
-      context.lineTo(x, y(value));
+  function traceSmoothPath() {
+    context.beginPath();
+    context.moveTo(points[0].x, points[0].y);
+    if (points.length === 1) {
+      context.lineTo(width - padX, points[0].y);
+      return;
     }
-  });
+    for (let i = 1; i < points.length - 1; i++) {
+      const midX = (points[i].x + points[i + 1].x) / 2;
+      const midY = (points[i].y + points[i + 1].y) / 2;
+      context.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
+    }
+    const last = points[points.length - 1];
+    context.lineTo(last.x, last.y);
+  }
+
+  traceSmoothPath();
   context.lineWidth = 2;
   context.strokeStyle = color;
   context.lineJoin = 'round';
   context.lineCap = 'round';
   context.stroke();
 
-  context.lineTo(pad + (values.length - 1) * step, height - pad);
-  context.lineTo(pad, height - pad);
+  const lastPoint = points[points.length - 1];
+  const baseY = height - padBottom;
+  context.lineTo(points.length === 1 ? width - padX : lastPoint.x, baseY);
+  context.lineTo(points[0].x, baseY);
   context.closePath();
-  const gradient = context.createLinearGradient(0, 0, 0, height);
-  gradient.addColorStop(0, `${color}55`);
+  const gradient = context.createLinearGradient(0, padTop, 0, baseY);
+  gradient.addColorStop(0, `${color}${isLight ? '28' : '38'}`);
   gradient.addColorStop(1, `${color}00`);
   context.fillStyle = gradient;
   context.fill();
+
+  context.beginPath();
+  context.arc(lastPoint.x, lastPoint.y, 3, 0, Math.PI * 2);
+  context.fillStyle = color;
+  context.fill();
 }
+
+window.addEventListener('resize', () => {
+  if (state.stats && state.page === 'overview') {
+    renderStats(state.stats);
+  }
+});
 
 /* --------------------------------------------------------------- Setup --- */
 

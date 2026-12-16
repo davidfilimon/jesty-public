@@ -204,11 +204,14 @@ final class PlayerModel: ObservableObject {
     }()
 
     init() {
-        // Configure the session up front (so iOS picks the stereo music route),
-        // but only activate it when playback actually starts.
-        let audioSession = AVAudioSession.sharedInstance()
-        try? audioSession.setCategory(.playback, mode: .default, options: [])
-        try? audioSession.setPreferredSampleRate(48_000)
+        // Configure the session off the main thread so synchronous mediaserverd
+        // XPC does not stall the first frame on cold launch; activateAudioSession()
+        // runs on the same serial queue before playback starts.
+        audioSessionQueue.async {
+            let audioSession = AVAudioSession.sharedInstance()
+            try? audioSession.setCategory(.playback, mode: .default, options: [])
+            try? audioSession.setPreferredSampleRate(48_000)
+        }
 
         configureRemoteCommands()
         player.automaticallyWaitsToMinimizeStalling = true
@@ -337,7 +340,12 @@ final class PlayerModel: ObservableObject {
     func attach(_ session: Session) {
         self.session = session
         restorePersistedStateIfNeeded()
-        sendPresence()
+        // Let Home and Library finish their initial handshake before sending the
+        // first idle presence heartbeat.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            self?.sendPresence()
+        }
     }
 
     func attachOffline(_ store: OfflineStore) {
@@ -2009,12 +2017,15 @@ final class PlayerModel: ObservableObject {
 
     private func startPresenceHeartbeat() {
         presenceTask = Task { [weak self] in
+            // attach() sends the initial heartbeat once the first screen has
+            // settled; sleep first so init() never fires a request before launch.
             while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
                 // No point talking to the server while iOS has the app suspended.
                 if UIApplication.shared.applicationState != .background {
                     self?.sendPresence()
                 }
-                try? await Task.sleep(for: .seconds(30))
             }
         }
     }

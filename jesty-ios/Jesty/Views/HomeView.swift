@@ -136,10 +136,11 @@ struct HomeView: View {
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .task {
-                await store.loadIfNeeded(session: session)
+                async let homeLoad: Void = store.loadIfNeeded(session: session)
+                async let releasesLoad: Void = loadReleases()
+                async let smartLoad: Void = loadSmartPlaylists()
+                _ = await (homeLoad, releasesLoad, smartLoad)
                 filters = store.filters
-                await loadReleases()
-                await loadSmartPlaylists()
                 // A tapped push opens the sheet once Home is on screen.
                 if PushRegistration.shared.opensReleasesAfterLaunch {
                     PushRegistration.shared.opensReleasesAfterLaunch = false

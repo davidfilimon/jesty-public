@@ -38,6 +38,8 @@ final class MetadataStore: ObservableObject {
         self.session = session
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
+            // Let Home and Library finish their cold-start requests first.
+            try? await Task.sleep(for: .milliseconds(1500))
             while !Task.isCancelled {
                 guard let self else { return }
                 if UIApplication.shared.applicationState != .background {

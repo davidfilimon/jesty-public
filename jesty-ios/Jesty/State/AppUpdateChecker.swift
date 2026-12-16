@@ -19,9 +19,16 @@ final class AppUpdateChecker: ObservableObject {
     private static let latestReleaseURL = URL(
         string: "https://api.github.com/repos/\(repository)/releases/latest"
     )!
+    private static let lastCheckKey = "jesty.update.lastCheckAt"
+    private static let checkInterval: TimeInterval = 6 * 60 * 60
 
-    func check() async {
+    func check(force: Bool = false) async {
         guard !isChecking else { return }
+        if !force,
+           let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date,
+           Date().timeIntervalSince(last) < Self.checkInterval {
+            return
+        }
         isChecking = true
         errorMessage = nil
         defer { isChecking = false }
@@ -41,6 +48,7 @@ final class AppUpdateChecker: ObservableObject {
                 return
             }
             let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+            UserDefaults.standard.set(Date(), forKey: Self.lastCheckKey)
             let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
             if Self.isNewer(release.tagName, than: current),
                let url = URL(string: release.htmlUrl) {

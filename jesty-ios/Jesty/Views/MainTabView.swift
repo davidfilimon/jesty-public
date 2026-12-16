@@ -108,10 +108,6 @@ struct MainTabView: View {
             party.attach(session: session, player: player, library: library)
             session.attachPlayer(player)
             metadata.attach(session)
-            // Ask for notification permission once, then hand the APNs token to
-            // this account so the server can push new releases.
-            await PushRegistration.shared.requestAuthorization()
-            await PushRegistration.shared.register(session: session)
             // Filled-in albums, covers and titles need both lists to reload once
             // the lookup ends, wherever the app happens to be.
             metadata.onFinished = {
@@ -120,19 +116,31 @@ struct MainTabView: View {
                     await home.refresh(session: session)
                 }
             }
-            // The library and Home feed are independent; loading them one after
-            // the other made the first screen after sign-in feel slow.
-            async let libraryLoad: Void = library.loadIfNeeded(session: session)
+            // Critical path first: hydrate disk caches and start Home + Library
+            // immediately without blocking behind push authorization or sync work.
+            if let userId = session.tokens?.userId {
+                async let homeCache: Void = home.hydrateCache(for: userId)
+                async let libraryCache: Void = library.hydrateCache(for: userId)
+                _ = await (homeCache, libraryCache)
+            }
             async let homeLoad: Void = home.loadIfNeeded(session: session)
-            _ = await (libraryLoad, homeLoad)
-            // The badge on the Friends tab needs the unread counts.
-            await messages.load(session: session)
-            // Bring the playlists stored on this phone up to date after launch.
-            await offline.syncDownloadedPlaylists(session: session)
-            // And send the listening-log writes that were made offline.
-            await pendingPlays.flush(session: session)
+            async let libraryLoad: Void = library.loadIfNeeded(session: session)
+            _ = await (homeLoad, libraryLoad)
+
+            // Secondary startup work runs in parallel once the first screen is ready.
+            async let pushSetup: Void = {
+                await PushRegistration.shared.requestAuthorization()
+                await PushRegistration.shared.register(session: session)
+            }()
+            async let unreadLoad: Void = messages.load(session: session)
+            async let offlineSync: Void = offline.syncDownloadedPlaylists(session: session)
+            async let playsFlush: Void = pendingPlays.flush(session: session)
+            _ = await (pushSetup, unreadLoad, offlineSync, playsFlush)
         }
         .task {
+            // Defer the GitHub version check so it never competes with cold launch.
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
             await updates.check()
         }
         .onChange(of: home.libraryVersion) { _, _ in

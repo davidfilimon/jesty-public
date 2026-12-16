@@ -7,6 +7,7 @@ import { Icon, type IconName } from './Icon'
 import { ServerUpdateCard } from './ServerUpdateCard'
 import { AudioAnalysisCard } from './AudioAnalysisCard'
 import { OfflineDownloadsCard } from './OfflineDownloadsCard'
+import { getOfflinePlaylists, offlineDownloadsSupported } from './offline'
 import { LibraryLocationCard } from './LibraryLocationCard'
 import { ServerSyncCard } from './ServerSyncCard'
 import { ConnectDeviceCard } from './ConnectDeviceCard'
@@ -92,9 +93,12 @@ export function ProfilePage({
   const avatarInputRef = useRef<HTMLInputElement>(null)
 
   const isAdmin = profile?.role === 'admin'
-  const tabs: ProfileTab[] = isAdmin
-    ? ['account', 'downloads', 'library', 'server']
-    : ['account', 'downloads']
+  const showDownloads = offlineDownloadsSupported() || getOfflinePlaylists().length > 0
+  const tabs: ProfileTab[] = [
+    'account',
+    ...(showDownloads ? (['downloads'] as const) : []),
+    ...(isAdmin ? (['library', 'server'] as const) : []),
+  ]
   // The profile can arrive after the page rendered; never leave the panel on a
   // tab that just disappeared.
   const activeTab = tabs.includes(tab) ? tab : 'account'
@@ -142,31 +146,55 @@ export function ProfilePage({
 
   return (
     <section className="profile-page" aria-labelledby="profile-heading">
+      <div className="profile-page__head">
+        <h1 id="profile-heading">Profile</h1>
+      </div>
+
       <header className="profile-hero">
         {profile ? (
-          <Avatar
-            accessToken={accessToken}
-            hasAvatar={profile.hasAvatar}
-            name={profile.username}
-            size={64}
-            userId={profile.userId}
-          />
+          <button
+            className="profile-avatar-trigger"
+            type="button"
+            disabled={savingAvatar}
+            aria-label="Change profile picture"
+            onClick={() => avatarInputRef.current?.click()}
+          >
+            <Avatar
+              accessToken={accessToken}
+              hasAvatar={profile.hasAvatar}
+              name={profile.username}
+              size={76}
+              userId={profile.userId}
+            />
+            <span className="profile-avatar-trigger__overlay" aria-hidden="true">
+              <Icon name="upload" size={16} />
+            </span>
+          </button>
         ) : (
           <span className="profile-hero__avatar" aria-hidden="true" />
         )}
         <div className="profile-hero__text">
-          <h1 id="profile-heading">Profile</h1>
-          {profile && (
-            <p className="profile-role">
-              Signed in as {profile.username} · {profile.role === 'admin' ? 'Administrator' : 'User'}
-            </p>
+          {profile ? (
+            <>
+              <div className="profile-hero__identity">
+                <strong className="profile-hero__name">{profile.username}</strong>
+                <span className={`profile-role-badge${isAdmin ? ' profile-role-badge--admin' : ''}`}>
+                  {isAdmin ? 'Administrator' : 'Member'}
+                </span>
+              </div>
+              <p className="profile-role">
+                Signed in as {profile.username} · {isAdmin ? 'Administrator' : 'User'}
+              </p>
+              {profile.email && <span className="profile-hero__email">{profile.email}</span>}
+            </>
+          ) : (
+            <div className="profile-hero__skeleton" aria-hidden="true" />
           )}
-          {profile?.email && <span className="profile-hero__email">{profile.email}</span>}
         </div>
         {profile && (
           <div className="profile-avatar-actions">
             <button
-              className="primary-button"
+              className="dialog-secondary"
               type="button"
               disabled={savingAvatar}
               onClick={() => avatarInputRef.current?.click()}
@@ -175,7 +203,7 @@ export function ProfilePage({
             </button>
             {profile.hasAvatar && (
               <button
-                className="text-button"
+                className="text-button profile-avatar-remove"
                 type="button"
                 disabled={savingAvatar}
                 onClick={() => void removeAvatar()}
@@ -201,25 +229,28 @@ export function ProfilePage({
         <div className="library-state" role="status">Loading your profile…</div>
       ) : profile ? (
         <>
-          <nav className="profile-tabs" role="tablist" aria-label="Profile sections">
-            {tabs.map((id) => (
-              <button
-                key={id}
-                className={`profile-tab${activeTab === id ? ' profile-tab--active' : ''}`}
-                type="button"
-                role="tab"
-                id={`profile-tab-${id}`}
-                aria-selected={activeTab === id}
-                aria-controls={`profile-panel-${id}`}
-                onClick={() => setTab(id)}
-              >
-                <Icon name={tabIcon(id)} size={15} />
-                <span>{tabLabel(id)}</span>
-              </button>
-            ))}
-          </nav>
+          <div className="profile-tabs-wrap">
+            <nav className="profile-tabs" role="tablist" aria-label="Profile sections">
+              {tabs.map((id) => (
+                <button
+                  key={id}
+                  className={`profile-tab${activeTab === id ? ' profile-tab--active' : ''}`}
+                  type="button"
+                  role="tab"
+                  id={`profile-tab-${id}`}
+                  aria-selected={activeTab === id}
+                  aria-controls={`profile-panel-${id}`}
+                  onClick={() => setTab(id)}
+                >
+                  <Icon name={tabIcon(id)} size={15} />
+                  <span>{tabLabel(id)}</span>
+                </button>
+              ))}
+            </nav>
+          </div>
 
           <div
+            key={activeTab}
             className="profile-panel"
             role="tabpanel"
             id={`profile-panel-${activeTab}`}
@@ -229,78 +260,97 @@ export function ProfilePage({
               <>
                 <div className="profile-grid">
                   <form className="profile-card profile-form" onSubmit={(event) => void submitEmail(event)}>
-                  <div>
-                    <h2>Email address</h2>
-                    <p>Stored on this server and not verified.</p>
-                  </div>
-                  <label htmlFor="profile-username">Username</label>
-                  <input id="profile-username" readOnly value={profile.username} />
-                  <label htmlFor="profile-email">Email</label>
-                  <input
-                    autoComplete="email"
-                    id="profile-email"
-                    maxLength={254}
-                    onChange={(event) => setEmail(event.target.value)}
-                    required
-                    type="email"
-                    value={email}
-                  />
-                  <button
-                    className="primary-button"
-                    disabled={savingEmail || email.trim().toLowerCase() === (profile.email ?? '')}
-                    type="submit"
-                  >
-                    {savingEmail ? 'Saving…' : 'Save email'}
-                  </button>
-                </form>
+                    <div className="profile-card__head">
+                      <h2>Email address</h2>
+                      <p>Stored on this server and not verified.</p>
+                    </div>
+                    <div className="profile-form__fields">
+                      <div className="profile-field">
+                        <label htmlFor="profile-username">Username</label>
+                        <input id="profile-username" readOnly value={profile.username} />
+                      </div>
+                      <div className="profile-field">
+                        <label htmlFor="profile-email">Email</label>
+                        <input
+                          autoComplete="email"
+                          id="profile-email"
+                          maxLength={254}
+                          onChange={(event) => setEmail(event.target.value)}
+                          required
+                          type="email"
+                          value={email}
+                        />
+                      </div>
+                    </div>
+                    <div className="profile-form__footer">
+                      <button
+                        className="primary-button"
+                        disabled={savingEmail || email.trim().toLowerCase() === (profile.email ?? '')}
+                        type="submit"
+                      >
+                        {savingEmail ? 'Saving…' : 'Save email'}
+                      </button>
+                    </div>
+                  </form>
 
-                <form className="profile-card profile-form" onSubmit={(event) => void submitPassword(event)}>
-                  <div>
-                    <h2>Change password</h2>
-                    <p>Your other signed-in devices will be logged out.</p>
-                  </div>
-                  <label htmlFor="current-password">Current password</label>
-                  <input
-                    autoComplete="current-password"
-                    id="current-password"
-                    onChange={(event) => setCurrentPassword(event.target.value)}
-                    required
-                    type="password"
-                    value={currentPassword}
-                  />
-                  <label htmlFor="new-password">New password</label>
-                  <input
-                    autoComplete="new-password"
-                    id="new-password"
-                    minLength={12}
-                    onChange={(event) => setNewPassword(event.target.value)}
-                    required
-                    type="password"
-                    value={newPassword}
-                  />
-                  <label htmlFor="confirm-password">Confirm new password</label>
-                  <input
-                    autoComplete="new-password"
-                    id="confirm-password"
-                    minLength={12}
-                    onChange={(event) => setConfirmPassword(event.target.value)}
-                    required
-                    type="password"
-                    value={confirmPassword}
-                  />
-                  {passwordError && <p className="form-error" role="alert">{passwordError}</p>}
-                  <button
-                    className="primary-button"
-                    disabled={savingPassword || !currentPassword || newPassword.length < 12 || !confirmPassword}
-                    type="submit"
-                  >
-                    {savingPassword ? 'Updating…' : 'Update password'}
-                  </button>
-                </form>
+                  <form className="profile-card profile-form" onSubmit={(event) => void submitPassword(event)}>
+                    <div className="profile-card__head">
+                      <h2>Change password</h2>
+                      <p>Your other signed-in devices will be logged out.</p>
+                    </div>
+                    <div className="profile-form__fields">
+                      <div className="profile-field">
+                        <label htmlFor="current-password">Current password</label>
+                        <input
+                          autoComplete="current-password"
+                          id="current-password"
+                          onChange={(event) => setCurrentPassword(event.target.value)}
+                          required
+                          type="password"
+                          value={currentPassword}
+                        />
+                      </div>
+                      <div className="profile-field">
+                        <label htmlFor="new-password">New password</label>
+                        <input
+                          autoComplete="new-password"
+                          id="new-password"
+                          minLength={12}
+                          onChange={(event) => setNewPassword(event.target.value)}
+                          required
+                          type="password"
+                          value={newPassword}
+                        />
+                      </div>
+                      <div className="profile-field">
+                        <label htmlFor="confirm-password">Confirm new password</label>
+                        <input
+                          autoComplete="new-password"
+                          id="confirm-password"
+                          minLength={12}
+                          onChange={(event) => setConfirmPassword(event.target.value)}
+                          required
+                          type="password"
+                          value={confirmPassword}
+                        />
+                      </div>
+                    </div>
+                    {passwordError && <p className="form-error" role="alert">{passwordError}</p>}
+                    <div className="profile-form__footer">
+                      <button
+                        className="primary-button"
+                        disabled={savingPassword || !currentPassword || newPassword.length < 12 || !confirmPassword}
+                        type="submit"
+                      >
+                        {savingPassword ? 'Updating…' : 'Update password'}
+                      </button>
+                    </div>
+                  </form>
                 </div>
-                <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
-                <ScrobblingCard withAccessToken={withAccessToken} />
+
                 <PlaybackSettingsCard />
+                <ScrobblingCard withAccessToken={withAccessToken} />
+                <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
               </>
             )}
 

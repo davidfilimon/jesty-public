@@ -13,10 +13,35 @@ final class LibraryStore: ObservableObject {
     @Published var actionNotice: String?
 
     private var loadedFor: UUID?
+    private var hydratedFor: UUID?
+    private var inFlightLoad: Task<Void, Never>?
     private var busyLikes: Set<UUID> = []
+
+    /// Restores the last on-disk library off the main thread before the network
+    /// calls finish, so Home playlists, likes and search are ready on frame one.
+    func hydrateCache(for userId: UUID) async {
+        guard songs.isEmpty, hydratedFor != userId else {
+            return
+        }
+        hydratedFor = userId
+        let restored = await Task.detached(priority: .userInitiated) {
+            Self.readCache(userId: userId)
+        }.value
+        guard songs.isEmpty, let cached = restored else {
+            return
+        }
+        songs = cached.songs
+        playlists = cached.playlists
+        likedSongIds = Set(cached.likedSongIds)
+        ratings = cached.ratings ?? [:]
+    }
 
     func loadIfNeeded(session: Session) async {
         if loadedFor == session.tokens?.userId {
+            return
+        }
+        if let inFlightLoad {
+            await inFlightLoad.value
             return
         }
         await load(session: session)
@@ -26,8 +51,27 @@ final class LibraryStore: ObservableObject {
         guard session.tokens != nil else {
             return
         }
+        if let inFlightLoad {
+            await inFlightLoad.value
+            return
+        }
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.performLoad(session: session)
+        }
+        inFlightLoad = task
+        await task.value
+        inFlightLoad = nil
+    }
 
-        isLoading = true
+    private func performLoad(session: Session) async {
+        guard session.tokens != nil else {
+            return
+        }
+
+        if songs.isEmpty {
+            isLoading = true
+        }
         errorMessage = nil
         do {
             let (songs, playlists, liked, ratingList) = try await session.authorized { api, token in
@@ -103,11 +147,14 @@ final class LibraryStore: ObservableObject {
     }
 
     func reset() {
+        inFlightLoad?.cancel()
+        inFlightLoad = nil
         songs = []
         playlists = []
         likedSongIds = []
         ratings = [:]
         loadedFor = nil
+        hydratedFor = nil
         errorMessage = nil
         isLoading = false
         isOffline = false

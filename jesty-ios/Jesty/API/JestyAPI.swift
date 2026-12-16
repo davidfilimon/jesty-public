@@ -68,6 +68,16 @@ enum APIError: LocalizedError {
 struct JestyAPI {
     let baseURL: URL
 
+    /// Dedicated session tuned for Jesty's parallel startup & artwork bursts,
+    /// kept separate from `URLSession.shared` so third-party calls never contend.
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.waitsForConnectivity = false
+        configuration.httpMaximumConnectionsPerHost = 12
+        configuration.timeoutIntervalForRequest = defaultRequestTimeout
+        return URLSession(configuration: configuration)
+    }()
+
     func login(username: String, password: String) async throws -> AuthTokens {
         let body: [String: String] = [
             "username": username,
@@ -1144,7 +1154,7 @@ struct JestyAPI {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            (data, response) = try await Self.session.data(for: request)
         } catch let error as URLError {
             if error.code == .cancelled {
                 // A cancelled pull-to-refresh is not a network failure.

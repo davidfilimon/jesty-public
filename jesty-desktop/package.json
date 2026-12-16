@@ -2,6 +2,7 @@
   "name": "jesty-desktop",
   "private": true,
   "version": "0.1.10",
+  "license": "AGPL-3.0-only",
   "description": "Native desktop shell for Jesty",
   "scripts": {
     "dev": "npm run build:ui && tauri dev",

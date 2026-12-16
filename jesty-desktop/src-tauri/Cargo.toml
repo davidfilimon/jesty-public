@@ -2,6 +2,7 @@
 name = "jesty-desktop"
 version = "0.1.10"
 description = "Native desktop shell for Jesty"
+license = "AGPL-3.0-only"
 authors = ["David Filimon"]
 edition = "2021"
 rust-version = "1.77.2"

@@ -458,7 +458,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 if (isPlaying) player.play() else player.pause()
             }
         }
-        if (kotlin.math.abs(clamped - position) > 1.0) {
+        if (kotlin.math.abs(clamped - this.position) > 1.0) {
             seekInternal(clamped)
         }
     }

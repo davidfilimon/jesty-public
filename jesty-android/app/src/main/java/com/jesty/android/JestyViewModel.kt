@@ -13,6 +13,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
@@ -182,6 +184,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private var devicesJob: Job? = null
     private var lastOfflineSyncAt = 0L
     private var syncingOffline = false
+    private val tokenRefreshMutex = Mutex()
 
     init {
         if (tokens != null) {
@@ -247,12 +250,22 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             block(current.accessToken)
         } catch (error: ApiException) {
             if (error.status != 401 || current.refreshToken.isBlank()) throw error
-            val body = buildJsonObject { put("refreshToken", current.refreshToken) }.toString()
-            val refreshed = JestyJson.decodeFromString<AuthTokens>(
-                api.raw("POST", "/api/auth/refresh", body = body)
-            )
-            updateTokens(refreshed)
-            block(refreshed.accessToken)
+            val accessToken = tokenRefreshMutex.withLock {
+                val latest = tokens
+                if (latest != null && latest.accessToken != current.accessToken) {
+                    latest.accessToken
+                } else {
+                    val refreshToken = latest?.refreshToken?.takeIf { it.isNotBlank() }
+                        ?: throw ApiException(401, "Sign in again.")
+                    val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
+                    val refreshed = JestyJson.decodeFromString<AuthTokens>(
+                        api.raw("POST", "/api/auth/refresh", body = body)
+                    )
+                    updateTokens(refreshed)
+                    refreshed.accessToken
+                }
+            }
+            block(accessToken)
         }
     }
 
@@ -763,14 +776,16 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 if (localIds != serverIds) {
                     downloadPlaylist(details, preserveSavedAt = record.savedAt)
                 } else if (details.updatedAt != record.updatedAt) {
-                    offline.savePlaylist(
-                        record.copy(
-                            name = details.name,
-                            updatedAt = details.updatedAt,
-                            hasCover = details.hasCover,
-                            ownerUsername = details.ownerUsername,
+                    withContext(Dispatchers.IO) {
+                        offline.savePlaylist(
+                            record.copy(
+                                name = details.name,
+                                updatedAt = details.updatedAt,
+                                hasCover = details.hasCover,
+                                ownerUsername = details.ownerUsername,
+                            )
                         )
-                    )
+                    }
                 }
             }
         } finally {
@@ -1168,11 +1183,14 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     val temporary = File(app.cacheDir, "offline-${song.id}.part")
                     if (temporary.exists()) temporary.delete()
                     api.downloadTo(url, temporary)
-                    val target = offline.targetFile(song.id)
-                    if (target.exists()) target.delete()
-                    if (!temporary.renameTo(target)) {
-                        temporary.copyTo(target, overwrite = true)
-                        temporary.delete()
+                    val target = withContext(Dispatchers.IO) {
+                        val destination = offline.targetFile(song.id)
+                        if (destination.exists()) destination.delete()
+                        if (!temporary.renameTo(destination)) {
+                            temporary.copyTo(destination, overwrite = true)
+                            temporary.delete()
+                        }
+                        destination
                     }
                     offline.registerFile(song.id, target)
                     saved.add(song.id)
@@ -1184,20 +1202,24 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (generation == offline.currentGeneration()) {
                 if (failure != null) {
-                    for (songId in saved) offline.removeFile(songId)
+                    withContext(Dispatchers.IO) {
+                        for (songId in saved) offline.removeFile(songId)
+                    }
                     offline.errorMessage = failure
                 } else {
-                    offline.savePlaylist(
-                        OfflinePlaylistRecord(
-                            id = playlist.id,
-                            name = playlist.name,
-                            updatedAt = playlist.updatedAt,
-                            savedAt = preserveSavedAt ?: Instant.now().toString(),
-                            hasCover = playlist.hasCover,
-                            ownerUsername = playlist.ownerUsername,
-                            songs = playlist.songs,
+                    withContext(Dispatchers.IO) {
+                        offline.savePlaylist(
+                            OfflinePlaylistRecord(
+                                id = playlist.id,
+                                name = playlist.name,
+                                updatedAt = playlist.updatedAt,
+                                savedAt = preserveSavedAt ?: Instant.now().toString(),
+                                hasCover = playlist.hasCover,
+                                ownerUsername = playlist.ownerUsername,
+                                songs = playlist.songs,
+                            )
                         )
-                    )
+                    }
                     actionNotice = "Downloaded ${playlist.name}."
                 }
             }
@@ -1338,6 +1360,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun deletePlaylist(playlistId: String) {
         authorized { token -> api.send("DELETE", "/api/playlists/$playlistId", token) }
+        withContext(Dispatchers.IO) { offline.removePlaylist(playlistId) }
         actionNotice = "Playlist deleted."
         loadPlaylists()
     }
@@ -1351,6 +1374,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun leavePlaylist(playlistId: String) {
         authorized { token -> api.send("DELETE", "/api/playlists/$playlistId/membership", token) }
+        withContext(Dispatchers.IO) { offline.removePlaylist(playlistId) }
         actionNotice = "Left the playlist."
         loadPlaylists()
     }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -766,7 +767,7 @@ private fun SharedPlaylistDialog(
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize()) {
-                        items(details?.songs.orEmpty(), key = { "${it.songId}-${it.title}-${it.album}" }) { track ->
+                        itemsIndexed(details?.songs.orEmpty(), key = { index, track -> "$index-${track.songId}-${track.title}-${track.album}" }) { _, track ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -820,7 +821,7 @@ fun ReleasesDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                     )
                 } else {
                     LazyColumn(Modifier.fillMaxSize()) {
-                        items(viewModel.releases, key = { "${it.artist}|${it.album}" }) { release ->
+                        itemsIndexed(viewModel.releases, key = { index, release -> "$index-${release.artist}|${release.album}" }) { _, release ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

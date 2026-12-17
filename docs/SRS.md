@@ -1134,7 +1134,7 @@ tombstones, so the historical catalogue is reconstructed from the songs still pr
 
 | Tag | Workflow | What it publishes |
 | --- | --- | --- |
-| `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Every platform, plus `latest.json` (desktop updater) and `altstore-source.json` (iOS), as assets on a release in this repository |
+| `v*` (e.g. `v1.0.0`) | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | Every platform, plus `latest.json` (desktop updater), as assets on a release in this repository |
 | `v*` / `main` | [`.github/workflows/docker.yml`](../.github/workflows/docker.yml) | All-in-one Docker image `ghcr.io/davidfilimon/jesty-public` (`vX.Y.Z` on tags; `latest` follows stable `v*` releases, `main` follows `main`) |
 
 The all-platform release builds and packages:
@@ -1146,7 +1146,6 @@ The all-platform release builds and packages:
 | Desktop | macOS `.dmg` (Apple Silicon + Intel), Windows NSIS/MSI, Linux `.deb` and `.AppImage` |
 | iOS | Unsigned device `.ipa` and a Simulator `.app` zip |
 | Android | Signed `.apk` (release keystore secrets when configured) |
-| iOS update source | `altstore-source.json` for AltStore / SideStore |
 | Docker | All-in-one image `ghcr.io/davidfilimon/jesty-public` (API + Web UI + PostgreSQL + MongoDB) |
 
 ```bash
@@ -1155,15 +1154,14 @@ git push origin v1.0.0
 ```
 
 Android users can update from Profile → Updates inside the app (one system
-confirmation tap) or with Obtainium against the GitHub Releases page; iOS users
-without an App Store account add the stable AltStore/SideStore source
-`https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json`.
+confirmation tap) or with Obtainium against the GitHub Releases page. iOS users
+receive updates through the App Store.
 
 The release workflow can also be started from the Actions tab with an existing tag as input.
 The desktop job writes `latest.json` in the same release for the in-app updater, so a single
-`v*` tag updates Desktop, Android and iOS at once. The iOS builds are unsigned: re-sign the
-`.ipa` with your own certificate (AltStore, Sideloadly or Xcode) before installing it on a
-device. The Simulator zip runs as-is.
+`v*` tag updates Desktop and Android at once. The iOS builds are unsigned: re-sign the
+`.ipa` with your own certificate before installing it on a device. The Simulator zip runs
+as-is.
 
 Code signing is optional and not configured in this repository: the release workflow reads
 the Apple and Windows signing secrets/variables, the Tauri updater key

@@ -131,11 +131,9 @@ More info → Run anyway (SmartScreen).
 | --- | --- |
 | Desktop | 100% in-app — `latest.json` + Tauri updater |
 | Android | In-app updater in Profile → Updates (downloads the GitHub release APK, one system confirmation tap) or [Obtainium](https://github.com/ImranR98/Obtainium) against GitHub Releases |
-| iOS (no App Store) | Add the AltStore / SideStore source once: `https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json` |
-| iOS (App Store / TestFlight) | With a paid Apple Developer account |
+| iOS | App Store / TestFlight |
 
-The app also checks GitHub Releases and shows a small update banner in iOS and
-Android.
+The app also checks GitHub Releases and shows a small update banner in Android.
 
 ## Architecture at a glance
 
@@ -167,7 +165,7 @@ flowchart LR
 | [`PRIVACY.md`](PRIVACY.md) | Data handling, local storage and external requests |
 | [`jesty-server/README.md`](jesty-server/README.md) | Installer, Docker dev services, HTTPS/tunnels, API reference, backups, admin panel |
 | [`jesty-desktop/README.md`](jesty-desktop/README.md) | Desktop build, tray and update channel |
-| [`jesty-ios/README.md`](jesty-ios/README.md) | XcodeGen project, simulator/device build, AirPlay/CarPlay, SideStore source |
+| [`jesty-ios/README.md`](jesty-ios/README.md) | XcodeGen project, simulator/device build, AirPlay/CarPlay |
 | [`jesty-android/README.md`](jesty-android/README.md) | Gradle/Compose build, signing, in-app updates |
 | [`tools/evaluate/README.md`](tools/evaluate/README.md) | Offline/online recommender evaluation |
 

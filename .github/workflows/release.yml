@@ -20,8 +20,7 @@ name: Release all platforms
 # updater bundles are signed when TAURI_SIGNING_PRIVATE_KEY exists; otherwise the
 # installers are built without updater artifacts and no manifest is written.
 # Signing is optional: the desktop bundles are signed when the Apple/Windows
-# secrets exist, and the iOS builds are always unsigned (sideload them with your
-# own certificate, e.g. AltStore/Sideloadly).
+# secrets exist, and the iOS builds are always unsigned.
 
 on:
   push:
@@ -526,8 +525,7 @@ jobs:
         run: xcodegen generate
 
       # Unsigned builds so the workflow does not need an Apple certificate. The
-      # .ipa can be re-signed by the user (AltStore, Sideloadly, Xcode) and the
-      # Simulator build runs directly.
+      # .ipa can be re-signed, and the Simulator build runs directly.
       - name: Build for the Simulator
         working-directory: jesty-ios
         env:
@@ -587,20 +585,6 @@ jobs:
           cp -R "$device_app" Payload/Jesty.app
           zip -qry "dist/jesty-ios-${VERSION}-unsigned.ipa" Payload
 
-      - name: Generate the AltStore source
-        working-directory: jesty-ios
-        shell: bash
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          NUMERIC: ${{ needs.prepare.outputs.numeric }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          set -euo pipefail
-          python3 scripts/altstore-source.py \
-            "$NUMERIC" \
-            "$TAG" \
-            "dist/jesty-ios-${VERSION}-unsigned.ipa" \
-            "dist/altstore-source.json"
 
       - name: Upload the iOS builds
         working-directory: jesty-ios

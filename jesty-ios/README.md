@@ -59,16 +59,7 @@ team.
 
 ## Updates
 
-iOS apps cannot install an `.ipa` over themselves. Every release attaches an
-`altstore-source.json` asset, so AltStore / SideStore users can add this stable
-source URL once:
-
-```
-https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json
-```
-
-New tags then appear in SideStore/AltStore with an Update button. The app itself
-never links to outside-the-App-Store updates.
+Jesty for iOS is distributed through the App Store, which handles updates.
 
 ## Notes
 

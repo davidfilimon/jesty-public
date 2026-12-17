@@ -100,6 +100,21 @@ final class Session: ObservableObject {
         serverURLString = url
     }
 
+    /// Checks that a typed address is a reachable Jesty server before it is saved.
+    func isReachableServer(_ rawURL: String) async -> Bool {
+        var trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              url.host != nil else {
+            return false
+        }
+        return await JestyAPI(baseURL: url).health()
+    }
+
     private func persistSavedServers() {
         if let data = try? JSONEncoder().encode(savedServers) {
             UserDefaults.standard.set(data, forKey: Self.serversKey)

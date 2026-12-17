@@ -278,6 +278,14 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         updateServerUrl(url)
     }
 
+    /// Checks that the typed address is a reachable Jesty server before saving it.
+    suspend fun isServerReachable(rawUrl: String): Boolean {
+        val url = rawUrl.trim().trimEnd('/')
+        if (url.isEmpty()) return false
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        return ApiClient { url }.health()
+    }
+
     fun applyConnectUrl(url: String, invite: String?) {
         pendingConnectUrl = url
         pendingConnectInvite = invite

@@ -210,3 +210,27 @@ export function rememberUsername(origin: string, username: string): void {
 export function apiUrl(path: string): string {
   return `${currentBase}${path}`
 }
+
+/**
+ * Checks that an origin is actually a reachable Jesty server before it is added
+ * to the saved list. `aaa` is a syntactically valid hostname, so only the server's
+ * /health answer can tell a real address from a typo.
+ */
+export async function checkServerReachable(origin: string): Promise<boolean> {
+  if (!origin) return false
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const response = await fetch(`${origin}/health`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+    if (!response.ok) return false
+    const data = (await response.json()) as { status?: string } | null
+    return data?.status === 'ok'
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}

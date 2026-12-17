@@ -77,6 +77,8 @@ struct LoginView: View {
     @State private var form = LoginFormModel()
     @State private var showScanner = false
     @State private var showServerSheet = false
+    @State private var serverError: String?
+    @State private var checkingServer = false
     @FocusState private var focusedField: Field?
 
     enum Field: Hashable {
@@ -99,6 +101,8 @@ struct LoginView: View {
                     LoginSetupView(
                         form: form,
                         focus: $focusedField,
+                        checking: checkingServer,
+                        errorMessage: serverError,
                         onScan: {
                             focusedField = nil
                             showScanner = true
@@ -151,6 +155,9 @@ struct LoginView: View {
         .onChange(of: session.pendingConnection) { _, _ in
             applyPendingConnection()
         }
+        .onChange(of: form.serverAddress) { _, _ in
+            serverError = nil
+        }
         .onChange(of: session.errorMessage) { _, error in
             guard let error else { return }
             let lowered = error.lowercased()
@@ -183,13 +190,23 @@ struct LoginView: View {
 
     private func saveSetupServer() {
         let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !checkingServer else { return }
         focusedField = nil
-        session.rememberServer(trimmed, name: form.serverName)
-        session.serverURLString = trimmed
-        session.errorMessage = nil
-        form.serverAddress = trimmed
-        form.serverName = ""
+        serverError = nil
+        checkingServer = true
+        Task { @MainActor in
+            let reachable = await session.isReachableServer(trimmed)
+            checkingServer = false
+            guard reachable else {
+                serverError = "Could not reach a Jesty server at this address. Check the address and that the server is running."
+                return
+            }
+            session.rememberServer(trimmed, name: form.serverName)
+            session.serverURLString = trimmed
+            session.errorMessage = nil
+            form.serverAddress = trimmed
+            form.serverName = ""
+        }
     }
 
     private func apply(_ link: ServerConnectionLink) {
@@ -260,6 +277,8 @@ struct LoginView: View {
 private struct LoginSetupView: View {
     @Bindable var form: LoginFormModel
     let focus: FocusState<LoginView.Field?>.Binding
+    let checking: Bool
+    let errorMessage: String?
     let onScan: () -> Void
     let onSave: () -> Void
 
@@ -302,8 +321,15 @@ private struct LoginSetupView: View {
                     .focused(focus, equals: .serverName)
             }
 
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Button(action: onSave) {
-                Text("Use server")
+                Text(checking ? "Checking…" : "Use server")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .frame(height: 44)
@@ -314,8 +340,8 @@ private struct LoginSetupView: View {
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
-            .disabled(!canSave)
-            .opacity(canSave ? 1 : 0.45)
+            .disabled(!canSave || checking)
+            .opacity(canSave && !checking ? 1 : 0.45)
 
             Button(action: onScan) {
                 HStack(spacing: 6) {
@@ -373,6 +399,8 @@ private struct ServerBookmarkSheet: View {
     @State private var adding = false
     @State private var addAddress = ""
     @State private var addName = ""
+    @State private var addError: String?
+    @State private var checkingAdd = false
     @State private var showScanner = false
     @State private var editingURL: String?
     @State private var editingName = ""
@@ -383,6 +411,27 @@ private struct ServerBookmarkSheet: View {
             return false
         }
         return true
+    }
+
+    private func addServer() async {
+        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !checkingAdd else { return }
+        addError = nil
+        checkingAdd = true
+        let reachable = await session.isReachableServer(trimmed)
+        checkingAdd = false
+        guard reachable else {
+            addError = "Could not reach a Jesty server at this address. Check the address and that the server is running."
+            return
+        }
+        session.rememberServer(trimmed, name: addName)
+        session.selectServer(trimmed)
+        form.serverAddress = trimmed
+        session.errorMessage = nil
+        addAddress = ""
+        addName = ""
+        adding = false
+        dismiss()
     }
 
     var body: some View {
@@ -531,19 +580,16 @@ private struct ServerBookmarkSheet: View {
                         placeholder: "e.g. Home server",
                         text: $addName
                     )
+                    if let addError {
+                        Text(addError)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Button {
-                        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        session.rememberServer(trimmed, name: addName)
-                        session.selectServer(trimmed)
-                        form.serverAddress = trimmed
-                        session.errorMessage = nil
-                        addAddress = ""
-                        addName = ""
-                        adding = false
-                        dismiss()
+                        Task { await addServer() }
                     } label: {
-                        Text("Use server")
+                        Text(checkingAdd ? "Checking…" : "Use server")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
@@ -554,8 +600,8 @@ private struct ServerBookmarkSheet: View {
                             .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
-                    .disabled(!canAdd)
-                    .opacity(canAdd ? 1 : 0.45)
+                    .disabled(!canAdd || checkingAdd)
+                    .opacity(canAdd && !checkingAdd ? 1 : 0.45)
 
                     Button {
                         showScanner = true
@@ -575,6 +621,9 @@ private struct ServerBookmarkSheet: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .onChange(of: addAddress) { _, _ in
+            addError = nil
+        }
         .sheet(isPresented: $showScanner) {
             LoginQRScannerSheet(
                 onCode: { raw in

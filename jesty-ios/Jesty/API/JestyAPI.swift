@@ -117,6 +117,28 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode(RegistrationStatus.self, from: data)
     }
 
+    /// True when this base URL answers as a live Jesty server, so a typo like
+    /// "aaa" is rejected before it is added to the saved server list.
+    func health() async -> Bool {
+        guard let url = URL(string: "/health", relativeTo: baseURL)?.absoluteURL else {
+            return false
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await Self.session.data(for: request)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return false
+            }
+            struct Health: Decodable { let status: String? }
+            return (try? JSONDecoder().decode(Health.self, from: data))?.status == "ok"
+        } catch {
+            return false
+        }
+    }
+
     func serverUpdate(token: String) async throws -> ServerUpdateStatus {
         let data = try await send("/api/server/update", token: token)
         return try JestyJSON.decoder.decode(ServerUpdateStatus.self, from: data)

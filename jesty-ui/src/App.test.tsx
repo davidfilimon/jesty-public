@@ -499,6 +499,10 @@ describe('Jesty UI', () => {
   it('asks for a server first when none are saved', async () => {
     setServerUrl('http://studio.local:5080')
     forgetServer('http://studio.local:5080')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ status: 'ok', database: 'ok' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )))
     render(<App />)
 
     expect(screen.queryByRole('tab', { name: 'Sign in' })).toBeNull()
@@ -514,6 +518,22 @@ describe('Jesty UI', () => {
     expect(getSavedServers()).toContain('http://studio.local:5080')
     fireEvent.click(screen.getByRole('button', { name: 'Servers' }))
     expect(await screen.findByText('Home server')).toBeTruthy()
+  })
+
+  it('rejects a server address that does not answer as Jesty', async () => {
+    setServerUrl('http://studio.local:5080')
+    forgetServer('http://studio.local:5080')
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+    render(<App />)
+
+    fireEvent.change(screen.getByLabelText('Server address'), {
+      target: { value: 'http://aaa' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Use server' }))
+
+    expect(await screen.findByText(/Could not reach a Jesty server/)).toBeTruthy()
+    expect(getSavedServers()).not.toContain('http://aaa')
+    expect(screen.queryByRole('tab', { name: 'Sign in' })).toBeNull()
   })
 
   it('renames a saved server from the menu', async () => {

@@ -225,6 +225,11 @@ fun LoginScreen(viewModel: JestyViewModel) {
     var renamingUrl by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
     var scanForAdd by remember { mutableStateOf(false) }
+    var checkingServer by remember { mutableStateOf(false) }
+    var serverError by remember { mutableStateOf<String?>(null) }
+    var checkingAdd by remember { mutableStateOf(false) }
+    var addServerError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val setupRequired = viewModel.savedServers.isEmpty()
 
     LaunchedEffect(viewModel.pendingConnectUrl, viewModel.pendingConnectInvite) {
@@ -344,7 +349,10 @@ fun LoginScreen(viewModel: JestyViewModel) {
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = server,
-                    onValueChange = { server = it },
+                    onValueChange = {
+                        server = it
+                        serverError = null
+                    },
                     placeholder = { Text("https://my-server.example", color = JestyColors.Muted) },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -368,16 +376,32 @@ fun LoginScreen(viewModel: JestyViewModel) {
                     shape = fieldShape,
                     colors = fieldColors,
                 )
+                serverError?.let { message ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(message, color = JestyColors.Accent, fontSize = 12.sp)
+                }
                 Spacer(Modifier.height(18.dp))
                 LoginPrimaryButton(
-                    text = "Use server",
-                    enabled = server.isNotBlank(),
+                    text = if (checkingServer) "Checking…" else "Use server",
+                    enabled = server.isNotBlank() && !checkingServer,
                 ) {
-                    val url = server.trim().trimEnd('/')
-                    viewModel.rememberServer(url, serverName)
-                    viewModel.updateServerUrl(url)
-                    server = url
-                    serverName = ""
+                    if (!checkingServer) {
+                        val url = server.trim().trimEnd('/')
+                        checkingServer = true
+                        serverError = null
+                        scope.launch {
+                            val reachable = viewModel.isServerReachable(url)
+                            checkingServer = false
+                            if (!reachable) {
+                                serverError = "Could not reach a Jesty server at this address. Check the address and that the server is running."
+                                return@launch
+                            }
+                            viewModel.rememberServer(url, serverName)
+                            viewModel.updateServerUrl(url)
+                            server = url
+                            serverName = ""
+                        }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 ScanQrButton { launchScanner(false) }
@@ -676,7 +700,10 @@ fun LoginScreen(viewModel: JestyViewModel) {
                             Spacer(Modifier.height(6.dp))
                             OutlinedTextField(
                                 value = addServerAddress,
-                                onValueChange = { addServerAddress = it },
+                                onValueChange = {
+                                    addServerAddress = it
+                                    addServerError = null
+                                },
                                 placeholder = { Text("https://my-server.example", color = JestyColors.Muted) },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true,
@@ -700,19 +727,35 @@ fun LoginScreen(viewModel: JestyViewModel) {
                                 shape = fieldShape,
                                 colors = fieldColors,
                             )
+                            addServerError?.let { message ->
+                                Spacer(Modifier.height(10.dp))
+                                Text(message, color = JestyColors.Accent, fontSize = 12.sp)
+                            }
                             Spacer(Modifier.height(12.dp))
                             LoginPrimaryButton(
-                                text = "Use server",
-                                enabled = addServerAddress.isNotBlank(),
+                                text = if (checkingAdd) "Checking…" else "Use server",
+                                enabled = addServerAddress.isNotBlank() && !checkingAdd,
                             ) {
-                                val url = addServerAddress.trim().trimEnd('/')
-                                viewModel.rememberServer(url, addServerName)
-                                viewModel.updateServerUrl(url)
-                                server = url
-                                addServerAddress = ""
-                                addServerName = ""
-                                addingServer = false
-                                showServers = false
+                                if (!checkingAdd) {
+                                    val url = addServerAddress.trim().trimEnd('/')
+                                    checkingAdd = true
+                                    addServerError = null
+                                    scope.launch {
+                                        val reachable = viewModel.isServerReachable(url)
+                                        checkingAdd = false
+                                        if (!reachable) {
+                                            addServerError = "Could not reach a Jesty server at this address. Check the address and that the server is running."
+                                            return@launch
+                                        }
+                                        viewModel.rememberServer(url, addServerName)
+                                        viewModel.updateServerUrl(url)
+                                        server = url
+                                        addServerAddress = ""
+                                        addServerName = ""
+                                        addingServer = false
+                                        showServers = false
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             ScanQrButton { launchScanner(true) }

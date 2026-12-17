@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import {
+  checkServerReachable,
   forgetServer,
   getRememberedUsername,
   getSavedServers,
@@ -27,20 +28,28 @@ export function ServerAddressForm({
   const [value, setValue] = useState('')
   const [name, setName] = useState('')
   const [error, setError] = useState('')
+  const [checking, setChecking] = useState(false)
   const normalized = normalizeServerUrl(value)
   // The default server injected by the desktop shell is not in the saved list
   // yet, so the first "Use server" click must still be allowed to remember it.
   const unchanged = normalized === getServerUrl()
     && (normalized === '' || getSavedServers().includes(normalized))
-  const canSubmit = value.trim() !== '' && normalized !== null && !unchanged
+  const canSubmit = !checking && value.trim() !== '' && normalized !== null && !unchanged
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (normalized === null || normalized === '') {
       setError('Enter an address like localhost:5080 or https://music.example.com.')
       return
     }
+    setChecking(true)
     setError('')
+    const reachable = await checkServerReachable(normalized)
+    setChecking(false)
+    if (!reachable) {
+      setError('Could not reach a Jesty server at this address. Check the address and that the server is running.')
+      return
+    }
     rememberServer(normalized)
     if (normalized && name.trim()) {
       setServerName(normalized, name)
@@ -67,7 +76,7 @@ export function ServerAddressForm({
           value={value}
         />
         <button className="primary-button" disabled={!canSubmit} type="submit">
-          Use server
+          {checking ? 'Checking…' : 'Use server'}
         </button>
       </div>
       <label htmlFor={compact ? 'login-server-name' : 'profile-server-name'}>

@@ -104,6 +104,16 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         raw(method, path, token, body, headers)
     }
 
+    /// True when this base URL answers as a live Jesty server, so a typo like
+    /// "aaa" is rejected before it is saved as a server.
+    suspend fun health(): Boolean = try {
+        val text = raw("GET", "/health")
+        val obj = JestyJson.parseToJsonElement(text).jsonObject
+        obj["status"]?.jsonPrimitive?.content == "ok"
+    } catch (_: Exception) {
+        false
+    }
+
     suspend fun upload(
         method: String,
         path: String,

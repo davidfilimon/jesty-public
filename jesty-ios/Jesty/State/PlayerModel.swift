@@ -72,7 +72,14 @@ final class PlayerModel: ObservableObject {
 
     let clock = PlaybackClock()
 
-    private let player = AVPlayer()
+    // Two decks let the next track start while the current one is still fading,
+    // which is what makes a real crossfade possible on iOS. Only one deck owns
+    // the transport at a time; the other is the standby deck used during a fade.
+    private let deckA = AVPlayer()
+    private let deckB = AVPlayer()
+    private var activeDeck = 0
+    private var player: AVPlayer { activeDeck == 0 ? deckA : deckB }
+    private var standbyPlayer: AVPlayer { activeDeck == 0 ? deckB : deckA }
     private var originalQueue: [QueuedSong] = []
     /// Songs queued with "Play next", in the order they were picked. A new pick
     /// lands after that lane and before the rest of the queue, so repeated picks
@@ -87,10 +94,10 @@ final class PlayerModel: ObservableObject {
     private weak var home: HomeStore?
     /// Set by the tab shell when a listening party is active.
     private weak var party: PartyStore?
-    private var timeObserver: Any?
+    private var deckTimeObservers: [Any] = []
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
-    private var timeControlObserver: NSKeyValueObservation?
+    private var timeControlObservers: [NSKeyValueObservation] = []
     private var presenceTask: Task<Void, Never>?
     private var loadGeneration = 0
     /// True once the item for the current track has actually produced audio. The
@@ -132,7 +139,36 @@ final class PlayerModel: ObservableObject {
     /// the player down to zero from this level.
     private var baseVolume: Float = 1
     private var fadeTask: Task<Void, Never>?
-    private var fadeOutStarted = false
+
+    private final class CrossfadeState {
+        let nextIndex: Int
+        let nextSong: Song
+        let oldItem: AVPlayerItem?
+        let newItem: AVPlayerItem
+        let targetVolume: Float
+        let oldStartVolume: Float
+        var task: Task<Void, Never>?
+        var statusObservation: NSKeyValueObservation?
+
+        init(
+            nextIndex: Int,
+            nextSong: Song,
+            oldItem: AVPlayerItem?,
+            newItem: AVPlayerItem,
+            targetVolume: Float,
+            oldStartVolume: Float
+        ) {
+            self.nextIndex = nextIndex
+            self.nextSong = nextSong
+            self.oldItem = oldItem
+            self.newItem = newItem
+            self.targetVolume = targetVolume
+            self.oldStartVolume = oldStartVolume
+        }
+    }
+
+    private var crossfade: CrossfadeState?
+    private var crossfadeTask: Task<Void, Never>?
 
     /// The play the server opened for the current track, and how much of it was
     /// actually heard. Sent back as `listened` when the track ends or is skipped.
@@ -219,26 +255,32 @@ final class PlayerModel: ObservableObject {
         Task { @MainActor [weak self] in
             self?.configureRemoteCommands()
         }
-        player.automaticallyWaitsToMinimizeStalling = true
-        player.actionAtItemEnd = .pause
+        for deck in [deckA, deckB] {
+            deck.automaticallyWaitsToMinimizeStalling = true
+            deck.actionAtItemEnd = .pause
 
-        // The lock screen extrapolates the elapsed time from the rate we publish.
-        // While a track is still buffering the player is not actually playing, so
-        // re-publish when it starts (or stalls) instead of letting the clock run
-        // ahead of the audio.
-        timeControlObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                self?.updateNowPlayingInfo()
+            // The lock screen extrapolates the elapsed time from the rate we publish.
+            // While a track is still buffering the player is not actually playing, so
+            // re-publish when it starts (or stalls) instead of letting the clock run
+            // ahead of the audio. Only the active deck owns the published state.
+            let controlObserver = deck.observe(\.timeControlStatus, options: [.new]) { [weak self, weak deck] _, _ in
+                Task { @MainActor [weak self, weak deck] in
+                    guard let self, let deck, deck === self.player else { return }
+                    self.updateNowPlayingInfo()
+                }
             }
-        }
+            timeControlObservers.append(controlObserver)
 
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.4, preferredTimescale: 600),
-            queue: .main
-        ) { [weak self] time in
-            Task { @MainActor [weak self] in
-                self?.handleTick(time)
+            let timeObserver = deck.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.4, preferredTimescale: 600),
+                queue: .main
+            ) { [weak self, weak deck] time in
+                Task { @MainActor [weak self, weak deck] in
+                    guard let self, let deck, deck === self.player else { return }
+                    self.handleTick(time)
+                }
             }
+            deckTimeObservers.append(timeObserver)
         }
 
         activeObserver = NotificationCenter.default.addObserver(
@@ -341,10 +383,15 @@ final class PlayerModel: ObservableObject {
         if let backgroundObserver {
             NotificationCenter.default.removeObserver(backgroundObserver)
         }
-        if let timeObserver {
-            player.removeTimeObserver(timeObserver)
+        crossfadeTask?.cancel()
+        crossfade?.task?.cancel()
+        crossfade?.statusObservation?.invalidate()
+        for (index, deck) in [deckA, deckB].enumerated() where index < deckTimeObservers.count {
+            deck.removeTimeObserver(deckTimeObservers[index])
         }
-        timeControlObserver?.invalidate()
+        for observer in timeControlObservers {
+            observer.invalidate()
+        }
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
@@ -448,6 +495,7 @@ final class PlayerModel: ObservableObject {
             player.play()
             isPlaying = true
         } else {
+            cancelCrossfade()
             player.pause()
             isPlaying = false
             partySyncAnchor = nil
@@ -767,7 +815,7 @@ final class PlayerModel: ObservableObject {
         playNextLane = []
         isRadio = true
         fadeTask?.cancel()
-        fadeOutStarted = false
+        cancelCrossfade()
         preloadedNext = nil
         baseVolume = 1
         player.volume = 1
@@ -824,6 +872,7 @@ final class PlayerModel: ObservableObject {
 
         if isPlaying {
             fadeTask?.cancel()
+            cancelCrossfade()
             player.pause()
             isPlaying = false
             // Pausing from the lock screen or another app means the listener left,
@@ -837,12 +886,6 @@ final class PlayerModel: ObservableObject {
             activateAudioSession()
             player.play()
             isPlaying = true
-            if fadeOutStarted, clock.duration > 0 {
-                let remaining = clock.duration - clock.position
-                if remaining > 0.05 {
-                    fadePlayerVolume(to: 0, over: remaining)
-                }
-            }
             if needsNewPlayOnResume, let song = currentSong {
                 needsNewPlayOnResume = false
                 beginActivePlay(for: song, at: clock.position)
@@ -872,6 +915,7 @@ final class PlayerModel: ObservableObject {
             }
             resumesAfterInterruption = true
             interruptionPausedAt = Date()
+            cancelCrossfade()
             player.pause()
             isPlaying = false
             updateNowPlayingInfo()
@@ -920,6 +964,7 @@ final class PlayerModel: ObservableObject {
 
         resumesAfterInterruption = false
         interruptionPausedAt = nil
+        cancelCrossfade()
         player.pause()
         isPlaying = false
         updateNowPlayingInfo()
@@ -1077,10 +1122,10 @@ final class PlayerModel: ObservableObject {
             persistState()
             return
         }
+        cancelCrossfade()
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
         clock.position = clamped
         fadeTask?.cancel()
-        fadeOutStarted = false
         player.volume = baseVolume
         updateNowPlayingInfo()
         party?.playbackChanged()
@@ -1088,7 +1133,7 @@ final class PlayerModel: ObservableObject {
 
     func stop() {
         fadeTask?.cancel()
-        fadeOutStarted = false
+        cancelCrossfade()
         preloadedNext = nil
         clearInterruptionResume()
         partySyncAnchor = nil
@@ -1367,7 +1412,7 @@ final class PlayerModel: ObservableObject {
         loadGeneration += 1
         let generation = loadGeneration
         fadeTask?.cancel()
-        fadeOutStarted = false
+        cancelCrossfade()
 
         self.session = session
         activateAudioSession()
@@ -1524,6 +1569,220 @@ final class PlayerModel: ObservableObject {
                 try? await Task.sleep(for: .seconds(stepDuration))
             }
         }
+    }
+
+    /// Starts a crossfade when the current track is in its final window and there
+    /// is a queued track after it. The ticket/preload may need a moment, so the
+    /// work runs in a task guarded by the load generation.
+    private func startCrossfadeIfPossible(session: Session, maxDuration: Double) {
+        guard crossfade == nil, crossfadeTask == nil else { return }
+        let nextIndex = queueIndex + 1
+        guard queue.indices.contains(nextIndex) else { return }
+        let nextSong = queue[nextIndex].song
+        let generation = loadGeneration
+        crossfadeTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            let stream = await self.resolveCrossfadeStream(
+                nextSong,
+                session: session,
+                generation: generation
+            )
+            guard let stream else {
+                self.crossfadeTask = nil
+                return
+            }
+            guard
+                !Task.isCancelled,
+                generation == self.loadGeneration,
+                self.crossfade == nil,
+                self.isPlaying,
+                !self.isRadio,
+                self.party?.isFollowing != true,
+                self.queue.indices.contains(nextIndex),
+                self.queueIndex + 1 == nextIndex,
+                self.queue[nextIndex].song.id == nextSong.id
+            else {
+                self.crossfadeTask = nil
+                return
+            }
+            let remaining = self.clock.duration > 0
+                ? self.clock.duration - self.clock.position
+                : maxDuration
+            let duration = max(0.25, min(maxDuration, remaining > 0.1 ? remaining : maxDuration))
+            self.crossfadeTask = nil
+            self.beginCrossfade(
+                nextIndex: nextIndex,
+                nextSong: nextSong,
+                stream: stream,
+                duration: duration
+            )
+        }
+    }
+
+    private func resolveCrossfadeStream(
+        _ song: Song,
+        session: Session,
+        generation: Int
+    ) async -> (url: URL, gainDb: Double?)? {
+        if let localURL = offline?.localURL(for: song.id)
+            ?? PlaybackCache.shared.localURL(for: song) {
+            return (localURL, nil)
+        }
+        if let preloaded = preloadedNext, preloaded.songId == song.id {
+            preloadedNext = nil
+            return (preloaded.url, preloaded.gainDb)
+        }
+        guard let ticket = try? await session.authorized({ api, token in
+            try await api.playbackTicket(songId: song.id, token: token)
+        }) else { return nil }
+        guard generation == loadGeneration else { return nil }
+        guard
+            let baseURL = session.api?.baseURL,
+            let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+            var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
+            components.host != nil
+        else { return nil }
+        if let token = ticket.ticket, !token.isEmpty {
+            var items = components.queryItems ?? []
+            items.removeAll { $0.name == "ticket" }
+            items.append(URLQueryItem(name: "ticket", value: token))
+            components.queryItems = items
+        }
+        guard let url = components.url else { return nil }
+        return (url, ticket.gainDb)
+    }
+
+    private func beginCrossfade(
+        nextIndex: Int,
+        nextSong: Song,
+        stream: (url: URL, gainDb: Double?),
+        duration: Double
+    ) {
+        let outgoing = player
+        let incoming = standbyPlayer
+        let newItem = AVPlayerItem(url: stream.url)
+        let targetVolume = PlaybackPreferences.volume(for: stream.gainDb)
+        let oldStart = max(outgoing.volume, 0.0001)
+        incoming.volume = 0
+        incoming.replaceCurrentItem(with: newItem)
+        incoming.play()
+        let state = CrossfadeState(
+            nextIndex: nextIndex,
+            nextSong: nextSong,
+            oldItem: outgoing.currentItem,
+            newItem: newItem,
+            targetVolume: targetVolume,
+            oldStartVolume: oldStart
+        )
+        state.statusObservation = newItem.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            Task { @MainActor [weak self] in
+                self?.abortCrossfade(failedItem: observed)
+            }
+        }
+        crossfade = state
+        let steps = max(1, Int(duration * 20))
+        let stepDuration = duration / Double(steps)
+        state.task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                guard self.crossfade === state, self.player === outgoing else { return }
+                let progress = Float(step) / Float(steps)
+                let angle = progress * .pi / 2
+                outgoing.volume = oldStart * cos(angle)
+                incoming.volume = targetVolume * sin(angle)
+                try? await Task.sleep(for: .seconds(stepDuration))
+            }
+            guard !Task.isCancelled, self.crossfade === state else { return }
+            self.finishCrossfade()
+        }
+    }
+
+    private func finishCrossfade() {
+        guard let state = crossfade else { return }
+        crossfade = nil
+        state.task?.cancel()
+        state.statusObservation?.invalidate()
+        let outgoing = player
+        let incoming = standbyPlayer
+        guard incoming.currentItem === state.newItem, state.newItem.status != .failed else {
+            // The incoming track never became playable; let the normal advance path
+            // fetch and start it instead of leaving silence.
+            resetStandbyDeck()
+            next()
+            return
+        }
+        let position = incoming.currentTime().seconds
+        outgoing.pause()
+        outgoing.replaceCurrentItem(with: nil)
+        outgoing.volume = 0
+        activeDeck = activeDeck == 0 ? 1 : 0
+        // `player` is the incoming deck now.
+        player.volume = state.targetVolume
+        baseVolume = state.targetVolume
+        fadeTask?.cancel()
+        finishActivePlay()
+        queueIndex = state.nextIndex
+        currentSong = state.nextSong
+        loadGeneration += 1
+        let generation = loadGeneration
+        preloadedNext = nil
+        itemStartedPlaying = false
+        isPlaying = true
+        clock.position = position.isFinite ? max(0, position) : 0
+        clock.duration = Double(state.nextSong.durationSeconds ?? 0)
+        if let item = player.currentItem {
+            let itemDuration = item.duration.seconds
+            if itemDuration.isFinite, itemDuration > 0 {
+                clock.duration = itemDuration
+            }
+            observeEnd(of: item)
+            observeStatus(of: item)
+        }
+        updateNowPlayingInfo()
+        sendPresence()
+        party?.playbackChanged()
+        persistState()
+        schedulePrefetch()
+        if let session {
+            preloadNextTrack(after: state.nextSong, session: session, generation: generation)
+        }
+        beginActivePlay(for: state.nextSong, at: clock.position)
+        Task { [weak self] in
+            await self?.topUpRadioTail()
+        }
+    }
+
+    private func abortCrossfade(failedItem: AVPlayerItem) {
+        guard let state = crossfade, state.newItem === failedItem else { return }
+        state.task?.cancel()
+        state.statusObservation?.invalidate()
+        crossfade = nil
+        resetStandbyDeck()
+        if player.currentItem === state.oldItem {
+            player.volume = baseVolume
+        }
+    }
+
+    private func resetStandbyDeck() {
+        standbyPlayer.pause()
+        standbyPlayer.replaceCurrentItem(with: nil)
+        standbyPlayer.volume = 0
+    }
+
+    private func cancelCrossfade() {
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+        if let state = crossfade {
+            state.task?.cancel()
+            state.statusObservation?.invalidate()
+            crossfade = nil
+            if player.currentItem === state.oldItem {
+                player.volume = baseVolume
+            }
+        }
+        resetStandbyDeck()
     }
 
     /// Fetches the next queued track's stream URL in the background. The ticket
@@ -1728,19 +1987,20 @@ final class PlayerModel: ObservableObject {
            itemDuration > 0 {
             clock.duration = itemDuration
         }
-        // Crossfade: ramp the current track down over its final seconds. Seeking
-        // back out of the window restores the normal level.
+        // Crossfade: start the next queued track on the standby deck before this
+        // one ends and ramp both volumes together. Unlike the previous fade-out /
+        // fade-in handoff this actually overlaps the two tracks.
         if isPlaying, !isRadio, clock.duration > 0, seconds.isFinite {
-            let crossfade = PlaybackPreferences.crossfadeSeconds
+            let crossfadeSeconds = PlaybackPreferences.crossfadeSeconds
             let remaining = clock.duration - seconds
-            if crossfade > 0, remaining > 0.05, remaining <= crossfade {
-                if !fadeOutStarted {
-                    fadeOutStarted = true
-                    fadePlayerVolume(to: 0, over: remaining)
-                }
-            } else if crossfade > 0, remaining > crossfade, fadeOutStarted {
-                fadeOutStarted = false
-                fadePlayerVolume(to: baseVolume, over: 0.25)
+            if crossfadeSeconds > 0,
+               remaining > 0.15,
+               remaining <= crossfadeSeconds,
+               crossfade == nil,
+               crossfadeTask == nil,
+               party?.isFollowing != true,
+               let session {
+                startCrossfadeIfPossible(session: session, maxDuration: min(remaining, crossfadeSeconds))
             }
         }
         // Keep the cache fresh without writing to UserDefaults every tick.
@@ -1924,6 +2184,14 @@ final class PlayerModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
+                // An old item from before a crossfade swap can still report its end.
+                guard self.player.currentItem === item else { return }
+                if self.crossfade != nil {
+                    // The outgoing track ended while the incoming one is already
+                    // playing: finish the handoff now instead of waiting for the ramp.
+                    self.finishCrossfade()
+                    return
+                }
                 // A guest waits for the host to move the party; sending a skip
                 // here would double-advance when everyone's track ends together.
                 if self.party?.isFollowing == true { return }
@@ -2025,6 +2293,7 @@ final class PlayerModel: ObservableObject {
         }
         resumesAfterInterruption = false
         interruptionPausedAt = nil
+        cancelCrossfade()
         player.pause()
         isPlaying = false
         updateNowPlayingInfo()

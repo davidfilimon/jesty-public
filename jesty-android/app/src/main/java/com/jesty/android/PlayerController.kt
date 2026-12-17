@@ -8,11 +8,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.CoroutineScope
@@ -74,9 +76,29 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     private var originalQueue: List<Song> = emptyList()
     private var baseVolume = 1f
     private var lastGainDb: Double? = null
-    private var fadeJob: Job? = null
-    private var fadeOutStarted = false
     private var playGeneration = 0
+
+    private data class PreparedNext(
+        val songId: String,
+        val url: String,
+        val ticket: PlaybackTicket?,
+        val gainDb: Double?,
+    )
+
+    private data class CrossfadeState(
+        val nextIndex: Int,
+        val nextSong: Song,
+        val nextItem: MediaItem,
+        val targetVolume: Float,
+        val gainDb: Double?,
+        val oldVolume: Float,
+    )
+
+    private var preparedNext: PreparedNext? = null
+    private var prefetchJob: Job? = null
+    private var crossfadePlayer: ExoPlayer? = null
+    private var crossfadeJob: Job? = null
+    private var crossfadeState: CrossfadeState? = null
     private var loadingTail = false
     private var applyingPartyCommand = false
     private var pendingTransferSeek: Double? = null
@@ -97,7 +119,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         override fun onPlaybackStateChanged(playbackState: Int) {
             isBuffering = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_ENDED) {
-                next()
+                if (crossfadeState != null) finishCrossfade() else next()
             }
         }
 
@@ -170,18 +192,12 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         }
         lastPosition = position
 
-        if (isPlaying && !isRadio && duration > 0) {
+        if (isPlaying && !isRadio && duration > 0 && !vm.party.isFollowing) {
             val crossfade = vm.crossfadeSeconds.toDouble()
             if (crossfade > 0) {
                 val remaining = duration - position
-                if (remaining > 0.05 && remaining <= crossfade) {
-                    if (!fadeOutStarted) {
-                        fadeOutStarted = true
-                        fadeVolume(0f, remaining)
-                    }
-                } else if (remaining > crossfade && fadeOutStarted) {
-                    fadeOutStarted = false
-                    fadeVolume(baseVolume, 0.25)
+                if (remaining > 0.15 && remaining <= crossfade) {
+                    maybeStartCrossfade(remaining)
                 }
             }
         }
@@ -192,26 +208,172 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         return 10.0.pow(gainDb / 20.0).toFloat().coerceIn(0f, 1f)
     }
 
-    private fun fadeVolume(target: Float, seconds: Double) {
-        fadeJob?.cancel()
-        val start = controller?.volume ?: baseVolume
-        val totalSteps = max(1, (seconds * 20).roundToInt())
-        val stepDelay = max(10L, (seconds * 1000 / totalSteps).toLong())
-        fadeJob = scope.launch {
-            for (step in 1..totalSteps) {
+    fun onPreferencesChanged() {
+        baseVolume = gainToVolume(lastGainDb)
+        if (vm.crossfadeSeconds <= 0) {
+            cancelCrossfade()
+        } else if (crossfadeState == null) {
+            withPlayer { player -> player.volume = baseVolume }
+            prefetchNextForCrossfade()
+        }
+    }
+
+    private fun ensureCrossfadePlayer(): ExoPlayer {
+        crossfadePlayer?.let { return it }
+        val attributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val player = ExoPlayer.Builder(appContext)
+            // The primary player owns audio focus; the short overlapping deck must
+            // not steal it or it would pause the outgoing track mid-fade.
+            .setAudioAttributes(attributes, false)
+            .build()
+        crossfadePlayer = player
+        return player
+    }
+
+    private fun releaseCrossfadePlayer() {
+        crossfadePlayer?.let { player ->
+            try {
+                player.stop()
+            } catch (_: Exception) {
+                // The deck may already be released.
+            }
+            player.release()
+        }
+        crossfadePlayer = null
+    }
+
+    private fun cancelCrossfade() {
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        crossfadeState = null
+        releaseCrossfadePlayer()
+        withPlayer { player -> player.volume = baseVolume }
+    }
+
+    private fun maybeStartCrossfade(remaining: Double) {
+        if (crossfadeState != null || crossfadeJob != null) return
+        if (isRadio || vm.party.isFollowing) return
+        val nextIndex = queueIndex + 1
+        if (!queue.indices.contains(nextIndex)) return
+        val nextSong = queue[nextIndex]
+        val prepared = preparedNext
+        if (prepared == null || prepared.songId != nextSong.id) return
+        val oldVolume = (controller?.volume ?: baseVolume).coerceAtLeast(0.0001f)
+        val targetVolume = gainToVolume(prepared.gainDb)
+        val item = songMediaItem(nextSong, prepared.url, prepared.ticket)
+        val secondary = ensureCrossfadePlayer()
+        val fadeDuration = min(max(remaining, 0.25), vm.crossfadeSeconds.toDouble())
+        try {
+            secondary.volume = 0f
+            secondary.setMediaItem(item)
+            secondary.prepare()
+            secondary.playWhenReady = true
+        } catch (_: Exception) {
+            releaseCrossfadePlayer()
+            return
+        }
+        val state = CrossfadeState(
+            nextIndex = nextIndex,
+            nextSong = nextSong,
+            nextItem = item,
+            targetVolume = targetVolume,
+            gainDb = prepared.gainDb,
+            oldVolume = oldVolume,
+        )
+        crossfadeState = state
+        preparedNext = null
+        val steps = max(1, (fadeDuration * 20).roundToInt())
+        val stepDelay = max(10L, (fadeDuration * 1000 / steps).toLong())
+        crossfadeJob = scope.launch {
+            for (step in 1..steps) {
                 if (!isActive) return@launch
-                val progress = step.toFloat() / totalSteps
-                val next = (start + (target - start) * progress).coerceIn(0f, 1f)
-                withPlayer { player -> player.volume = next }
+                if (crossfadeState !== state) return@launch
+                val progress = step.toFloat() / steps
+                val angle = progress * (Math.PI / 2.0)
+                val oldLevel = (oldVolume * kotlin.math.cos(angle)).toFloat().coerceIn(0f, 1f)
+                val newLevel = (targetVolume * kotlin.math.sin(angle)).toFloat().coerceIn(0f, 1f)
+                withPlayer { player -> player.volume = oldLevel }
+                secondary.volume = newLevel
                 delay(stepDelay)
+            }
+            if (isActive && crossfadeState === state) {
+                finishCrossfade()
             }
         }
     }
 
-    fun onPreferencesChanged() {
-        baseVolume = gainToVolume(lastGainDb)
-        if (fadeJob?.isActive != true) {
-            withPlayer { player -> player.volume = if (fadeOutStarted) 0f else baseVolume }
+    private fun finishCrossfade() {
+        val state = crossfadeState ?: return
+        crossfadeState = null
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        val secondary = crossfadePlayer
+        val elapsedMs = secondary?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val elapsedSeconds = elapsedMs / 1000.0
+        val secondaryDuration = secondary?.duration ?: C.TIME_UNSET
+        val durationSeconds = if (secondaryDuration > 0 && secondaryDuration != C.TIME_UNSET) {
+            secondaryDuration / 1000.0
+        } else {
+            (state.nextSong.durationSeconds ?: 0).toDouble()
+        }
+        releaseCrossfadePlayer()
+        finishActivePlay()
+        queueIndex = state.nextIndex
+        currentSong = state.nextSong
+        isRadio = false
+        radioStation = null
+        error = null
+        position = elapsedSeconds
+        lastPosition = elapsedSeconds
+        duration = durationSeconds
+        baseVolume = state.targetVolume
+        lastGainDb = state.gainDb
+        playGeneration++
+        withPlayer { player ->
+            player.volume = state.targetVolume
+            player.setMediaItem(state.nextItem)
+            player.prepare()
+            if (elapsedMs > 0) player.seekTo(elapsedMs)
+            player.play()
+        }
+        beginActivePlay(state.nextSong, null)
+        syncMediaSession()
+        prefetchNextForCrossfade()
+        vm.onPlaybackChanged()
+    }
+
+    private fun prefetchNextForCrossfade() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        preparedNext = null
+        if (vm.crossfadeSeconds <= 0 || isRadio || vm.party.isFollowing) return
+        val nextIndex = queueIndex + 1
+        if (!queue.indices.contains(nextIndex)) return
+        val nextSong = queue[nextIndex]
+        val generation = playGeneration
+        val currentId = currentSong?.id
+        prefetchJob = scope.launch {
+            try {
+                val local = vm.offlineFile(nextSong.id)
+                val prepared = if (local != null) {
+                    PreparedNext(nextSong.id, Uri.fromFile(local).toString(), null, null)
+                } else {
+                    val ticket = vm.playbackTicket(nextSong.id)
+                    PreparedNext(nextSong.id, vm.streamUrl(ticket), ticket, ticket.gainDb)
+                }
+                if (generation == playGeneration &&
+                    queueIndex + 1 == nextIndex &&
+                    queue.getOrNull(nextIndex)?.id == nextSong.id &&
+                    currentSong?.id == currentId
+                ) {
+                    preparedNext = prepared
+                }
+            } catch (_: Exception) {
+                // The next track can still be fetched by the normal handoff.
+            }
         }
     }
 
@@ -346,9 +508,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         startPositionSeconds: Double? = null,
         autoPlay: Boolean = true,
     ) {
+        cancelCrossfade()
+        prefetchJob?.cancel()
+        prefetchJob = null
+        preparedNext = null
         val generation = ++playGeneration
-        fadeJob?.cancel()
-        fadeOutStarted = false
         scope.launch {
             try {
                 val local = vm.offlineFile(song.id)
@@ -361,12 +525,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 }
                 lastGainDb = ticket?.gainDb
                 baseVolume = gainToVolume(ticket?.gainDb)
-                fadeJob?.cancel()
-                val startAtZero = autoPlay && vm.crossfadeSeconds > 0
                 val startPosition = startPositionSeconds ?: pendingTransferSeek.also { pendingTransferSeek = null }
                 val item = songMediaItem(song, url, ticket)
                 withPlayer { player ->
-                    player.volume = if (startAtZero) 0f else baseVolume
+                    player.volume = baseVolume
                     player.setMediaItem(item)
                     player.prepare()
                     if (startPosition != null && startPosition > 0) {
@@ -378,10 +540,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 lastPosition = position
                 duration = (song.durationSeconds ?: 0).toDouble()
                 error = null
-                if (startAtZero) {
-                    fadeVolume(baseVolume, min(0.5, vm.crossfadeSeconds * 0.25))
-                }
                 beginActivePlay(song, reason)
+                prefetchNextForCrossfade()
                 vm.onPlaybackChanged()
             } catch (failure: Exception) {
                 if (generation != playGeneration) return@launch
@@ -473,14 +633,17 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun pauseForOtherDevice() {
         if (!isPlaying || vm.party.isActive) return
+        cancelCrossfade()
         withPlayer { player -> player.pause() }
     }
 
     fun playRadio(station: RadioStation) {
         finishActivePlay()
         playGeneration++
-        fadeJob?.cancel()
-        fadeOutStarted = false
+        prefetchJob?.cancel()
+        prefetchJob = null
+        preparedNext = null
+        cancelCrossfade()
         isRadio = true
         radioStation = station
         currentSong = null
@@ -544,14 +707,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         if (connected.isPlaying) {
-            fadeJob?.cancel()
+            cancelCrossfade()
             connected.pause()
         } else {
             connected.play()
-            if (fadeOutStarted && duration > 0) {
-                val remaining = duration - position
-                if (remaining > 0.05) fadeVolume(0f, remaining)
-            }
         }
         vm.onPlaybackChanged()
     }
@@ -566,6 +725,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             queue = queue.take(queueIndex + 1)
         }
         shuffle = false
+        prefetchNextForCrossfade()
         vm.onPlaybackChanged()
     }
 
@@ -575,6 +735,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         if (isRadio) return
+        cancelCrossfade()
+        prefetchJob?.cancel()
+        prefetchJob = null
+        preparedNext = null
         val nextIndex = queueIndex + 1
         if (nextIndex in queue.indices) {
             finishActivePlay()
@@ -628,6 +792,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         if (isRadio) return
+        cancelCrossfade()
         if (position > 5) {
             seekInternal(0.0)
             return
@@ -653,14 +818,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         if (isRadio) return
         val limit = if (duration > 0) duration else seconds
         val clamped = seconds.coerceIn(0.0, limit)
+        cancelCrossfade()
         withPlayer { player ->
             player.seekTo((clamped * 1000).toLong())
             player.volume = baseVolume
         }
         position = clamped
         lastPosition = clamped
-        fadeOutStarted = false
-        fadeJob?.cancel()
         vm.onPlaybackChanged()
     }
 
@@ -693,6 +857,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         updated.add(min(currentIndex + 1, updated.size), song)
         queue = updated
         queueIndex = updated.indexOfFirst { it.id == currentSong?.id }.coerceAtLeast(0)
+        prefetchNextForCrossfade()
         vm.onPlaybackChanged()
     }
 
@@ -706,6 +871,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val currentId = currentSong?.id
         queue = updated
         queueIndex = updated.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+        prefetchNextForCrossfade()
         vm.onPlaybackChanged()
     }
 
@@ -715,6 +881,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         if (index < 0 || index == queueIndex) return
         queue = queue.filterIndexed { position, _ -> position != index }
         if (index < queueIndex) queueIndex -= 1
+        prefetchNextForCrossfade()
         vm.onPlaybackChanged()
     }
 
@@ -765,14 +932,17 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             from > queueIndex && target <= queueIndex -> queueIndex + 1
             else -> queueIndex
         }.coerceIn(0, (mutable.size - 1).coerceAtLeast(0))
+        prefetchNextForCrossfade()
         vm.onPlaybackChanged()
     }
 
     fun stop() {
         finishActivePlay()
         playGeneration++
-        fadeJob?.cancel()
-        fadeOutStarted = false
+        prefetchJob?.cancel()
+        prefetchJob = null
+        preparedNext = null
+        cancelCrossfade()
         withPlayer { player ->
             player.stop()
             player.clearMediaItems()
@@ -799,6 +969,9 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     fun release() {
         PlaybackBridge.detach(this)
         finishActivePlay()
+        prefetchJob?.cancel()
+        prefetchJob = null
+        cancelCrossfade()
         scope.launch {
             // Give the result a moment to leave before the controller goes away.
             delay(250)

@@ -294,6 +294,7 @@ public sealed class AuthService(
 
         database.Users.Remove(user);
         await database.SaveChangesAsync(cancellationToken);
+        presence.Remove(userId);
         return AccountDeletionResult.Deleted;
     }
 

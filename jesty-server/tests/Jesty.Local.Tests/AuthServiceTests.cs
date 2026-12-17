@@ -777,17 +777,20 @@ public sealed class AuthServiceTests
     public async Task DeleteAccount_RemovesTheUserAndTheirTokens()
     {
         await using var database = CreateDatabase();
-        var service = CreateService(database);
+        var presence = new PresenceTracker(TimeProvider.System);
+        var service = CreateService(database, presence: presence);
         var registered = await service.RegisterAsync(
             new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
         var listener = await service.RegisterAsync(
             new RegisterRequest("listener", "listener@example.com", "another-correct-password"));
+        presence.Report(listener!.UserId, "phone", null, isPlaying: false);
 
-        var result = await service.DeleteAccountAsync(listener!.UserId);
+        var result = await service.DeleteAccountAsync(listener.UserId);
 
         Assert.Equal(AccountDeletionResult.Deleted, result);
         Assert.DoesNotContain(await database.Users.ToArrayAsync(), user => user.Id == listener.UserId);
         Assert.DoesNotContain(await database.RefreshTokens.ToArrayAsync(), token => token.UserId == listener.UserId);
+        Assert.Empty(presence.Snapshot());
         Assert.NotNull(await database.Users.SingleOrDefaultAsync(user => user.Id == registered!.UserId));
     }
 
@@ -803,6 +806,7 @@ public sealed class AuthServiceTests
 
         Assert.Equal(AccountDeletionResult.LastAdmin, result);
         Assert.NotNull(await database.Users.SingleOrDefaultAsync(user => user.Id == owner.UserId));
+        Assert.NotNull(await service.LoginAsync(new LoginRequest("owner", "correct-horse-battery")));
     }
 
     [Fact]
@@ -834,7 +838,8 @@ public sealed class AuthServiceTests
 
     private static AuthService CreateService(
         MusicDbContext database,
-        IDictionary<string, string?>? overrides = null)
+        IDictionary<string, string?>? overrides = null,
+        PresenceTracker? presence = null)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -860,7 +865,7 @@ public sealed class AuthServiceTests
             database,
             configuration,
             new PasswordHasher<UserAccount>(),
-            new PresenceTracker(TimeProvider.System));
+            presence ?? new PresenceTracker(TimeProvider.System));
     }
 
     private static ClaimsPrincipal ValidateAccessToken(string accessToken)

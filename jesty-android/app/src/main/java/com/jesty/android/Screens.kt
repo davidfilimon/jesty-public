@@ -2531,6 +2531,7 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
         if (isAdmin) ProfileTab.entries else listOf(ProfileTab.Account, ProfileTab.Downloads)
     }
     var selectedTab by remember { mutableStateOf(ProfileTab.Account) }
+    var confirmDeleteAccount by remember { mutableStateOf(false) }
     val activeTab = if (selectedTab in tabs) selectedTab else ProfileTab.Account
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -2778,6 +2779,22 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                     ErrorNote(viewModel.updateError)
                     NoticeNote(viewModel.updateNotice)
                 }
+                ProfileSectionBlock("Delete account") {
+                    Text(
+                        text = "Permanently delete your account, playlists, likes, downloads and listening history from the server. This cannot be undone.",
+                        color = JestyColors.Secondary,
+                        fontSize = 12.sp,
+                    )
+                    ErrorNote(viewModel.accountDeleteError)
+                    PillButton(
+                        text = if (viewModel.accountDeleteBusy) "Deleting…" else "Delete account",
+                        onClick = {
+                            viewModel.clearAccountDeleteError()
+                            confirmDeleteAccount = true
+                        },
+                        enabled = !viewModel.accountDeleteBusy,
+                    )
+                }
             }
 
             ProfileTab.Downloads -> {
@@ -2804,6 +2821,41 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
             )
         }
         Spacer(Modifier.height(16.dp))
+    }
+    if (confirmDeleteAccount) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!viewModel.accountDeleteBusy) confirmDeleteAccount = false
+            },
+            containerColor = JestyColors.Surface,
+            title = { Text("Delete your account?", color = JestyColors.Text) },
+            text = {
+                Text(
+                    "This permanently deletes your account, playlists, likes, downloads and listening history from the server. This cannot be undone.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDeleteAccount = false
+                        viewModel.deleteAccount()
+                    },
+                    enabled = !viewModel.accountDeleteBusy,
+                ) {
+                    Text("Delete account", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDeleteAccount = false },
+                    enabled = !viewModel.accountDeleteBusy,
+                ) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
     }
 }
 

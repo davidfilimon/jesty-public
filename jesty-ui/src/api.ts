@@ -1272,6 +1272,13 @@ export function uploadAvatar(accessToken: string, file: File): Promise<void> {
   })
 }
 
+export function deleteAccount(accessToken: string): Promise<void> {
+  return request('/api/account', {
+    ...authorizedRequest(accessToken),
+    method: 'DELETE',
+  })
+}
+
 export function deleteAvatar(accessToken: string): Promise<void> {
   return request('/api/account/avatar', {
     ...authorizedRequest(accessToken),

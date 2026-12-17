@@ -7,6 +7,7 @@ import {
   clearRating,
   changeAccountPassword,
   createPlaylist,
+  deleteAccount,
   deleteAvatar,
   deleteCollectionCover,
   deleteSong,
@@ -1455,6 +1456,7 @@ function LibraryScreen({
   onChangePassword,
   onUploadAvatar,
   onRemoveAvatar,
+  onDeleteAccount,
   withAccessToken,
   theme,
   onToggleTheme,
@@ -1573,6 +1575,7 @@ function LibraryScreen({
   onChangePassword: (currentPassword: string, newPassword: string) => Promise<boolean>
   onUploadAvatar: (file: File) => Promise<boolean>
   onRemoveAvatar: () => Promise<boolean>
+  onDeleteAccount: () => Promise<boolean>
   withAccessToken: WithAccessToken
   theme: Theme
   onToggleTheme: () => void
@@ -4576,6 +4579,7 @@ function LibraryScreen({
               onUpdateEmail={onUpdateEmail}
               onUploadAvatar={onUploadAvatar}
               onRemoveAvatar={onRemoveAvatar}
+              onDeleteAccount={onDeleteAccount}
               withAccessToken={withAccessToken}
               onUpdateRunning={setServerUpdating}
               profile={profile}
@@ -7254,6 +7258,21 @@ function App() {
     }
   }
 
+  async function handleDeleteAccount(): Promise<boolean> {
+    setProfileError('')
+    setProfileNotice('')
+    try {
+      await withFreshAccessToken((accessToken) => deleteAccount(accessToken))
+      setProfile(null)
+      // The server already deleted every token and device for this account.
+      void handleLogout(false)
+      return true
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : 'Could not delete your account.')
+      return false
+    }
+  }
+
   async function handleAuth(
     username: string,
     email: string,
@@ -8581,6 +8600,7 @@ function App() {
         onChangePassword={handleChangePassword}
         onUploadAvatar={handleUploadAvatar}
         onRemoveAvatar={handleRemoveAvatar}
+        onDeleteAccount={handleDeleteAccount}
         withAccessToken={withFreshAccessToken}
         onToggleLike={(song) => void handleToggleLike(song)}
         onRateSong={(song, rating) => void handleRateSong(song, rating)}

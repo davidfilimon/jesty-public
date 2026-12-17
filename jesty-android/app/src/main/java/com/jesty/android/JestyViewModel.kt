@@ -129,6 +129,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var accountProfile by mutableStateOf<AccountProfile?>(null)
         private set
+    var accountDeleteBusy by mutableStateOf(false)
+        private set
+    var accountDeleteError by mutableStateOf<String?>(null)
+        private set
     var avatarVersion by mutableStateOf(0)
         private set
     var playlistCoverVersion by mutableStateOf(0)
@@ -487,43 +491,71 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     // Signing out locally must succeed even if the server is unreachable.
                 }
             }
-            updateTokens(null)
-            offline.deactivate()
-            pendingPlays.deactivate()
-            songs = emptyList()
-            likedIds = emptySet()
-            ratings = emptyMap()
-            playlists = emptyList()
-            smartPlaylists = emptyList()
-            home = null
-            homeError = null
-            libraryError = null
-            actionError = null
-            actionNotice = null
-            friends = emptyList()
-            messageThreads = emptyList()
-            unreadMessages = 0
-            sharedPlaylists = emptyList()
-            releases = emptyList()
-            releasesSeenDate = null
-            devices = null
-            sessions = emptyList()
-            serverUpdateStatus = null
-            serverUpdateMessage = null
-            serverUpdateError = null
-            serverConnectInfo = null
-            accountProfile = null
-            libraryLocation = null
-            genreStatus = null
-            analysisStatus = null
-            invites = emptyList()
-            adminUsers = emptyList()
-            passwordReset = null
-            settingsLoaded = false
-            socialError = null
-            socialNotice = null
-            lyricsCache.clear()
+            clearLocalSession(removeDownloads = false)
         }
+    }
+
+    fun clearAccountDeleteError() {
+        accountDeleteError = null
+    }
+
+    fun deleteAccount() {
+        if (accountDeleteBusy) return
+        viewModelScope.launch {
+            accountDeleteBusy = true
+            accountDeleteError = null
+            try {
+                authorized { token -> api.send("DELETE", "/api/account", token) }
+                stopBackgroundLoops()
+                party.reset()
+                player.stop()
+                clearLocalSession(removeDownloads = true)
+            } catch (error: Exception) {
+                accountDeleteError = friendlyError(error)
+            } finally {
+                accountDeleteBusy = false
+            }
+        }
+    }
+
+    private fun clearLocalSession(removeDownloads: Boolean) {
+        updateTokens(null)
+        if (removeDownloads) offline.removeAll()
+        offline.deactivate()
+        pendingPlays.deactivate()
+        songs = emptyList()
+        likedIds = emptySet()
+        ratings = emptyMap()
+        playlists = emptyList()
+        smartPlaylists = emptyList()
+        home = null
+        homeError = null
+        libraryError = null
+        actionError = null
+        actionNotice = null
+        friends = emptyList()
+        messageThreads = emptyList()
+        unreadMessages = 0
+        sharedPlaylists = emptyList()
+        releases = emptyList()
+        releasesSeenDate = null
+        devices = null
+        sessions = emptyList()
+        serverUpdateStatus = null
+        serverUpdateMessage = null
+        serverUpdateError = null
+        serverConnectInfo = null
+        accountProfile = null
+        libraryLocation = null
+        genreStatus = null
+        analysisStatus = null
+        invites = emptyList()
+        adminUsers = emptyList()
+        passwordReset = null
+        settingsLoaded = false
+        socialError = null
+        socialNotice = null
+        lyricsCache.clear()
     }
 
     fun loadAll() {

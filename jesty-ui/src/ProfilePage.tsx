@@ -60,6 +60,7 @@ export function ProfilePage({
   onAnalysisStatus,
   onUpdateRunning,
   onLogout,
+  onDeleteAccount,
 }: {
   profile: AccountProfile | null
   loading: boolean
@@ -77,6 +78,7 @@ export function ProfilePage({
   onAnalysisStatus?: (status: AudioAnalysisStatus | null) => void
   onUpdateRunning?: (running: boolean) => void
   onLogout?: () => void
+  onDeleteAccount: () => Promise<boolean>
 }) {
   const [email, setEmail] = useState(profile?.email ?? '')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -86,6 +88,8 @@ export function ProfilePage({
   const [savingEmail, setSavingEmail] = useState(false)
   const [savingPassword, setSavingPassword] = useState(false)
   const [savingAvatar, setSavingAvatar] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [deletingAccount, setDeletingAccount] = useState(false)
   const [tab, setTab] = useState<ProfileTab>('account')
   // Bumped when the pairing QR creates the reusable invite, so the list below
   // reloads without the admin leaving the page.
@@ -142,6 +146,13 @@ export function ProfilePage({
       setNewPassword('')
       setConfirmPassword('')
     }
+  }
+
+  async function deleteConfirmed() {
+    setDeletingAccount(true)
+    const deleted = await onDeleteAccount()
+    setDeletingAccount(false)
+    if (!deleted) setConfirmingDelete(false)
   }
 
   return (
@@ -351,6 +362,45 @@ export function ProfilePage({
                 <PlaybackSettingsCard />
                 <ScrobblingCard withAccessToken={withAccessToken} />
                 <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
+                <div className="profile-card profile-form">
+                  <div className="profile-card__head">
+                    <h2>Delete account</h2>
+                    <p>
+                      Permanently delete your account, playlists, likes, downloads and
+                      listening history from the server. This cannot be undone.
+                    </p>
+                  </div>
+                  <div className="profile-form__footer">
+                    {confirmingDelete ? (
+                      <>
+                        <button
+                          className="danger-button"
+                          disabled={deletingAccount}
+                          type="button"
+                          onClick={() => void deleteConfirmed()}
+                        >
+                          {deletingAccount ? 'Deleting…' : 'Confirm delete account'}
+                        </button>
+                        <button
+                          className="dialog-secondary"
+                          disabled={deletingAccount}
+                          type="button"
+                          onClick={() => setConfirmingDelete(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="danger-button"
+                        type="button"
+                        onClick={() => setConfirmingDelete(true)}
+                      >
+                        Delete account
+                      </button>
+                    )}
+                  </div>
+                </div>
               </>
             )}
 

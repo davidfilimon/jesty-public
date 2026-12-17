@@ -7,6 +7,7 @@ import {
   copyUserPlaylist,
   createParty,
   createPlaylist,
+  deleteAccount,
   deletePlaylist,
   deletePlaylistCover,
   deleteSong,
@@ -98,6 +99,7 @@ vi.mock('./api', async (importOriginal) => {
     copyUserPlaylist: vi.fn(),
     createParty: vi.fn(),
     createPlaylist: vi.fn(),
+    deleteAccount: vi.fn(),
     deleteAvatar: vi.fn(),
     deletePlaylist: vi.fn(),
     deletePlaylistCover: vi.fn(),
@@ -548,6 +550,29 @@ describe('Jesty UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(await screen.findByText('Studio x y')).toBeTruthy()
+  })
+
+  it('deletes the account after confirmation from the profile page', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([])
+    vi.mocked(getAccountProfile).mockResolvedValue({
+      userId: 'user-id',
+      username: 'david',
+      email: 'david@example.com',
+      role: 'admin',
+      hasAvatar: false,
+    })
+    vi.mocked(deleteAccount).mockResolvedValue()
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open profile' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete account' }))
+    expect(deleteAccount).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete account' }))
+
+    await waitFor(() => expect(deleteAccount).toHaveBeenCalledWith('access-token'))
+    expect(await screen.findByRole('tab', { name: 'Sign in' })).toBeTruthy()
   })
 
   it('publishes the track to the Media Session API for the OS now playing widget', async () => {

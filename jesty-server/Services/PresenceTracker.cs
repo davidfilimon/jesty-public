@@ -172,6 +172,35 @@ public sealed class PresenceTracker(TimeProvider clock)
             .FirstOrDefault();
     }
 
+    /// <summary>
+    /// Drops every live session, active-client marker and queued command for an
+    /// account that was deleted, and removes it from the published snapshot so
+    /// other listeners stop seeing it immediately.
+    /// </summary>
+    public void Remove(Guid userId)
+    {
+        var prefix = $"{userId:N}|";
+        foreach (var pair in sessions)
+        {
+            if (pair.Value.UserId == userId)
+            {
+                sessions.TryRemove(pair.Key, out _);
+            }
+        }
+        activeClients.TryRemove(userId, out _);
+        foreach (var pair in commands)
+        {
+            if (pair.Key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                commands.TryRemove(pair.Key, out _);
+            }
+        }
+        lock (publishGate)
+        {
+            published = published.Where(entry => entry.UserId != userId).ToArray();
+        }
+    }
+
     /// <summary>Leaves a one-shot command for a device; the newest one wins.</summary>
     public void QueueCommand(Guid userId, string? clientId, DeviceCommand command)
     {

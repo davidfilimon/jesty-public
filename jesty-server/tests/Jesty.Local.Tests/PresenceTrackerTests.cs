@@ -65,6 +65,24 @@ public sealed class PresenceTrackerTests
     }
 
     [Fact]
+    public void Remove_DropsTheUserFromThePublishedSnapshotImmediately()
+    {
+        var clock = new ManualClock();
+        var tracker = new PresenceTracker(clock);
+        var deleted = Guid.NewGuid();
+        var other = Guid.NewGuid();
+
+        tracker.Report(deleted, "phone", null, isPlaying: true);
+        tracker.Report(other, "desktop", null, isPlaying: true);
+        Assert.Equal(2, tracker.Snapshot().Count);
+
+        tracker.Remove(deleted);
+
+        Assert.Equal(other, Assert.Single(tracker.Snapshot()).UserId);
+        Assert.Empty(tracker.GetDevices(deleted));
+    }
+
+    [Fact]
     public void Snapshot_HoldsThePublishedStatusForThirtySeconds()
     {
         var clock = new ManualClock();

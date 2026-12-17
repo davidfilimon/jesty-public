@@ -1,0 +1,29 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- The system mask keeps the artwork inside a 192dp circle; the logo is
+         scaled and centred so none of its corners are clipped. -->
+    <group
+        android:scaleX="0.18"
+        android:scaleY="0.18"
+        android:translateX="61.38"
+        android:translateY="46.35">
+        <path
+            android:fillColor="#F0252F"
+            android:pathData="M445,190 L694,190 L570,370 Z" />
+        <path
+            android:fillColor="#F0252F"
+            android:pathData="M737,190 L790,190 L762,256 Z" />
+        <path
+            android:fillColor="#F0252F"
+            android:pathData="M194,511 a62,62 0 1,0 124,0 a62,62 0 1,0 -124,0 z" />
+        <path
+            android:fillColor="#F0252F"
+            android:pathData="M570,405 L722,190 L757,300 L757,660 C757,800 650,895 520,895 C420,895 340,850 300,790 C260,760 200,780 128,798 C180,750 220,690 257,592 L290,665 C330,710 390,748 460,748 C530,745 570,700 570,665 Z" />
+        <path
+            android:fillColor="#F0252F"
+            android:pathData="M330,610 C360,670 430,715 535,695 C510,715 470,722 440,720 C380,715 340,690 325,668 Z" />
+    </group>
+</vector>

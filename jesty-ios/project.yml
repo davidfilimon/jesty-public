@@ -17,10 +17,11 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: Jesty
-    # CarPlay code and scene configuration ship enabled, but the CarPlay audio
-    # entitlement is left out of the default entitlements so a free Apple ID can
-    # still install on a physical iPhone. Add it (see Support/Jesty-CarPlay.entitlements)
-    # only after Apple approves CarPlay for your Developer team.
+    # CarPlay code stays in the project, but the CarPlay scene configuration is
+    # not declared until Apple approves the CarPlay audio entitlement for this
+    # team. App Review rejects a CP* scene without that entitlement. Once approved,
+    # add the entitlement (see Support/Jesty-CarPlay.entitlements) and restore the
+    # CPTemplateApplicationSceneSessionRoleApplication scene in Info.plist.
     entitlements:
       path: Support/Jesty.entitlements
     info:
@@ -33,13 +34,6 @@ targets:
           UIColorName: LaunchBackground
           UIImageName: LaunchLogo
           UIImageRespectsSafeAreaInsets: false
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: true
-          UISceneConfigurations:
-            CPTemplateApplicationSceneSessionRoleApplication:
-              - UISceneClassName: CPTemplateApplicationScene
-                UISceneConfigurationName: Jesty CarPlay
-                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIBackgroundModes:

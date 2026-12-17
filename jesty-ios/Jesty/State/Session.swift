@@ -168,6 +168,18 @@ final class Session: ObservableObject {
         self.player = player
     }
 
+    /// Deletes the signed-in account and everything it owns on the server, then
+    /// clears the local session so the app returns to the sign-in screen.
+    func deleteAccount() async throws {
+        await player?.flushActivePlay()
+        try await authorized { api, token in
+            try await api.deleteAccount(token: token)
+        }
+        refreshTask?.cancel()
+        refreshTask = nil
+        forgetTokens()
+    }
+
     func signOut() async {
         // Close the listening-log row before the tokens are cleared.
         await player?.flushActivePlay()

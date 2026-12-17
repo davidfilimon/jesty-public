@@ -31,7 +31,7 @@ struct MainTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let update = updates.available {
+            if !AppUpdateChecker.isDistributionBuild, let update = updates.available {
                 Button {
                     UIApplication.shared.open(update.releaseURL)
                 } label: {
@@ -140,6 +140,7 @@ struct MainTabView: View {
         }
         .task {
             // Defer the GitHub version check so it never competes with cold launch.
+            guard !AppUpdateChecker.isDistributionBuild else { return }
             try? await Task.sleep(for: .seconds(2.5))
             guard !Task.isCancelled else { return }
             await updates.check()

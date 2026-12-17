@@ -16,6 +16,21 @@ final class AppUpdateChecker: ObservableObject {
 
     static let repository = "davidfilimon/jesty-public"
 
+    /// App Review rejects apps that promote installing updates from outside the
+    /// App Store (Guideline 2.5.2). Installs carrying an App Store/TestFlight
+    /// receipt hide this banner; sideloaded builds (AltStore/SideStore) keep it.
+    nonisolated static var isDistributionBuild: Bool {
+        if let receipt = Bundle.main.appStoreReceiptURL,
+           FileManager.default.fileExists(atPath: receipt.path) {
+            return true
+        }
+        #if JESTY_APP_STORE
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private static let latestReleaseURL = URL(
         string: "https://api.github.com/repos/\(repository)/releases/latest"
     )!
@@ -23,6 +38,10 @@ final class AppUpdateChecker: ObservableObject {
     private static let checkInterval: TimeInterval = 6 * 60 * 60
 
     func check(force: Bool = false) async {
+        guard !Self.isDistributionBuild else {
+            available = nil
+            return
+        }
         guard !isChecking else { return }
         if !force,
            let last = UserDefaults.standard.object(forKey: Self.lastCheckKey) as? Date,

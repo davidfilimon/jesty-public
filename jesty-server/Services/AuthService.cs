@@ -12,6 +12,13 @@ using Jesty.Music.Api.Infrastructure;
 
 namespace Jesty.Music.Api.Services;
 
+public enum AccountDeletionResult
+{
+    Deleted,
+    NotFound,
+    LastAdmin
+}
+
 public sealed class AuthService(
     MusicDbContext database,
     IConfiguration configuration,
@@ -255,6 +262,40 @@ public sealed class AuthService(
                 user.Role,
                 user.AvatarData != null))
             .SingleOrDefaultAsync(cancellationToken);
+
+    /// <summary>
+    /// Permanently removes a listener's account. Owned playlists, likes, ratings,
+    /// listening history, tokens, devices and sync imports cascade with the user.
+    /// The last administrator cannot be deleted or the server would be locked out
+    /// of its admin panel.
+    /// </summary>
+    public async Task<AccountDeletionResult> DeleteAccountAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        var user = await database.Users.SingleOrDefaultAsync(
+            candidate => candidate.Id == userId,
+            cancellationToken);
+        if (user is null)
+        {
+            return AccountDeletionResult.NotFound;
+        }
+
+        if (user.Role == UserRoles.Admin)
+        {
+            var hasAnotherAdmin = await database.Users.AnyAsync(
+                candidate => candidate.Id != userId && candidate.Role == UserRoles.Admin,
+                cancellationToken);
+            if (!hasAnotherAdmin)
+            {
+                return AccountDeletionResult.LastAdmin;
+            }
+        }
+
+        database.Users.Remove(user);
+        await database.SaveChangesAsync(cancellationToken);
+        return AccountDeletionResult.Deleted;
+    }
 
     public async Task<bool> SetAvatarAsync(
         Guid userId,

@@ -773,6 +773,57 @@ public sealed class AuthServiceTests
         Assert.False(users.Single(item => item.Username == "owner").Locked);
     }
 
+    [Fact]
+    public async Task DeleteAccount_RemovesTheUserAndTheirTokens()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var registered = await service.RegisterAsync(
+            new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
+        var listener = await service.RegisterAsync(
+            new RegisterRequest("listener", "listener@example.com", "another-correct-password"));
+
+        var result = await service.DeleteAccountAsync(listener!.UserId);
+
+        Assert.Equal(AccountDeletionResult.Deleted, result);
+        Assert.DoesNotContain(await database.Users.ToArrayAsync(), user => user.Id == listener.UserId);
+        Assert.DoesNotContain(await database.RefreshTokens.ToArrayAsync(), token => token.UserId == listener.UserId);
+        Assert.NotNull(await database.Users.SingleOrDefaultAsync(user => user.Id == registered!.UserId));
+    }
+
+    [Fact]
+    public async Task DeleteAccount_RefusesToRemoveTheLastAdmin()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var owner = await service.RegisterAsync(
+            new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
+
+        var result = await service.DeleteAccountAsync(owner!.UserId);
+
+        Assert.Equal(AccountDeletionResult.LastAdmin, result);
+        Assert.NotNull(await database.Users.SingleOrDefaultAsync(user => user.Id == owner.UserId));
+    }
+
+    [Fact]
+    public async Task DeleteAccount_AllowsAnAdminWhenAnotherAdminExists()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var owner = await service.RegisterAsync(
+            new RegisterRequest("owner", "owner@example.com", "correct-horse-battery"));
+        var second = await service.RegisterAsync(
+            new RegisterRequest("second", "second@example.com", "another-correct-password"));
+        var secondUser = await database.Users.SingleAsync(user => user.Id == second!.UserId);
+        secondUser.Role = UserRoles.Admin;
+        await database.SaveChangesAsync();
+
+        var result = await service.DeleteAccountAsync(owner!.UserId);
+
+        Assert.Equal(AccountDeletionResult.Deleted, result);
+        Assert.NotNull(await database.Users.SingleOrDefaultAsync(user => user.Id == second!.UserId));
+    }
+
     private static MusicDbContext CreateDatabase() =>
         new(new DbContextOptionsBuilder<MusicDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())

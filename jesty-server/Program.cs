@@ -1421,6 +1421,28 @@ app.MapGet("/api/account/profile", async (
     return profile is null ? Results.NotFound() : Results.Ok(profile);
 }).RequireAuthorization("UserAccess");
 
+app.MapDelete("/api/account", async (
+    ClaimsPrincipal user,
+    AuthService authentication,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    return await authentication.DeleteAccountAsync(userId.Value, cancellationToken) switch
+    {
+        AccountDeletionResult.Deleted => Results.NoContent(),
+        AccountDeletionResult.LastAdmin => Results.Conflict(new
+        {
+            error = "Create another administrator before deleting this account."
+        }),
+        _ => Results.NotFound()
+    };
+}).RequireAuthorization("UserAccess");
+
 app.MapGet("/api/account/scrobbling", async (
     ClaimsPrincipal user,
     MusicDbContext database,

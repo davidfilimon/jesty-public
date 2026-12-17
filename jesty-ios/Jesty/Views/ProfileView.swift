@@ -24,6 +24,8 @@ struct ProfileView: View {
     @State private var avatarVersion = 0
     @State private var confirmRemoveAvatar = false
     @State private var confirmRemoveDownloads = false
+    @State private var confirmDeleteAccount = false
+    @State private var deletingAccount = false
 
     @State private var showCreateInvite = false
     @State private var newCode: String?
@@ -165,6 +167,8 @@ struct ProfileView: View {
             devicesSection
             divider
             recapSection
+            divider
+            dangerSection
         case .downloads:
             offlineSection
         case .library:
@@ -298,6 +302,17 @@ struct ProfileView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The playlists stay in your library; only the copies on this phone are deleted.")
+        }
+        .alert(
+            "Delete your account?",
+            isPresented: $confirmDeleteAccount
+        ) {
+            Button("Delete account", role: .destructive) {
+                Task { await deleteAccount() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This permanently deletes your account, playlists, likes, downloads and listening history from the server. This cannot be undone.")
         }
         .task {
             await load()
@@ -609,6 +624,38 @@ struct ProfileView: View {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         return formatter.string(fromByteCount: offline.usageBytes)
+    }
+
+    private var dangerSection: some View {
+        JestySection("Delete account") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Permanently delete your account and its data from this server. This cannot be undone.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                JestyPillButton(
+                    title: deletingAccount ? "Deleting…" : "Delete account",
+                    systemImage: "trash",
+                    kind: .danger,
+                    busy: deletingAccount,
+                    disabled: deletingAccount
+                ) {
+                    confirmDeleteAccount = true
+                }
+            }
+        }
+    }
+
+    private func deleteAccount() async {
+        deletingAccount = true
+        errorMessage = nil
+        do {
+            try await session.deleteAccount()
+            offline.removeAll()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        deletingAccount = false
     }
 
     private var devicesSection: some View {

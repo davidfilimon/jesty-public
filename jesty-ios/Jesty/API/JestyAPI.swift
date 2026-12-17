@@ -715,6 +715,10 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode(AccountProfile.self, from: data)
     }
 
+    func deleteAccount(token: String) async throws {
+        _ = try await send("/api/account", method: "DELETE", token: token)
+    }
+
     func updateAvatar(image: Data, token: String) async throws {
         _ = try await sendMultipart(
             "/api/account/avatar",

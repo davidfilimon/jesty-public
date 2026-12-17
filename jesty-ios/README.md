@@ -114,13 +114,11 @@ runs a discreet version check against GitHub Releases and shows a small banner
   (`AVRoutePickerView`), so playback can be sent to AirPlay speakers or an Apple
   TV. The audio session already uses the `.playback` category, which allows
   AirPlay while keeping background audio.
-- **CarPlay**: the app declares the CarPlay audio scene in `Support/Info.plist`
-  and `CarPlaySceneDelegate` serves Library and Playlists tabs, with selecting
-  songs and playlist entries driving the same `PlayerModel` and the system
-  Now Playing screen. The `com.apple.developer.carplay-audio` entitlement is
-  **intentionally not enabled by default** in `Support/Jesty.entitlements`, so
-  the app still installs on a physical iPhone with a free Apple account. The
-  CarPlay code compiles either way; when Apple approves CarPlay for your
-  Developer team, copy the key from `Support/Jesty-CarPlay.entitlements` into
-  `Support/Jesty.entitlements` (or point `entitlements` in `project.yml` at
-  that file) and run `xcodegen generate`.
+- **CarPlay**: `CarPlaySceneDelegate` and the CarPlay views stay in the project,
+  but the `CPTemplateApplicationSceneSessionRoleApplication` scene is
+  **intentionally not declared** in `Support/Info.plist` until Apple approves
+  the CarPlay audio entitlement for your Developer team (App Review rejects a
+  CarPlay scene without it). The `com.apple.developer.carplay-audio` key is kept
+  in `Support/Jesty-CarPlay.entitlements`; when approved, copy it into
+  `Support/Jesty.entitlements` and restore the CarPlay scene in
+  `Support/Info.plist` (and `project.yml`).

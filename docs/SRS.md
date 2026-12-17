@@ -1106,17 +1106,7 @@ Limitations to state alongside the numbers: `Song.Genre`/`Album` are current val
 `RecommendationFeedback` upserts and overwrites `CreatedAt`, and the `songs` table has no
 tombstones, so the historical catalogue is reconstructed from the songs still present.
 
-### E. Screens
-
-![Jesty home screen with personalized shelves and the reason under every suggestion](images/home.jpg)
-
-| Shared playlist | Now playing: lyrics and the queue |
-| --- | --- |
-| ![A playlist with its members and the now-playing bar](images/playlist.jpg) | ![The now-playing view with synced lyrics and a reorderable queue](images/music-queue.jpg) |
-
-![Library with the listening-now panel showing another listener](images/listening-now.jpg)
-
-### F. Testing Commands
+### E. Testing Commands
 
 | Suite | Command |
 | --- | --- |
@@ -1130,7 +1120,7 @@ tombstones, so the historical catalogue is reconstructed from the songs still pr
 | Android build | `cd jesty-android && ./gradlew assembleDebug` |
 | iOS build | `cd jesty-ios && xcodegen generate` then an Xcode simulator build |
 
-### G. Releases
+### F. Releases
 
 | Tag | Workflow | What it publishes |
 | --- | --- | --- |

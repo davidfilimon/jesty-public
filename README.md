@@ -23,14 +23,6 @@ own PostgreSQL and MongoDB, recommends what to play next from your own listening
 habits and the sound of each track, and ships with a browser UI, a Tauri desktop
 app, an iOS app and an Android app.
 
-## Screenshots
-
-| Home — recommendations with a reason | Shared playlist & now playing |
-| --- | --- |
-| ![Jesty home screen with personalized shelves and the reason under every suggestion](docs/images/home.jpg) | ![A playlist with its members and the now-playing bar](docs/images/playlist.jpg) |
-| **Now playing, lyrics and the reorderable queue** | **Listening now** |
-| ![The now-playing view with synced lyrics and a reorderable queue](docs/images/music-queue.jpg) | ![Library with the listening-now panel showing another listener](docs/images/listening-now.jpg) |
-
 ## Quick start — Docker all-in-one
 
 One command starts the API, the Web UI, PostgreSQL and MongoDB. No Node, .NET or

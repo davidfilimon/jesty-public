@@ -189,7 +189,7 @@ const defaultHomeFilters: HomeFilters = {
 }
 
 /** The Up Next tuner: one tap reshapes the radio from the track that is playing. */
-type UpNextTuner = 'all' | 'similar' | 'familiar' | 'discover' | 'chill' | 'upbeat'
+type UpNextTuner = 'all' | 'similar' | 'familiar' | 'discover'
 
 /** The Up Next tuner: one tap reshapes the radio from the track that is playing. */
 const upNextTuners: { id: UpNextTuner; label: string }[] = [
@@ -197,8 +197,6 @@ const upNextTuners: { id: UpNextTuner; label: string }[] = [
   { id: 'similar', label: 'Similar' },
   { id: 'familiar', label: 'Familiar' },
   { id: 'discover', label: 'Discover' },
-  { id: 'chill', label: 'Chill' },
-  { id: 'upbeat', label: 'Upbeat' },
 ]
 
 /** Only the tuner's own knobs change; the rest of the mix the user picked stays. */
@@ -212,10 +210,6 @@ const upNextFilters = (filters: HomeFilters, tuner: UpNextTuner): HomeFilters =>
       return { ...filters, familiarity: 1 }
     case 'discover':
       return { ...filters, familiarity: 0 }
-    case 'chill':
-      return { ...filters, energy: 0.3, valence: 0.4 }
-    case 'upbeat':
-      return { ...filters, energy: 0.85, valence: 0.7 }
     default:
       return filters
   }

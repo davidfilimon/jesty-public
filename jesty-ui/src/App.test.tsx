@@ -3191,7 +3191,7 @@ describe('Jesty UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
     const dialog = await screen.findByRole('dialog', { name: 'Your library' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Chill' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Discover' }))
 
     await waitFor(() => expect(getRadioRecommendations).toHaveBeenLastCalledWith(
       authTokens.accessToken,
@@ -3200,10 +3200,10 @@ describe('Jesty UI', () => {
       expect.objectContaining({
         seedSongId: 'song-1',
         stationStartedAt: expect.any(String),
-        filters: expect.objectContaining({ energy: 0.3, valence: 0.4 }),
+        filters: expect.objectContaining({ familiarity: 0 }),
       }),
     ))
-    expect(within(dialog).getByRole('button', { name: 'Chill' }).getAttribute('aria-pressed')).toBe('true')
+    expect(within(dialog).getByRole('button', { name: 'Discover' }).getAttribute('aria-pressed')).toBe('true')
     // The playing track is untouched; only the tail was replaced.
     expect(screen.getByRole('button', { name: 'Open now playing: First Train' })).toBeTruthy()
   })

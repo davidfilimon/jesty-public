@@ -23,6 +23,8 @@ own PostgreSQL and MongoDB, recommends what to play next from your own listening
 habits and the sound of each track, and ships with a browser UI, a Tauri desktop
 app, an iOS app and an Android app.
 
+- **Download page (Desktop & Server):** https://davidfilimon.github.io/jesty-public/
+
 ## Quick start — Docker all-in-one
 
 One command starts the API, the Web UI, PostgreSQL and MongoDB. No Node, .NET or
@@ -69,6 +71,7 @@ administrator). The same page serves the admin panel at `/admin/`.
   | `JWT_SIGNING_KEY` | generated and stored in `/data` | Keeps sessions valid across restarts |
   | `JESTY_ALLOW_REMOTE_FIRST_ADMIN` | `true` | Allows the first admin to be created from `http://localhost:5080` through Docker's bridge; set to `false` on an untrusted network before creating the first account |
   | `WATCHTOWER_TOKEN` | `jesty-local-watchtower` | Shared token for the internal Watchtower updater; change it in `.env` on a shared host |
+  | `PUSH_ENABLED`, `PUSH_KEY_*`, `PUSH_TEAM_ID`, `PUSH_BUNDLE_ID`, `PUSH_ENVIRONMENT` | `false` / unset | Optional APNs configuration for iOS push notifications (mount the `.p8` key under `/data`; see [`jesty-server/README.md`](jesty-server/README.md)) |
 
 - Docker installs update themselves: the image records its version/commit and the
   **Server update** card in Profile checks GitHub for a newer published image.
@@ -110,12 +113,15 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 | --- | --- | --- |
 | **Web UI** | React 19, TypeScript, Vite | Served directly by the server in Docker; responsive phone layout; full library, Home, playlists, radio, parties, messages, profile |
 | **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
-| **iOS** | SwiftUI (iOS 17+) | Background audio, lock-screen controls, AirPlay route picker, CarPlay library/playlists, offline downloads, queue persistence, synced lyrics; see [`jesty-ios/README.md`](jesty-ios/README.md) |
-| **Android** | Kotlin + Jetpack Compose | iOS-parity flows: Home filters/album shelf, artist/album/similar pages, playlist members, cover upload and M3U/PLS/CSV/JSON import/export, library sort/liked/account search, Friends/Messages, listening parties, shared playlists, offline sync and queued plays, synced lyrics, QR pairing, admin library tools, radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
+| **iOS** | SwiftUI (iOS 17+) | Background audio, lock-screen controls, AirPlay route picker, overlapping crossfade, offline downloads, queue persistence, synced lyrics, APNs push notifications, in-app account deletion (CarPlay ready once Apple approves the entitlement); see [`jesty-ios/README.md`](jesty-ios/README.md) |
+| **Android** | Kotlin + Jetpack Compose | iOS-parity flows: Home filters/album shelf, artist/album/similar pages, playlist members, cover upload and M3U/PLS/CSV/JSON import/export, library sort/liked/account search, Friends/Messages, listening parties, shared playlists, overlapping crossfade, offline sync and queued plays, synced lyrics, QR pairing, admin library tools, account deletion, radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
 
-The macOS and Windows desktop installers are unsigned unless signing secrets are configured:
-on macOS open the app once with right-click → Open (Gatekeeper), and on Windows choose
-More info → Run anyway (SmartScreen).
+Get the desktop installers and standalone server builds from the
+[download page](https://davidfilimon.github.io/jesty-public/) (auto-detects your
+OS and CPU architecture). Official **macOS** desktop releases are signed and
+notarized with an Apple Developer ID; **Windows** installers are currently
+unsigned unless Windows signing secrets are configured (choose
+*More info → Run anyway* in SmartScreen).
 
 ### Updates
 
@@ -157,7 +163,7 @@ flowchart LR
 | [`PRIVACY.md`](PRIVACY.md) | Data handling, local storage and external requests |
 | [`jesty-server/README.md`](jesty-server/README.md) | Installer, Docker dev services, HTTPS/tunnels, API reference, backups, admin panel |
 | [`jesty-desktop/README.md`](jesty-desktop/README.md) | Desktop build, tray and update channel |
-| [`jesty-ios/README.md`](jesty-ios/README.md) | XcodeGen project, simulator/device build, AirPlay/CarPlay |
+| [`jesty-ios/README.md`](jesty-ios/README.md) | XcodeGen project, simulator/device build, AirPlay, crossfade, CarPlay notes |
 | [`jesty-android/README.md`](jesty-android/README.md) | Gradle/Compose build, signing, in-app updates |
 | [`tools/evaluate/README.md`](tools/evaluate/README.md) | Offline/online recommender evaluation |
 

@@ -584,6 +584,7 @@ final class PlayerModel: ObservableObject {
         guard canShuffle else {
             return
         }
+        cancelCrossfade()
         isShuffleEnabled.toggle()
         guard let current = currentSong else {
             return
@@ -641,6 +642,7 @@ final class PlayerModel: ObservableObject {
             return
         }
 
+        cancelCrossfade()
         abandonRadioTail()
         let stationStartedAt = radioTailMode ? radioTailStartedAt : nil
         radioTailMode = true
@@ -703,6 +705,7 @@ final class PlayerModel: ObservableObject {
         guard reordered.map(\.id) != queue.map(\.id) else {
             return
         }
+        cancelCrossfade()
         queue = reordered
         if let currentEntryId, let newIndex = reordered.firstIndex(where: { $0.id == currentEntryId }) {
             queueIndex = newIndex
@@ -727,6 +730,7 @@ final class PlayerModel: ObservableObject {
         else {
             return
         }
+        cancelCrossfade()
         queue.remove(at: index)
         if index < queueIndex {
             queueIndex -= 1
@@ -785,6 +789,7 @@ final class PlayerModel: ObservableObject {
         if radioTailAvoid.count > 200 {
             radioTailAvoid.removeFirst(radioTailAvoid.count - 200)
         }
+        cancelCrossfade()
         queue[index] = QueuedSong(replacement.song, reason: replacement.reason)
         if !isShuffleEnabled {
             originalQueue = queue
@@ -1048,6 +1053,7 @@ final class PlayerModel: ObservableObject {
             return
         }
 
+        cancelCrossfade()
         var updated = queue
         let removedBefore = updated[..<queueIndex].filter { $0.song.id == song.id }.count
         updated.removeAll { $0.song.id == song.id }
@@ -1728,7 +1734,9 @@ final class PlayerModel: ObservableObject {
         loadGeneration += 1
         let generation = loadGeneration
         preloadedNext = nil
-        itemStartedPlaying = false
+        // The incoming deck is already playing, so the lock screen does not need
+        // to wait for the next tick to start counting.
+        itemStartedPlaying = player.timeControlStatus == .playing
         isPlaying = true
         clock.position = position.isFinite ? max(0, position) : 0
         clock.duration = Double(state.nextSong.durationSeconds ?? 0)

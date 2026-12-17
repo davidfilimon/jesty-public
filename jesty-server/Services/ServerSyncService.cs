@@ -282,11 +282,12 @@ public sealed class ServerSyncService(
     {
         var manifest = await FetchManifestAsync(client, peer, cancellationToken);
         var songs = await database.Songs.ToListAsync(cancellationToken);
-        var songsById = songs.ToDictionary(song => song.Id);
         // A fresh server has nothing to collide with, so the dedupe index is
         // skipped entirely and the copy is only limited by the disk.
         var duplicates = songs.Count == 0
-            ? new Dictionary<string, List<Song>>(StringComparer.Ordinal)
+            ? new DuplicateIndex(
+                new Dictionary<string, List<Song>>(StringComparer.Ordinal),
+                new Dictionary<string, List<Song>>(StringComparer.Ordinal))
             : BuildDuplicateIndex(songs);
         var mappings = await database.PeerSongs
             .Where(song => song.PeerId == peer.Id)
@@ -301,7 +302,11 @@ public sealed class ServerSyncService(
         foreach (var song in remoteSongs)
         {
             var mapped = mappingsByRemote.GetValueOrDefault(song.Id);
-            if (mapped?.LocalSongId is { } localId && songsById.ContainsKey(localId))
+            // A row with a local link was pulled or matched before. If that local
+            // song later disappeared the listener deleted it (or a rescan dropped
+            // it), so a fresh sync must not resurrect it. Only unexpected rows
+            // without a local link are retried below.
+            if (mapped?.LocalSongId is not null)
             {
                 continue;
             }
@@ -856,25 +861,42 @@ public sealed class ServerSyncService(
         return mapping;
     }
 
-    private static Dictionary<string, List<Song>> BuildDuplicateIndex(IEnumerable<Song> songs)
+    private sealed record DuplicateIndex(
+        Dictionary<string, List<Song>> ByName,
+        Dictionary<string, List<Song>> ByAudio);
+
+    private static DuplicateIndex BuildDuplicateIndex(IEnumerable<Song> songs)
     {
-        var index = new Dictionary<string, List<Song>>(StringComparer.Ordinal);
+        var byName = new Dictionary<string, List<Song>>(StringComparer.Ordinal);
+        var byAudio = new Dictionary<string, List<Song>>(StringComparer.Ordinal);
         foreach (var song in songs)
         {
             var key = DuplicateKey(song.Title, song.Artist);
             if (key.Length > 1)
             {
-                if (!index.TryGetValue(key, out var candidates))
-                {
-                    candidates = [];
-                    index[key] = candidates;
-                }
+                AddCandidate(byName, key, song);
+            }
 
-                candidates.Add(song);
+            // The audio fingerprint survives a local title/artist edit, so a
+            // re-tagged copy on another server is still recognised as the same track.
+            if (song.SizeBytes > 0 && !string.IsNullOrWhiteSpace(song.Format))
+            {
+                AddCandidate(byAudio, AudioKey(song.SizeBytes, song.Format), song);
             }
         }
 
-        return index;
+        return new DuplicateIndex(byName, byAudio);
+    }
+
+    private static void AddCandidate(Dictionary<string, List<Song>> index, string key, Song song)
+    {
+        if (!index.TryGetValue(key, out var candidates))
+        {
+            candidates = [];
+            index[key] = candidates;
+        }
+
+        candidates.Add(song);
     }
 
     /// <summary>
@@ -883,21 +905,45 @@ public sealed class ServerSyncService(
     /// seconds are treated as different recordings; a missing duration on either
     /// side keeps the old, safer behaviour and counts as a duplicate.
     /// </summary>
-    private static Song? FindDuplicate(
-        IReadOnlyDictionary<string, List<Song>> index,
-        SyncManifestSong remote)
+    private static Song? FindDuplicate(DuplicateIndex index, SyncManifestSong remote)
     {
-        if (!index.TryGetValue(DuplicateKey(remote.Title, remote.Artist), out var candidates))
+        if (index.ByName.TryGetValue(DuplicateKey(remote.Title, remote.Artist), out var candidates))
+        {
+            foreach (var candidate in candidates)
+            {
+                if (remote.DurationSeconds is not { } remoteDuration
+                    || candidate.DurationSeconds is not { } localDuration)
+                {
+                    return candidate;
+                }
+
+                if (Math.Abs(remoteDuration - localDuration) <= DuplicateDurationSeconds)
+                {
+                    return candidate;
+                }
+            }
+
+            return null;
+        }
+
+        if (remote.SizeBytes <= 0 || string.IsNullOrWhiteSpace(remote.Format))
         {
             return null;
         }
 
-        foreach (var candidate in candidates)
+        if (!index.ByAudio.TryGetValue(AudioKey(remote.SizeBytes, remote.Format), out var audioCandidates))
         {
+            return null;
+        }
+
+        foreach (var candidate in audioCandidates)
+        {
+            // Size and format alone can collide between different files; require
+            // both durations so only the same recording matches after a rename.
             if (remote.DurationSeconds is not { } remoteDuration
                 || candidate.DurationSeconds is not { } localDuration)
             {
-                return candidate;
+                continue;
             }
 
             if (Math.Abs(remoteDuration - localDuration) <= DuplicateDurationSeconds)
@@ -910,6 +956,9 @@ public sealed class ServerSyncService(
     }
 
     private const int DuplicateDurationSeconds = 4;
+
+    private static string AudioKey(long sizeBytes, string? format) =>
+        $"{sizeBytes}|{Normalize(format)}";
 
     private static string DuplicateKey(string title, string? artist) =>
         $"{Normalize(title)}|{Normalize(artist)}";

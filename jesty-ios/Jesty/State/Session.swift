@@ -1,5 +1,12 @@
 import Foundation
 
+struct SavedServer: Codable, Identifiable, Equatable {
+    let url: String
+    var name: String = ""
+    var id: String { url }
+    var label: String { name.isEmpty ? url : name }
+}
+
 @MainActor
 final class Session: ObservableObject {
     @Published private(set) var tokens: AuthTokens?
@@ -8,6 +15,7 @@ final class Session: ObservableObject {
             UserDefaults.standard.set(serverURLString, forKey: Self.serverKey)
         }
     }
+    @Published private(set) var savedServers: [SavedServer] = []
     @Published var isSigningIn = false
     @Published var errorMessage: String?
     /// A pairing link opened from the camera or a message, waiting for the login
@@ -23,12 +31,17 @@ final class Session: ObservableObject {
     private weak var player: PlayerModel?
 
     private static let serverKey = "jesty.serverUrl"
+    private static let serversKey = "jesty.savedServers"
     private static let keychainService = "com.jesty.ios.session"
     private static let keychainAccount = "tokens"
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.serverKey) ?? ""
         serverURLString = saved.isEmpty ? "http://127.0.0.1:5080" : saved
+        if let data = UserDefaults.standard.data(forKey: Self.serversKey),
+           let decoded = try? JSONDecoder().decode([SavedServer].self, from: data) {
+            savedServers = decoded
+        }
 
         if let data = Keychain.load(service: Self.keychainService, account: Self.keychainAccount) {
             if let decoded = try? JestyJSON.decoder.decode(AuthTokens.self, from: data) {
@@ -53,6 +66,44 @@ final class Session: ObservableObject {
             return nil
         }
         return JestyAPI(baseURL: url)
+    }
+
+    func rememberServer(_ rawURL: String, name: String? = nil) {
+        var url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while url.hasSuffix("/") {
+            url.removeLast()
+        }
+        guard !url.isEmpty else { return }
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = savedServers.firstIndex(where: { $0.url.caseInsensitiveCompare(url) == .orderedSame }) {
+            if let trimmedName {
+                savedServers[index].name = trimmedName
+            }
+        } else {
+            savedServers.insert(SavedServer(url: url, name: trimmedName ?? ""), at: 0)
+        }
+        persistSavedServers()
+    }
+
+    func renameServer(_ url: String, name: String) {
+        guard let index = savedServers.firstIndex(where: { $0.url == url }) else { return }
+        savedServers[index].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        persistSavedServers()
+    }
+
+    func removeServer(_ url: String) {
+        savedServers.removeAll { $0.url == url }
+        persistSavedServers()
+    }
+
+    func selectServer(_ url: String) {
+        serverURLString = url
+    }
+
+    private func persistSavedServers() {
+        if let data = try? JSONEncoder().encode(savedServers) {
+            UserDefaults.standard.set(data, forKey: Self.serversKey)
+        }
     }
 
     func signIn(username: String, password: String) async {

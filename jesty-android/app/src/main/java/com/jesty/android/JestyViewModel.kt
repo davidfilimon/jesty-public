@@ -37,6 +37,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         prefs.getString("serverUrl", null)?.takeIf { it.isNotBlank() } ?: "http://10.0.2.2:5080"
     )
         private set
+    var savedServers by mutableStateOf(readSavedServers())
+        private set
     var tokens by mutableStateOf(readTokens())
         private set
     var signingIn by mutableStateOf(false)
@@ -229,6 +231,51 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun updateServerUrl(value: String) {
         serverUrl = value.trim()
         prefs.edit().putString("serverUrl", serverUrl).apply()
+    }
+
+    private fun readSavedServers(): List<SavedServer> {
+        val raw = prefs.getString("savedServers", null) ?: return emptyList()
+        return try {
+            JestyJson.decodeFromString<List<SavedServer>>(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun persistSavedServers(servers: List<SavedServer>) {
+        savedServers = servers
+        prefs.edit().putString("savedServers", JestyJson.encodeToString(servers)).apply()
+    }
+
+    fun rememberServer(rawUrl: String, name: String = "") {
+        val url = rawUrl.trim().trimEnd('/')
+        if (url.isEmpty()) return
+        val trimmedName = name.trim()
+        val existing = savedServers
+        val index = existing.indexOfFirst { it.url == url }
+        val updated = when {
+            index < 0 -> listOf(SavedServer(url, trimmedName)) + existing
+            trimmedName.isNotEmpty() -> existing.toMutableList().also {
+                it[index] = it[index].copy(name = trimmedName)
+            }
+            else -> existing
+        }
+        if (updated != existing) persistSavedServers(updated)
+    }
+
+    fun renameServer(url: String, name: String) {
+        val trimmed = name.trim()
+        val updated = savedServers.map { if (it.url == url) it.copy(name = trimmed) else it }
+        if (updated != savedServers) persistSavedServers(updated)
+    }
+
+    fun removeServer(url: String) {
+        val updated = savedServers.filterNot { it.url == url }
+        if (updated != savedServers) persistSavedServers(updated)
+    }
+
+    fun selectServer(url: String) {
+        updateServerUrl(url)
     }
 
     fun applyConnectUrl(url: String, invite: String?) {

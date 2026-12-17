@@ -13,6 +13,7 @@ final class LoginFormModel {
     var password = ""
     var inviteCode = ""
     var serverAddress = ""
+    var serverName = ""
     var showServerEditor = false
     var showPassword = false
     var registration: RegistrationStatus?
@@ -75,43 +76,44 @@ struct LoginView: View {
     @EnvironmentObject private var session: Session
     @State private var form = LoginFormModel()
     @State private var showScanner = false
+    @State private var showServerSheet = false
     @FocusState private var focusedField: Field?
 
     enum Field: Hashable {
         case server
+        case serverName
         case username
         case email
         case password
         case invite
     }
 
+    private var setupRequired: Bool {
+        session.savedServers.isEmpty
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                // Brand + title, matching the desktop sign-in layout.
-                LoginHeader(form: form)
-
-                LoginModeTabs(form: form, focus: $focusedField)
-
-                LoginFields(
-                    form: form,
-                    focus: $focusedField,
-                    onSubmit: submit
-                )
-
-                Rectangle()
-                    .fill(Theme.line)
-                    .frame(height: 0.5)
-                    .padding(.top, 4)
-
-                LoginServerSection(
-                    form: form,
-                    focus: $focusedField,
-                    onScan: {
-                        focusedField = nil
-                        showScanner = true
-                    }
-                )
+                if setupRequired {
+                    LoginSetupView(
+                        form: form,
+                        focus: $focusedField,
+                        onScan: {
+                            focusedField = nil
+                            showScanner = true
+                        },
+                        onSave: saveSetupServer
+                    )
+                } else {
+                    LoginHeader(form: form)
+                    LoginModeTabs(form: form, focus: $focusedField)
+                    LoginFields(
+                        form: form,
+                        focus: $focusedField,
+                        onSubmit: submit
+                    )
+                }
             }
             .frame(maxWidth: 420)
             .frame(maxWidth: .infinity)
@@ -122,12 +124,27 @@ struct LoginView: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.immediately)
         .background(Theme.background.ignoresSafeArea())
-        .onAppear {
-            if form.serverAddress.isEmpty {
-                form.serverAddress = session.serverURLString
+        .overlay(alignment: .topTrailing) {
+            if !setupRequired {
+                Button {
+                    focusedField = nil
+                    showServerSheet = true
+                } label: {
+                    Image(systemName: "globe")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Servers")
+                .padding(.top, 8)
+                .padding(.trailing, 12)
             }
-            if !form.hasServerAddress {
-                form.showServerEditor = true
+        }
+        .onAppear {
+            if !session.savedServers.isEmpty, form.serverAddress.isEmpty {
+                form.serverAddress = session.serverURLString
             }
             applyPendingConnection()
         }
@@ -137,8 +154,9 @@ struct LoginView: View {
         .onChange(of: session.errorMessage) { _, error in
             guard let error else { return }
             let lowered = error.lowercased()
-            if lowered.contains("server") || lowered.contains("connect") || lowered.contains("host") {
-                form.showServerEditor = true
+            if lowered.contains("server") || lowered.contains("connect") || lowered.contains("host"),
+               !session.savedServers.isEmpty {
+                showServerSheet = true
             }
         }
         .task(id: form.isSignIn) {
@@ -146,32 +164,32 @@ struct LoginView: View {
             await form.loadRegistrationStatus()
         }
         .sheet(isPresented: $showScanner) {
-            ZStack(alignment: .top) {
-                QRScannerView { raw in
+            LoginQRScannerSheet(
+                onCode: { raw in
                     showScanner = false
                     applyScannedCode(raw)
-                }
-                .ignoresSafeArea()
-
-                HStack {
-                    Text("Scan the code from Profile › Server")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    Spacer()
-                    Button("Close") { showScanner = false }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-            }
+                },
+                onClose: { showScanner = false }
+            )
         }
+        .sheet(isPresented: $showServerSheet) {
+            ServerBookmarkSheet(
+                form: form,
+                onApplyLink: { link in apply(link) }
+            )
+            .environmentObject(session)
+        }
+    }
+
+    private func saveSetupServer() {
+        let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        focusedField = nil
+        session.rememberServer(trimmed, name: form.serverName)
+        session.serverURLString = trimmed
+        session.errorMessage = nil
+        form.serverAddress = trimmed
+        form.serverName = ""
     }
 
     private func apply(_ link: ServerConnectionLink) {
@@ -181,7 +199,6 @@ struct LoginView: View {
             form.isSignIn = false
         }
         session.errorMessage = nil
-        form.showServerEditor = true
     }
 
     private func applyPendingConnection() {
@@ -201,7 +218,9 @@ struct LoginView: View {
     private func submit() {
         guard form.canSubmit(signingIn: session.isSigningIn) else { return }
         focusedField = nil
-        session.serverURLString = form.serverAddress
+        let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        session.rememberServer(trimmed, name: form.serverName.isEmpty ? nil : form.serverName)
+        session.serverURLString = trimmed
         let trimmedUsername = form.username.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEmail = form.email.trimmingCharacters(in: .whitespacesAndNewlines)
         let isSignIn = form.isSignIn
@@ -233,6 +252,373 @@ struct LoginView: View {
             return host
         }
         return trimmed
+    }
+}
+
+// MARK: - Setup
+
+private struct LoginSetupView: View {
+    @Bindable var form: LoginFormModel
+    let focus: FocusState<LoginView.Field?>.Binding
+    let onScan: () -> Void
+    let onSave: () -> Void
+
+    private var canSave: Bool {
+        form.apiForTypedServer() != nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            JestyLogoMark()
+                .fill(Theme.accent)
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
+
+            Text("Add your server")
+                .font(.system(size: 28, weight: .bold))
+                .tracking(-0.5)
+                .foregroundStyle(Theme.text)
+
+            Text("Enter your Jesty server address to continue.")
+                .font(.footnote)
+                .foregroundStyle(Theme.secondary)
+
+            LoginFieldRow(title: "Server address", field: .server, focus: focus) {
+                TextField("https://my-server.example", text: $form.serverAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .submitLabel(.next)
+                    .onSubmit { focus.wrappedValue = .serverName }
+                    .focused(focus, equals: .server)
+            }
+
+            LoginFieldRow(title: "Server name (optional)", field: .serverName, focus: focus) {
+                TextField("e.g. Home server", text: $form.serverName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit(onSave)
+                    .focused(focus, equals: .serverName)
+            }
+
+            Button(action: onSave) {
+                Text("Use server")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Theme.accent)
+                    )
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSave)
+            .opacity(canSave ? 1 : 0.45)
+
+            Button(action: onScan) {
+                HStack(spacing: 6) {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.footnote)
+                    Text("Scan QR")
+                        .font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(Theme.accent)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+// MARK: - Server bookmarks
+
+private struct ServerPlainField: View {
+    let title: String
+    let placeholder: String
+    @Binding var text: String
+    var keyboard: UIKeyboardType = .default
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Theme.secondary)
+            TextField(placeholder, text: $text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(keyboard)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Theme.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Theme.line, lineWidth: 1)
+                )
+        }
+    }
+}
+
+private struct ServerBookmarkSheet: View {
+    @EnvironmentObject private var session: Session
+    @Environment(\.dismiss) private var dismiss
+    let form: LoginFormModel
+    let onApplyLink: (ServerConnectionLink) -> Void
+    @State private var adding = false
+    @State private var addAddress = ""
+    @State private var addName = ""
+    @State private var showScanner = false
+    @State private var editingURL: String?
+    @State private var editingName = ""
+
+    private var canAdd: Bool {
+        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+            return false
+        }
+        return true
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Servers")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Button("Done") { dismiss() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+
+                if session.savedServers.isEmpty {
+                    Text("No servers saved yet.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondary)
+                }
+
+                ForEach(session.savedServers) { saved in
+                    if editingURL == saved.url {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ServerPlainField(
+                                title: "Server name",
+                                placeholder: "e.g. Home server",
+                                text: $editingName
+                            )
+                            HStack(spacing: 16) {
+                                Button("Save") {
+                                    session.renameServer(saved.url, name: editingName)
+                                    editingURL = nil
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                                .buttonStyle(.plain)
+                                Button("Cancel") {
+                                    editingURL = nil
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.secondary)
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(Theme.line, lineWidth: 1)
+                                )
+                        )
+                    } else {
+                        HStack(spacing: 8) {
+                            Button {
+                                session.selectServer(saved.url)
+                                form.serverAddress = saved.url
+                                session.errorMessage = nil
+                                dismiss()
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(saved.label)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Theme.text)
+                                        .lineLimit(1)
+                                    if !saved.name.isEmpty {
+                                        Text(saved.url)
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                editingURL = saved.url
+                                editingName = saved.name
+                            } label: {
+                                Image(systemName: "pencil")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(Theme.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Rename \(saved.label)")
+
+                            Button {
+                                session.removeServer(saved.url)
+                                if session.savedServers.isEmpty {
+                                    dismiss()
+                                } else if form.serverAddress == saved.url,
+                                          let next = session.savedServers.first {
+                                    session.selectServer(next.url)
+                                    form.serverAddress = next.url
+                                }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(Theme.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(saved.label)")
+                        }
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Theme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .stroke(
+                                            form.serverAddress == saved.url ? Theme.accent : Theme.line,
+                                            lineWidth: 1
+                                        )
+                                )
+                        )
+                    }
+                }
+
+                Button {
+                    adding.toggle()
+                } label: {
+                    Text(adding ? "Cancel" : "Add server")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                .buttonStyle(.plain)
+
+                if adding {
+                    ServerPlainField(
+                        title: "Server address",
+                        placeholder: "https://my-server.example",
+                        text: $addAddress,
+                        keyboard: .URL
+                    )
+                    ServerPlainField(
+                        title: "Server name (optional)",
+                        placeholder: "e.g. Home server",
+                        text: $addName
+                    )
+                    Button {
+                        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        session.rememberServer(trimmed, name: addName)
+                        session.selectServer(trimmed)
+                        form.serverAddress = trimmed
+                        session.errorMessage = nil
+                        addAddress = ""
+                        addName = ""
+                        adding = false
+                        dismiss()
+                    } label: {
+                        Text("Use server")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Theme.accent)
+                            )
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canAdd)
+                    .opacity(canAdd ? 1 : 0.45)
+
+                    Button {
+                        showScanner = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "qrcode.viewfinder")
+                                .font(.footnote)
+                            Text("Scan QR")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(20)
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showScanner) {
+            LoginQRScannerSheet(
+                onCode: { raw in
+                    showScanner = false
+                    guard let link = ServerConnectionLink.parse(raw) else { return }
+                    addAddress = link.serverURL
+                    adding = true
+                    onApplyLink(link)
+                },
+                onClose: { showScanner = false }
+            )
+        }
+    }
+}
+
+private struct LoginQRScannerSheet: View {
+    let onCode: (String) -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            QRScannerView { raw in
+                onCode(raw)
+            }
+            .ignoresSafeArea()
+
+            HStack {
+                Text("Scan the code from Profile › Server")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Spacer()
+                Button("Close") { onClose() }
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+        }
     }
 }
 

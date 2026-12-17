@@ -3,9 +3,11 @@ import {
   forgetServer,
   getRememberedUsername,
   getSavedServers,
+  getServerName,
   normalizeServerUrl,
   rememberServer,
   rememberUsername,
+  setServerName,
   setServerUrl,
 } from './serverUrl'
 
@@ -86,6 +88,31 @@ describe('saved servers', () => {
     setServerUrl('')
 
     expect(getSavedServers()).toEqual(['http://a.example'])
+  })
+
+  it('stores and clears a custom name for each server', () => {
+    rememberServer('http://a.example')
+    rememberServer('http://b.example')
+
+    setServerName('http://a.example', 'Home server')
+    setServerName('http://b.example', '  Studio  ')
+
+    expect(getServerName('http://a.example')).toBe('Home server')
+    expect(getServerName('http://b.example')).toBe('Studio')
+
+    setServerName('http://a.example', '')
+
+    expect(getServerName('http://a.example')).toBe('')
+    expect(getServerName('http://b.example')).toBe('Studio')
+  })
+
+  it('drops the custom name together with the server', () => {
+    rememberServer('http://a.example')
+    setServerName('http://a.example', 'Home server')
+
+    forgetServer('http://a.example')
+
+    expect(getServerName('http://a.example')).toBe('')
   })
 })
 

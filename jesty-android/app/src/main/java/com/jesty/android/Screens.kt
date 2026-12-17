@@ -151,21 +151,89 @@ private fun formatServerHost(raw: String): String {
 }
 
 @Composable
+private fun LoginPrimaryButton(
+    text: String,
+    enabled: Boolean,
+    loading: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (!enabled || loading) JestyColors.Accent.copy(alpha = 0.6f) else JestyColors.Accent)
+            .clickable(enabled = enabled && !loading) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                color = Color.White,
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Text(
+                text = text,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScanQrButton(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            Icons.Default.QrCodeScanner,
+            contentDescription = null,
+            tint = JestyColors.Accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = "Scan QR",
+            color = JestyColors.Accent,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
 fun LoginScreen(viewModel: JestyViewModel) {
-    var server by remember { mutableStateOf(viewModel.serverUrl) }
+    var server by remember { mutableStateOf("") }
+    var serverName by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var invite by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
-    var showServerEditor by remember { mutableStateOf(viewModel.serverUrl.isBlank()) }
+    var showServers by remember { mutableStateOf(false) }
+    var addingServer by remember { mutableStateOf(false) }
+    var addServerAddress by remember { mutableStateOf("") }
+    var addServerName by remember { mutableStateOf("") }
+    var renamingUrl by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var scanForAdd by remember { mutableStateOf(false) }
+    val setupRequired = viewModel.savedServers.isEmpty()
 
     LaunchedEffect(viewModel.pendingConnectUrl, viewModel.pendingConnectInvite) {
         val url = viewModel.pendingConnectUrl
         if (!url.isNullOrBlank()) {
-            server = url
-            showServerEditor = true
+            val cleaned = url.trim().trimEnd('/')
+            server = cleaned
+            viewModel.rememberServer(cleaned)
+            viewModel.updateServerUrl(cleaned)
             val inviteCode = viewModel.pendingConnectInvite
             if (!inviteCode.isNullOrBlank()) {
                 invite = inviteCode
@@ -177,8 +245,8 @@ fun LoginScreen(viewModel: JestyViewModel) {
 
     LaunchedEffect(viewModel.authError) {
         val err = viewModel.authError?.lowercase().orEmpty()
-        if ("server" in err || "connect" in err || "host" in err) {
-            showServerEditor = true
+        if (("server" in err || "connect" in err || "host" in err) && viewModel.savedServers.isNotEmpty()) {
+            showServers = true
         }
     }
 
@@ -187,22 +255,44 @@ fun LoginScreen(viewModel: JestyViewModel) {
         if (!contents.isNullOrBlank()) {
             try {
                 val uri = Uri.parse(contents)
-                if (uri.scheme == "jesty" && uri.host == "connect") {
-                    val url = uri.getQueryParameter("url")
-                    val inviteCode = uri.getQueryParameter("invite")
-                    if (!url.isNullOrBlank()) {
-                        server = url
-                        showServerEditor = true
-                        if (!inviteCode.isNullOrBlank()) {
-                            invite = inviteCode
-                            creating = true
-                        }
+                val scannedUrl = when {
+                    uri.scheme == "jesty" && uri.host == "connect" -> uri.getQueryParameter("url")
+                    uri.scheme == "http" || uri.scheme == "https" -> contents.trim()
+                    else -> null
+                }
+                if (!scannedUrl.isNullOrBlank()) {
+                    val cleaned = scannedUrl.trim().trimEnd('/')
+                    if (scanForAdd) {
+                        addServerAddress = cleaned
+                        addingServer = true
+                        showServers = true
+                    } else {
+                        server = cleaned
+                    }
+                    val inviteCode = if (uri.scheme == "jesty" && uri.host == "connect") {
+                        uri.getQueryParameter("invite")
+                    } else {
+                        null
+                    }
+                    if (!inviteCode.isNullOrBlank()) {
+                        invite = inviteCode
+                        creating = true
                     }
                 }
             } catch (_: Exception) {
                 // Ignore malformed QR contents.
             }
         }
+    }
+
+    fun launchScanner(forAdd: Boolean) {
+        scanForAdd = forAdd
+        val options = ScanOptions()
+        options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+        options.setPrompt("Scan the Jesty connect QR")
+        options.setBeepEnabled(false)
+        options.setOrientationLocked(false)
+        scanner.launch(options)
     }
 
     val fieldShape = RoundedCornerShape(8.dp)
@@ -216,239 +306,425 @@ fun LoginScreen(viewModel: JestyViewModel) {
         cursorColor = JestyColors.Accent,
     )
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(JestyColors.Background)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 52.dp),
-        horizontalAlignment = Alignment.Start,
+            .background(JestyColors.Background),
     ) {
-        JestyLogo(34.dp)
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = if (creating) "Create account" else "Sign in",
-            color = JestyColors.Text,
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(18.dp))
-
-        // Sign in / Create account segmented switcher matching desktop.
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(JestyColors.Surface)
-                .border(1.dp, JestyColors.Line, RoundedCornerShape(8.dp))
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 52.dp),
+            horizontalAlignment = Alignment.Start,
         ) {
-            listOf(false to "Sign in", true to "Create account").forEach { (isCreate, title) ->
-                val selected = creating == isCreate
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (selected) JestyColors.SurfaceElevated else Color.Transparent)
-                        .clickable { creating = isCreate }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = title,
-                        color = if (selected) JestyColors.Text else JestyColors.Secondary,
-                        fontSize = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    )
-                }
-            }
-        }
+            JestyLogo(34.dp)
+            Spacer(Modifier.height(14.dp))
 
-        Spacer(Modifier.height(18.dp))
-        Text(
-            text = if (creating) "Username" else "Username or email",
-            color = JestyColors.Secondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-        )
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-            value = username,
-            onValueChange = { username = it },
-            placeholder = { Text("Your username", color = JestyColors.Muted) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            shape = fieldShape,
-            colors = fieldColors,
-        )
-
-        if (creating) {
-            Spacer(Modifier.height(12.dp))
-            Text("Email", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                placeholder = { Text("you@example.com", color = JestyColors.Muted) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = fieldShape,
-                colors = fieldColors,
-            )
-
-            Spacer(Modifier.height(12.dp))
-            Text("Invite code (optional)", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = invite,
-                onValueChange = { invite = it },
-                placeholder = { Text("Ask the server admin for a code", color = JestyColors.Muted) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = fieldShape,
-                colors = fieldColors,
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Text("Password", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            placeholder = {
+            if (setupRequired) {
                 Text(
-                    if (creating) "At least 12 characters" else "Your password",
-                    color = JestyColors.Muted,
+                    text = "Add your server",
+                    color = JestyColors.Text,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
                 )
-            },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            shape = fieldShape,
-            colors = fieldColors,
-            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showPassword = !showPassword }) {
-                    Icon(
-                        imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (showPassword) "Hide password" else "Show password",
-                        tint = JestyColors.Secondary,
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Enter your Jesty server address to continue.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = "Server address",
+                    color = JestyColors.Secondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = server,
+                    onValueChange = { server = it },
+                    placeholder = { Text("https://my-server.example", color = JestyColors.Muted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Server name (optional)",
+                    color = JestyColors.Secondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = serverName,
+                    onValueChange = { serverName = it },
+                    placeholder = { Text("e.g. Home server", color = JestyColors.Muted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                )
+                Spacer(Modifier.height(18.dp))
+                LoginPrimaryButton(
+                    text = "Use server",
+                    enabled = server.isNotBlank(),
+                ) {
+                    val url = server.trim().trimEnd('/')
+                    viewModel.rememberServer(url, serverName)
+                    viewModel.updateServerUrl(url)
+                    server = url
+                    serverName = ""
+                }
+                Spacer(Modifier.height(10.dp))
+                ScanQrButton { launchScanner(false) }
+            } else {
+                Text(
+                    text = if (creating) "Create account" else "Sign in",
+                    color = JestyColors.Text,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(18.dp))
+
+                // Sign in / Create account segmented switcher matching desktop.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(JestyColors.Surface)
+                        .border(1.dp, JestyColors.Line, RoundedCornerShape(8.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(false to "Sign in", true to "Create account").forEach { (isCreate, title) ->
+                        val selected = creating == isCreate
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (selected) JestyColors.SurfaceElevated else Color.Transparent)
+                                .clickable { creating = isCreate }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = title,
+                                color = if (selected) JestyColors.Text else JestyColors.Secondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = if (creating) "Username" else "Username or email",
+                    color = JestyColors.Secondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    placeholder = { Text("Your username", color = JestyColors.Muted) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                )
+
+                if (creating) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("Email", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        placeholder = { Text("you@example.com", color = JestyColors.Muted) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = fieldShape,
+                        colors = fieldColors,
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    Text("Invite code (optional)", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = invite,
+                        onValueChange = { invite = it },
+                        placeholder = { Text("Ask the server admin for a code", color = JestyColors.Muted) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = fieldShape,
+                        colors = fieldColors,
                     )
                 }
-            },
-        )
 
-        viewModel.authError?.let { message ->
-            Spacer(Modifier.height(10.dp))
-            Text(message, color = JestyColors.Accent, fontSize = 12.sp)
-        }
+                Spacer(Modifier.height(12.dp))
+                Text("Password", color = JestyColors.Secondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    placeholder = {
+                        Text(
+                            if (creating) "At least 12 characters" else "Your password",
+                            color = JestyColors.Muted,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = fieldShape,
+                    colors = fieldColors,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPassword = !showPassword }) {
+                            Icon(
+                                imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showPassword) "Hide password" else "Show password",
+                                tint = JestyColors.Secondary,
+                            )
+                        }
+                    },
+                )
 
-        Spacer(Modifier.height(18.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(46.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (viewModel.signingIn) JestyColors.Accent.copy(alpha = 0.6f) else JestyColors.Accent)
-                .clickable(enabled = !viewModel.signingIn) {
-                    viewModel.updateServerUrl(server)
+                viewModel.authError?.let { message ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(message, color = JestyColors.Accent, fontSize = 12.sp)
+                }
+
+                Spacer(Modifier.height(18.dp))
+                LoginPrimaryButton(
+                    text = if (creating) "Create account" else "Sign in",
+                    enabled = true,
+                    loading = viewModel.signingIn,
+                ) {
+                    val url = server.trim()
+                    if (url.isNotEmpty()) {
+                        viewModel.rememberServer(url)
+                        viewModel.updateServerUrl(url)
+                    }
                     if (creating) {
                         viewModel.register(username, email, password, invite)
                     } else {
                         viewModel.login(username, password)
                     }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (viewModel.signingIn) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    color = Color.White,
-                    strokeWidth = 2.dp,
-                )
-            } else {
-                Text(
-                    text = if (creating) "Create account" else "Sign in",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                }
             }
         }
 
-        Spacer(Modifier.height(22.dp))
-        HorizontalDivider(color = JestyColors.Line)
-        Spacer(Modifier.height(16.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Server",
-                color = JestyColors.Secondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.clickable {
-                    val options = ScanOptions()
-                    options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    options.setPrompt("Scan the Jesty connect QR")
-                    options.setBeepEnabled(false)
-                    options.setOrientationLocked(false)
-                    scanner.launch(options)
-                },
+        if (!setupRequired) {
+            IconButton(
+                onClick = { showServers = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 12.dp),
             ) {
                 Icon(
-                    Icons.Default.QrCodeScanner,
-                    contentDescription = null,
-                    tint = JestyColors.Accent,
-                    modifier = Modifier.size(15.dp),
+                    Icons.Default.Public,
+                    contentDescription = "Servers",
+                    tint = JestyColors.Secondary,
                 )
-                Text("Scan QR", color = JestyColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(JestyColors.Surface)
-                .border(1.dp, JestyColors.Line, RoundedCornerShape(8.dp))
-                .clickable { showServerEditor = !showServerEditor }
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = formatServerHost(server),
-                color = JestyColors.Text,
-                fontSize = 13.sp,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (showServerEditor) "Done" else "Change",
-                color = JestyColors.Secondary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
-        if (showServerEditor) {
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = server,
-                onValueChange = { server = it },
-                placeholder = { Text("https://my-server.example", color = JestyColors.Muted) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = fieldShape,
-                colors = fieldColors,
-            )
+
+        if (showServers) {
+            Dialog(onDismissRequest = { showServers = false }) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = JestyColors.Surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, JestyColors.Line, RoundedCornerShape(12.dp)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Servers",
+                                color = JestyColors.Text,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { addingServer = !addingServer }) {
+                                Text(
+                                    if (addingServer) "Cancel" else "Add server",
+                                    color = JestyColors.Accent,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+
+                        viewModel.savedServers.forEach { saved ->
+                            val label = saved.name.ifBlank { formatServerHost(saved.url) }
+                            if (renamingUrl == saved.url) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = renameText,
+                                        onValueChange = { renameText = it },
+                                        placeholder = { Text("Server name", color = JestyColors.Muted) },
+                                        singleLine = true,
+                                        shape = fieldShape,
+                                        colors = fieldColors,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = {
+                                        viewModel.renameServer(saved.url, renameText)
+                                        renamingUrl = null
+                                    }) {
+                                        Text("Save", color = JestyColors.Accent)
+                                    }
+                                    TextButton(onClick = { renamingUrl = null }) {
+                                        Text("Cancel", color = JestyColors.Secondary)
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(JestyColors.Background)
+                                        .border(
+                                            1.dp,
+                                            if (saved.url == server) JestyColors.Accent else JestyColors.Line,
+                                            RoundedCornerShape(8.dp),
+                                        )
+                                        .padding(start = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                viewModel.selectServer(saved.url)
+                                                server = saved.url
+                                                showServers = false
+                                                addingServer = false
+                                            }
+                                            .padding(vertical = 8.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = JestyColors.Text,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (saved.name.isNotBlank()) {
+                                            Text(
+                                                text = saved.url,
+                                                color = JestyColors.Muted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    TextButton(onClick = {
+                                        renamingUrl = saved.url
+                                        renameText = saved.name
+                                    }) {
+                                        Text("Rename", color = JestyColors.Secondary, fontSize = 12.sp)
+                                    }
+                                    TextButton(onClick = {
+                                        viewModel.removeServer(saved.url)
+                                        if (viewModel.savedServers.isEmpty()) {
+                                            showServers = false
+                                            addingServer = false
+                                            server = ""
+                                        } else if (server == saved.url) {
+                                            val next = viewModel.savedServers.first()
+                                            viewModel.selectServer(next.url)
+                                            server = next.url
+                                        }
+                                    }) {
+                                        Text("Remove", color = JestyColors.Secondary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (addingServer) {
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "Server address",
+                                color = JestyColors.Secondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = addServerAddress,
+                                onValueChange = { addServerAddress = it },
+                                placeholder = { Text("https://my-server.example", color = JestyColors.Muted) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = fieldShape,
+                                colors = fieldColors,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "Server name (optional)",
+                                color = JestyColors.Secondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            OutlinedTextField(
+                                value = addServerName,
+                                onValueChange = { addServerName = it },
+                                placeholder = { Text("e.g. Home server", color = JestyColors.Muted) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                shape = fieldShape,
+                                colors = fieldColors,
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            LoginPrimaryButton(
+                                text = "Use server",
+                                enabled = addServerAddress.isNotBlank(),
+                            ) {
+                                val url = addServerAddress.trim().trimEnd('/')
+                                viewModel.rememberServer(url, addServerName)
+                                viewModel.updateServerUrl(url)
+                                server = url
+                                addServerAddress = ""
+                                addServerName = ""
+                                addingServer = false
+                                showServers = false
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            ScanQrButton { launchScanner(true) }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        TextButton(onClick = { showServers = false }) {
+                            Text("Done", color = JestyColors.Accent)
+                        }
+                    }
+                }
+            }
         }
     }
 }

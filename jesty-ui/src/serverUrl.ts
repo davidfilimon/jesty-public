@@ -1,5 +1,6 @@
 const storageKey = 'jesty-server-url'
 const serversKey = 'jesty-servers'
+const serverNamesKey = 'jesty-server-names'
 const usernamesKey = 'jesty-usernames'
 
 /** Empty string means "same origin" (the Vite proxy in dev, or whatever serves the UI). */
@@ -133,6 +134,47 @@ export function forgetServer(origin: string): void {
     localStorage.setItem(serversKey, JSON.stringify(servers))
   } catch {
     // Storage can be unavailable; nothing to clean up.
+  }
+  setServerName(origin, '')
+}
+
+function readServerNames(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(serverNamesKey)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, string>
+  } catch {
+    return {}
+  }
+}
+
+/** Optional custom label for a saved server (e.g. "Server acasă"). */
+export function getServerName(origin: string): string {
+  const value = readServerNames()[origin]
+  return typeof value === 'string' ? value : ''
+}
+
+/** All saved custom labels, keyed by server origin. */
+export function getServerNames(): Record<string, string> {
+  return readServerNames()
+}
+
+/** Sets or clears the custom label. Pass an empty string to remove it. */
+export function setServerName(origin: string, name: string): void {
+  if (!origin) return
+  try {
+    const names = readServerNames()
+    const trimmed = name.trim()
+    if (trimmed) {
+      names[origin] = trimmed
+    } else {
+      delete names[origin]
+    }
+    localStorage.setItem(serverNamesKey, JSON.stringify(names))
+  } catch {
+    // Storage can be unavailable; the label then lasts until reload.
   }
 }
 

@@ -3,8 +3,12 @@ import {
   forgetServer,
   getRememberedUsername,
   getSavedServers,
+  getServerName,
+  getServerNames,
   getServerUrl,
   normalizeServerUrl,
+  rememberServer,
+  setServerName,
 } from './serverUrl'
 import { getRegistrationStatus, type RegistrationStatus } from './api'
 import { Icon } from './Icon'
@@ -20,18 +24,27 @@ export function ServerAddressForm({
   compact?: boolean
   onSave: (origin: string) => void
 }) {
-  const [value, setValue] = useState(getServerUrl())
+  const [value, setValue] = useState('')
+  const [name, setName] = useState('')
   const [error, setError] = useState('')
   const normalized = normalizeServerUrl(value)
+  // The default server injected by the desktop shell is not in the saved list
+  // yet, so the first "Use server" click must still be allowed to remember it.
   const unchanged = normalized === getServerUrl()
+    && (normalized === '' || getSavedServers().includes(normalized))
+  const canSubmit = value.trim() !== '' && normalized !== null && !unchanged
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (normalized === null) {
+    if (normalized === null || normalized === '') {
       setError('Enter an address like localhost:5080 or https://music.example.com.')
       return
     }
     setError('')
+    rememberServer(normalized)
+    if (normalized && name.trim()) {
+      setServerName(normalized, name)
+    }
     onSave(normalized)
     setValue(normalized)
   }
@@ -53,13 +66,22 @@ export function ServerAddressForm({
           spellCheck={false}
           value={value}
         />
-        <button className="primary-button" disabled={unchanged && normalized !== null} type="submit">
+        <button className="primary-button" disabled={!canSubmit} type="submit">
           Use server
         </button>
       </div>
-      <small>
-        {getServerUrl() ? `Connected to ${getServerUrl()}` : 'Leave empty to use the server this page was opened from.'}
-      </small>
+      <label htmlFor={compact ? 'login-server-name' : 'profile-server-name'}>
+        Server name (optional)
+      </label>
+      <input
+        autoComplete="off"
+        id={compact ? 'login-server-name' : 'profile-server-name'}
+        maxLength={60}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="e.g. Home server"
+        spellCheck={false}
+        value={name}
+      />
       {error && <p className="form-error" role="alert">{error}</p>}
     </form>
   )
@@ -73,16 +95,34 @@ export function ServerPicker({
   onSelect: (origin: string) => void
 }) {
   const [servers, setServers] = useState(getSavedServers)
+  const [names, setNames] = useState(getServerNames)
   const [adding, setAdding] = useState(false)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameValue, setRenameValue] = useState('')
 
   function select(origin: string) {
     onSelect(origin)
     setServers(getSavedServers())
+    setNames(getServerNames())
   }
 
   function remove(origin: string) {
     forgetServer(origin)
     setServers(getSavedServers())
+    setNames(getServerNames())
+    if (renaming === origin) setRenaming(null)
+  }
+
+  function startRename(origin: string) {
+    setRenaming(origin)
+    setRenameValue(names[origin] ?? getServerName(origin))
+  }
+
+  function saveRename(event: FormEvent<HTMLFormElement>, origin: string) {
+    event.preventDefault()
+    setServerName(origin, renameValue)
+    setNames(getServerNames())
+    setRenaming(null)
   }
 
   const options = ['', ...servers]
@@ -96,25 +136,70 @@ export function ServerPicker({
         </button>
       </div>
       <ul className="server-picker__list">
-        {options.map((server) => (
-          <li
-            key={server || 'this-server'}
-            className={
-              server === current
-                ? 'server-picker__item server-picker__item--active'
-                : 'server-picker__item'
-            }
-          >
-            <button className="server-picker__select" type="button" onClick={() => select(server)}>
-              {server || 'This server'}
-            </button>
-            {server && (
-              <button className="text-button" type="button" onClick={() => remove(server)}>
-                Remove
-              </button>
-            )}
-          </li>
-        ))}
+        {options.map((server) => {
+          const name = server ? names[server] ?? '' : ''
+          return (
+            <li
+              key={server || 'this-server'}
+              className={
+                server === current
+                  ? 'server-picker__item server-picker__item--active'
+                  : 'server-picker__item'
+              }
+            >
+              {server && renaming === server ? (
+                <form className="server-picker__rename" onSubmit={(event) => saveRename(event, server)}>
+                  <input
+                    aria-label={`Name for ${server}`}
+                    autoFocus
+                    maxLength={60}
+                    onChange={(event) => setRenameValue(event.target.value)}
+                    placeholder="Server name"
+                    spellCheck={false}
+                    value={renameValue}
+                  />
+                  <button className="text-button" type="submit">Save</button>
+                  <button className="text-button" type="button" onClick={() => setRenaming(null)}>
+                    Cancel
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <button className="server-picker__select" type="button" onClick={() => select(server)}>
+                    <span className="server-picker__name">
+                      {name || server || 'This server'}
+                    </span>
+                    {name && server && (
+                      <span className="server-picker__origin">{server}</span>
+                    )}
+                  </button>
+                  {server && (
+                    <>
+                      <button
+                        className="icon-button server-picker__action"
+                        type="button"
+                        onClick={() => startRename(server)}
+                        aria-label={`Rename ${name || server}`}
+                        title="Rename server"
+                      >
+                        <Icon name="pencil" size={14} />
+                      </button>
+                      <button
+                        className="icon-button server-picker__action"
+                        type="button"
+                        onClick={() => remove(server)}
+                        aria-label={`Remove ${name || server}`}
+                        title="Remove server"
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+            </li>
+          )
+        })}
       </ul>
       {adding && (
         <ServerAddressForm
@@ -139,6 +224,7 @@ export function LoginScreen({
   theme,
   onToggleTheme,
   serverUrl,
+  isDesktop = false,
 }: {
   mode: AuthMode
   setMode: (mode: AuthMode) => void
@@ -154,12 +240,17 @@ export function LoginScreen({
   theme: Theme
   onToggleTheme: () => void
   serverUrl: string
+  isDesktop?: boolean
 }) {
   const [username, setUsername] = useState(() => getRememberedUsername(serverUrl))
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [inviteCode, setInviteCode] = useState('')
+  const [showServerMenu, setShowServerMenu] = useState(false)
+  const [setupRequired, setSetupRequired] = useState(
+    () => needsInitialServerSetup(serverUrl, isDesktop),
+  )
   const [registration, setRegistration] = useState<{
     serverUrl: string
     status: RegistrationStatus | null
@@ -188,6 +279,40 @@ export function LoginScreen({
   const requiresInvite = mode === 'register' && status?.requiresInvite === true
   const registrationClosed = mode === 'register' && status?.registrationOpen === false
 
+  if (setupRequired) {
+    return (
+      <main className="auth-layout">
+        <section className="auth-panel">
+          <button
+            className="icon-button theme-toggle auth-theme-toggle"
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          >
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
+          </button>
+          <div className="auth-card">
+            <div className="brand auth-brand">
+              <span className="brand-mark"><JestyLogo size={30} /></span>
+            </div>
+            <h1>Add your server</h1>
+            <p className="auth-server-hint">
+              Enter your Jesty server address to continue.
+            </p>
+            <ServerAddressForm
+              compact
+              onSave={(origin) => {
+                onChangeServer(origin)
+                setSetupRequired(false)
+              }}
+            />
+          </div>
+        </section>
+      </main>
+    )
+  }
+
   return (
     <main className="auth-layout">
       <section className="auth-panel">
@@ -200,6 +325,35 @@ export function LoginScreen({
         >
           <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
         </button>
+        <button
+          className="icon-button auth-server-toggle"
+          type="button"
+          onClick={() => setShowServerMenu((value) => !value)}
+          aria-label="Servers"
+          aria-expanded={showServerMenu}
+          title="Servers"
+        >
+          <Icon name="globe" />
+        </button>
+        {showServerMenu && (
+          <>
+            <button
+              className="server-menu__backdrop"
+              type="button"
+              aria-label="Close server menu"
+              onClick={() => setShowServerMenu(false)}
+            />
+            <div className="server-menu" role="dialog" aria-label="Servers">
+              <ServerPicker
+                current={serverUrl}
+                onSelect={(origin) => {
+                  onChangeServer(origin)
+                  setShowServerMenu(false)
+                }}
+              />
+            </div>
+          </>
+        )}
         <div className="auth-card">
           <div className="brand auth-brand">
             <span className="brand-mark"><JestyLogo size={30} /></span>
@@ -311,10 +465,15 @@ export function LoginScreen({
               {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
             </button>
           </form>
-
-          <ServerPicker current={serverUrl} onSelect={onChangeServer} />
         </div>
       </section>
     </main>
   )
+}
+
+function needsInitialServerSetup(serverUrl: string, isDesktop: boolean): boolean {
+  if (getSavedServers().length > 0) return false
+  // The desktop shell has no server of its own (the web build can rely on the
+  // origin it was opened from), so its first screen is the server setup.
+  return isDesktop || serverUrl !== ''
 }

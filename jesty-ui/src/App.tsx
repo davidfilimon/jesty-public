@@ -8489,6 +8489,7 @@ function App() {
           key={serverUrl}
           busy={authBusy}
           error={authError}
+          isDesktop={desktopShell}
           mode={authMode}
           onSubmit={handleAuth}
           onChangeServer={handleChangeServer}

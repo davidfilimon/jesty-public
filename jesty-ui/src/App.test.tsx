@@ -80,7 +80,7 @@ import {
   type PlaylistSummary,
   type Song,
 } from './api'
-import { rememberServer, setServerUrl } from './serverUrl'
+import { forgetServer, getSavedServers, getServerUrl, rememberServer, setServerUrl } from './serverUrl'
 import { currentServerKey, getOfflinePlaylist, saveOfflinePlaylist } from './offline'
 import { pendingPlays } from './pendingPlays'
 import { getClientId, getPartyClientId } from './clientId'
@@ -485,12 +485,49 @@ describe('Jesty UI', () => {
     rememberServer('http://studio.local:5080')
     render(<App />)
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }))
     fireEvent.click(await screen.findByRole('button', { name: 'http://studio.local:5080' }))
+    await waitFor(() => expect(getServerUrl()).toBe('http://studio.local:5080'))
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }))
     await waitFor(() => {
       const active = screen.getByRole('button', { name: 'http://studio.local:5080' })
       expect(active.closest('li')?.className).toContain('server-picker__item--active')
     })
+  })
+
+  it('asks for a server first when none are saved', async () => {
+    setServerUrl('http://studio.local:5080')
+    forgetServer('http://studio.local:5080')
+    render(<App />)
+
+    expect(screen.queryByRole('tab', { name: 'Sign in' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Server address'), {
+      target: { value: 'http://studio.local:5080' },
+    })
+    fireEvent.change(screen.getByLabelText('Server name (optional)'), {
+      target: { value: 'Home server' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Use server' }))
+
+    expect(await screen.findByRole('tab', { name: 'Sign in' })).toBeTruthy()
+    expect(getSavedServers()).toContain('http://studio.local:5080')
+    fireEvent.click(screen.getByRole('button', { name: 'Servers' }))
+    expect(await screen.findByText('Home server')).toBeTruthy()
+  })
+
+  it('renames a saved server from the menu', async () => {
+    rememberServer('http://studio.local:5080')
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Rename http://studio.local:5080' }))
+    fireEvent.change(screen.getByLabelText('Name for http://studio.local:5080'), {
+      target: { value: 'Studio x y' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('Studio x y')).toBeTruthy()
   })
 
   it('publishes the track to the Media Session API for the OS now playing widget', async () => {

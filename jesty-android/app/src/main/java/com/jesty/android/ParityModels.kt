@@ -3,6 +3,12 @@ package com.jesty.android
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class SavedServer(
+    val url: String,
+    val name: String = "",
+)
+
+@Serializable
 data class SongLyrics(
     val syncedLyrics: String? = null,
     val plainLyrics: String? = null,

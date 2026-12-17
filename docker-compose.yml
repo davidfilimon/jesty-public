@@ -40,7 +40,16 @@ services:
       # untrusted network and create the first account from inside the container.
       Setup__AllowRemoteFirstAdmin: ${JESTY_ALLOW_REMOTE_FIRST_ADMIN:-true}
       Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
-      Push__Enabled: "false"
+      # Push notifications (APNs). Disabled by default; set PUSH_ENABLED=true
+      # and the key values in .env and place the .p8 file in the app data volume
+      # (for example /data/keys/AuthKey_XXXXXXXXXX.p8). Development iOS builds
+      # use PUSH_ENVIRONMENT=sandbox; TestFlight/App Store use production.
+      Push__Enabled: ${PUSH_ENABLED:-false}
+      Push__KeyPath: ${PUSH_KEY_PATH:-}
+      Push__KeyId: ${PUSH_KEY_ID:-}
+      Push__TeamId: ${PUSH_TEAM_ID:-}
+      Push__BundleId: ${PUSH_BUNDLE_ID:-com.jesty.ios}
+      Push__Environment: ${PUSH_ENVIRONMENT:-production}
       # Set JESTY_TRUSTED_PROXY to the reverse-proxy / Docker bridge gateway IP
       # (e.g. 172.18.0.1) when running behind Caddy or Nginx on the host so rate
       # limiting and request logs see real client IPs.

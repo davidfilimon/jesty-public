@@ -572,7 +572,11 @@ Push needs an APNs key from an Apple Developer account. Create a Key with the
 `Push:TeamId` from the portal, and `Push:BundleId` to `com.jesty.ios`. Development
 installs use `Push:Environment` `sandbox` with the app's `aps-environment` set to
 `development`; TestFlight/App Store builds use `production`. Without a key the
-server simply does not push, and the bell in the app still works.
+server simply does not push, and the bell in the app still works. For the Docker
+compose setup set `PUSH_ENABLED=true`, `PUSH_KEY_PATH`, `PUSH_KEY_ID`,
+`PUSH_TEAM_ID`, `PUSH_ENVIRONMENT` in `.env` and copy the `.p8` into the
+`jesty-app-data` volume under `/data/keys/`. Only new-release and message pushes
+are sent; syncing playlists from paired servers does not generate pushes.
 
 Original audio files stay on the local filesystem and are never uploaded or
 modified.

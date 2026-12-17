@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#121214" />
+    <meta
+      name="description"
+      content="Download Jesty Desktop and Server. Your music, on your own hardware — with overlapping crossfade, synced lyrics, offline playlists, and native apps."
+    />
+    <title>Jesty — Download</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script>
+      try {
+        if (localStorage.getItem('jesty-theme') === 'light') {
+          document.documentElement.dataset.theme = 'light';
+        }
+      } catch {}
+    </script>
+    <script defer src="./app.js"></script>
+  </head>
+  <body>
+    <header class="topbar" id="top">
+      <div class="wrap topbar__inner">
+        <a class="brand" href="#top">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 1024 1024">
+              <g fill="#fa243c">
+                <polygon points="445,190 694,190 570,370" />
+                <polygon points="737,190 790,190 762,256" />
+                <circle cx="256" cy="511" r="62" />
+                <path d="M570,405 L722,190 L757,300 L757,660 C757,800 650,895 520,895 C420,895 340,850 300,790 C260,760 200,780 128,798 C180,750 220,690 257,592 L290,665 C330,710 390,748 460,748 C530,745 570,700 570,665 Z" />
+                <path d="M330,610 C360,670 430,715 535,695 C510,715 470,722 440,720 C380,715 340,690 325,668 Z" />
+              </g>
+            </svg>
+          </span>
+          <span>Jesty</span>
+        </a>
+
+        <button class="menu-btn" type="button" aria-controls="site-nav" aria-expanded="false">
+          <span class="menu-btn-label">Menu</span>
+        </button>
+
+        <nav class="site-nav" id="site-nav" aria-label="Primary">
+          <a href="#desktop">Desktop</a>
+          <a href="#server">Server</a>
+          <a href="#mobile">Mobile</a>
+          <a href="https://github.com/davidfilimon/jesty-public" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a
+            id="nav-release-pill"
+            class="nav-pill"
+            href="https://github.com/davidfilimon/jesty-public/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Latest release</a>
+          <button
+            id="theme-toggle"
+            class="theme-btn"
+            type="button"
+            aria-label="Toggle light and dark theme"
+            title="Toggle theme"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <!-- Hero + Live App Preview -->
+      <section class="hero wrap">
+        <div class="hero__copy">
+          <div class="hero__meta">
+            <span class="version-tag" id="release-tag">Latest release</span>
+            <span class="detected-tag" id="detected-env">Detecting system…</span>
+          </div>
+          <h1>Your music, on your server.</h1>
+          <p class="hero__lead">
+            Jesty indexes your audio folder on hardware you control and streams it cleanly across devices —
+            with overlapping crossfade, synced lyrics, offline playlists, live radio, and listening parties.
+          </p>
+
+          <div class="hero__actions">
+            <a
+              id="primary-download"
+              class="pill pill--accent"
+              href="https://github.com/davidfilimon/jesty-public/releases/latest"
+            >
+              <span id="primary-download-label">Download Jesty</span>
+            </a>
+            <a class="pill pill--ghost" href="#server">Set up your server</a>
+            <a
+              id="release-notes-link"
+              class="text-link"
+              href="https://github.com/davidfilimon/jesty-public/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+            >Release notes</a>
+          </div>
+
+          <p class="hero__note" id="primary-subnote">
+            Checking latest release on GitHub…
+          </p>
+        </div>
+
+        <!-- Miniature Jesty App Frame (shows the real UI structure cleanly) -->
+        <aside class="app-preview" aria-label="Jesty desktop interface preview">
+          <div class="app-preview__chrome">
+            <div class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <span class="app-preview__title">Jesty</span>
+            <span class="app-preview__status" id="preview-version">v1.0</span>
+          </div>
+
+          <div class="app-preview__body">
+            <div class="preview-sidebar" aria-hidden="true">
+              <div class="preview-brand">
+                <svg viewBox="0 0 1024 1024" width="18" height="18">
+                  <g fill="#fa243c">
+                    <polygon points="445,190 694,190 570,370" />
+                    <polygon points="737,190 790,190 762,256" />
+                    <circle cx="256" cy="511" r="62" />
+                    <path d="M570,405 L722,190 L757,300 L757,660 C757,800 650,895 520,895 C420,895 340,850 300,790 C260,760 200,780 128,798 C180,750 220,690 257,592 L290,665 C330,710 390,748 460,748 C530,745 570,700 570,665 Z" />
+                    <path d="M330,610 C360,670 430,715 535,695 C510,715 470,722 440,720 C380,715 340,690 325,668 Z" />
+                  </g>
+                </svg>
+                <span>Jesty</span>
+              </div>
+              <div class="preview-nav">
+                <span class="is-on">Home</span>
+                <span>Library</span>
+                <span>Playlists</span>
+                <span>Radio</span>
+                <span>Friends</span>
+              </div>
+            </div>
+
+            <div class="preview-main">
+              <div class="preview-header">
+                <strong>Recommended for you</strong>
+                <span>Audio &amp; habit mix</span>
+              </div>
+              <ul class="preview-tracks" aria-hidden="true">
+                <li class="is-playing">
+                  <span class="preview-art preview-art--1"></span>
+                  <div class="preview-track-meta">
+                    <strong>Night Drive</strong>
+                    <span>Lossless · Crossfade 4s</span>
+                  </div>
+                  <span class="preview-time">3:42</span>
+                </li>
+                <li>
+                  <span class="preview-art preview-art--2"></span>
+                  <div class="preview-track-meta">
+                    <strong>Late Signals</strong>
+                    <span>Similar tempo &amp; brightness</span>
+                  </div>
+                  <span class="preview-time">4:15</span>
+                </li>
+                <li>
+                  <span class="preview-art preview-art--3"></span>
+                  <div class="preview-track-meta">
+                    <strong>Quiet Room</strong>
+                    <span>Saved offline</span>
+                  </div>
+                  <span class="preview-time">2:58</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="app-preview__player" aria-hidden="true">
+            <div class="player-line"><span></span></div>
+            <div class="player-row">
+              <div class="player-song">
+                <span class="preview-art preview-art--1 preview-art--sm"></span>
+                <div>
+                  <strong>Night Drive</strong>
+                  <span id="preview-target">Ready for your system</span>
+                </div>
+              </div>
+              <div class="player-controls">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+                <span class="player-play">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </span>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Desktop Clients (Library tracklist style) -->
+      <section class="section wrap" id="desktop">
+        <div class="section__head">
+          <div>
+            <h2>Desktop</h2>
+            <p class="section__desc">
+              Native Tauri shell for macOS, Windows, and Linux. Connects to any Jesty server and updates automatically.
+            </p>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Operating system">
+            <button class="tab" type="button" role="tab" data-os="macos" aria-selected="false">
+              macOS
+            </button>
+            <button class="tab" type="button" role="tab" data-os="windows" aria-selected="false">
+              Windows
+            </button>
+            <button class="tab" type="button" role="tab" data-os="linux" aria-selected="false">
+              Linux
+            </button>
+          </div>
+        </div>
+
+        <div class="track-header" aria-hidden="true">
+          <span>#</span>
+          <span>Installer</span>
+          <span class="track-header__right">Size</span>
+          <span></span>
+        </div>
+
+        <ol class="track-list" id="desktop-list" aria-live="polite"></ol>
+
+        <p class="section__footnote" id="desktop-footnote"></p>
+      </section>
+
+      <!-- Server Setup -->
+      <section class="section wrap" id="server">
+        <div class="section__head">
+          <div>
+            <h2>Server</h2>
+            <p class="section__desc">
+              Runs on your own Linux machine, mini PC, Mac, or home server. Indexes audio files locally without touching originals.
+            </p>
+          </div>
+          <span class="section__meta" id="server-stack-label">Docker · .NET 10</span>
+        </div>
+
+        <div class="docker-setup">
+          <div class="docker-setup__intro">
+            <div class="docker-setup__title">
+              <h3>Docker all-in-one</h3>
+              <span class="rec-pill">Recommended</span>
+            </div>
+            <p>
+              Starts Jesty API, Web UI, PostgreSQL, MongoDB, and Watchtower updates in one command.
+            </p>
+          </div>
+
+          <div class="terminal-box">
+            <code id="docker-cmd">curl -fsSL https://raw.githubusercontent.com/davidfilimon/jesty-public/main/scripts/docker-setup.sh | sh</code>
+            <button
+              type="button"
+              class="btn-sm copy-btn"
+              data-copy-target="docker-cmd"
+              aria-label="Copy Docker setup command"
+            >Copy</button>
+          </div>
+
+          <div class="steps-grid">
+            <div class="step-item">
+              <span class="step-num">01</span>
+              <div>
+                <strong>Run on your server</strong>
+                <p>Creates <code>./jesty</code> and generates random secrets in <code>.env</code> once.</p>
+              </div>
+            </div>
+            <div class="step-item">
+              <span class="step-num">02</span>
+              <div>
+                <strong>Add your music</strong>
+                <p>Copy MP3, FLAC, M4A, OGG, Opus, or WAV files into <code>./jesty/music</code>.</p>
+              </div>
+            </div>
+            <div class="step-item">
+              <span class="step-num">03</span>
+              <div>
+                <strong>Create your account</strong>
+                <p>Open <code>http://localhost:5080</code> (admin panel lives at <code>/admin/</code>).</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="subsection">
+          <div class="subsection__head">
+            <h3>Standalone server binaries</h3>
+            <span class="muted">Self-contained .NET 10 builds if you run without Docker</span>
+          </div>
+
+          <div class="track-header" aria-hidden="true">
+            <span>#</span>
+            <span>Platform</span>
+            <span class="track-header__right">Size</span>
+            <span></span>
+          </div>
+
+          <ol class="track-list" id="server-list"></ol>
+        </div>
+      </section>
+
+      <!-- Mobile & Links -->
+      <section class="section wrap section--last" id="mobile">
+        <div class="section__head">
+          <div>
+            <h2>Mobile &amp; Docs</h2>
+            <p class="section__desc">
+              Native phone apps connect to your server over HTTPS or your local network.
+            </p>
+          </div>
+        </div>
+
+        <ul class="link-rows">
+          <li class="link-row link-row--static">
+            <div>
+              <strong>iOS (iPhone)</strong>
+              <span>Native SwiftUI app — App Store link will be added right after review</span>
+            </div>
+            <span class="muted mono">Pending review</span>
+          </li>
+          <li>
+            <a
+              id="android-apk-link"
+              class="link-row"
+              href="https://github.com/davidfilimon/jesty-public/releases/latest"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <div>
+                <strong>Android APK</strong>
+                <span>Native Kotlin &amp; Media3 player</span>
+              </div>
+              <span class="link-row__right mono" id="android-apk-meta">GitHub Releases ↗</span>
+            </a>
+          </li>
+          <li>
+            <a
+              class="link-row"
+              href="https://github.com/davidfilimon/jesty-public/blob/main/jesty-server/README.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <div>
+                <strong>Bare-metal server &amp; reverse proxy guide</strong>
+                <span>Systemd service, HTTPS with Caddy, Tailscale &amp; backups</span>
+              </div>
+              <span class="link-row__right mono">jesty-server/README.md ↗</span>
+            </a>
+          </li>
+          <li>
+            <a
+              class="link-row"
+              href="https://github.com/davidfilimon/jesty-public/blob/main/PRIVACY.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <div>
+                <strong>Privacy Policy</strong>
+                <span>No telemetry, no central server, no tracking</span>
+              </div>
+              <span class="link-row__right mono">PRIVACY.md ↗</span>
+            </a>
+          </li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="footer wrap">
+      <span>Jesty · Open-source (AGPL-3.0)</span>
+      <div class="footer__links">
+        <a href="https://github.com/davidfilimon/jesty-public" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/davidfilimon/jesty-public/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="#top">Top ↑</a>
+      </div>
+    </footer>
+  </body>
+</html>

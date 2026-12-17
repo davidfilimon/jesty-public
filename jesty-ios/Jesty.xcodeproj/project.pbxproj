@@ -60,7 +60,7 @@
 		D93105BCAA1468AE0FEC6631 /* ArtworkStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78670149EB874E7C1070E67C /* ArtworkStore.swift */; };
 		DEC64D753372D557AF0936DD /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 5478CB33E582F58E710FD41D /* PrivacyInfo.xcprivacy */; };
 		E354CE14F382022907E47A06 /* PlaybackClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61FA57AD376A9DC69476FE79 /* PlaybackClock.swift */; };
-		E5ADF39F399B2A110D32E205 /* AppUpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A31333BF95F1F44C3A280B5 /* AppUpdateChecker.swift */; };
+
 		E7C0F92E813BBEBE2E951FA1 /* SimilarSongsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CAE0B994CB397C7EF670ED05 /* SimilarSongsView.swift */; };
 		F0DBD74AB358327291F4EFD4 /* HomeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAB0268DF24C44D62E46065E /* HomeStore.swift */; };
 		F3B712CE7763B0AC4D070A9C /* PlaylistsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A9CAC100AA63C1BBEF4F269 /* PlaylistsView.swift */; };
@@ -71,7 +71,7 @@
 
 /* Begin PBXFileReference section */
 		0338784E849668F6C3AA5835 /* ArtistView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtistView.swift; sourceTree = "<group>"; };
-		0A31333BF95F1F44C3A280B5 /* AppUpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdateChecker.swift; sourceTree = "<group>"; };
+
 		118BAC4065B02907C32962BE /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
 		1A9CAC100AA63C1BBEF4F269 /* PlaylistsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistsView.swift; sourceTree = "<group>"; };
 		1EB10AF83AA515CA0D172951 /* PlaylistDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaylistDetailView.swift; sourceTree = "<group>"; };
@@ -242,7 +242,7 @@
 			isa = PBXGroup;
 			children = (
 				72A5E605996B600C044DB927 /* AppEnvironment.swift */,
-				0A31333BF95F1F44C3A280B5 /* AppUpdateChecker.swift */,
+
 				78670149EB874E7C1070E67C /* ArtworkStore.swift */,
 				E6693E661B1D68C27F13124D /* FriendsStore.swift */,
 				EAB0268DF24C44D62E46065E /* HomeStore.swift */,
@@ -339,7 +339,7 @@
 				61F6C424402E53882EC263DA /* AirPlayRoutePicker.swift in Sources */,
 				2E539C73FBBD5E175BD01AAA /* AlbumDetailView.swift in Sources */,
 				CD8D4DAB90338A4777E7B324 /* AppEnvironment.swift in Sources */,
-				E5ADF39F399B2A110D32E205 /* AppUpdateChecker.swift in Sources */,
+
 				17D59EDD138D47DE43C15956 /* ArtistMatching.swift in Sources */,
 				9A1DFB867F22F77CB874E821 /* ArtistView.swift in Sources */,
 				D93105BCAA1468AE0FEC6631 /* ArtworkStore.swift in Sources */,

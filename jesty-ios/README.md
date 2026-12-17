@@ -67,9 +67,8 @@ source URL once:
 https://github.com/davidfilimon/jesty-public/releases/latest/download/altstore-source.json
 ```
 
-New tags then appear in SideStore/AltStore with an Update button. The app also
-runs a discreet version check against GitHub Releases and shows a small banner
-("Jesty <version> is available") linking to the release page.
+New tags then appear in SideStore/AltStore with an Update button. The app itself
+never links to outside-the-App-Store updates.
 
 ## Notes
 

@@ -21,7 +21,6 @@ struct MainTabView: View {
     @EnvironmentObject private var similar: SimilarStore
     @EnvironmentObject private var messages: MessagesStore
     @ObservedObject private var push = PushRegistration.shared
-    @StateObject private var updates = AppUpdateChecker()
     @EnvironmentObject private var share: ShareCoordinator
 
     @Environment(\.scenePhase) private var scenePhase
@@ -31,31 +30,6 @@ struct MainTabView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !AppUpdateChecker.isDistributionBuild, let update = updates.available {
-                Button {
-                    UIApplication.shared.open(update.releaseURL)
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .foregroundStyle(Theme.accent)
-                        Text("Jesty \(update.version) is available")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.text)
-                        Spacer(minLength: 8)
-                        Text("View")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(Theme.accent)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Theme.surfaceElevated)
-                }
-                .buttonStyle(.plain)
-                Rectangle()
-                    .fill(Theme.line)
-                    .frame(height: 0.5)
-            }
-
             if metadata.showsBanner {
                 MetadataBanner()
             }
@@ -138,13 +112,7 @@ struct MainTabView: View {
             async let playsFlush: Void = pendingPlays.flush(session: session)
             _ = await (pushSetup, unreadLoad, offlineSync, playsFlush)
         }
-        .task {
-            // Defer the GitHub version check so it never competes with cold launch.
-            guard !AppUpdateChecker.isDistributionBuild else { return }
-            try? await Task.sleep(for: .seconds(2.5))
-            guard !Task.isCancelled else { return }
-            await updates.check()
-        }
+
         .onChange(of: home.libraryVersion) { _, _ in
             Task { await library.refresh(session: session) }
         }

@@ -1466,16 +1466,23 @@ describe('Jesty UI', () => {
 
   it('appends the next chunk when the footer sentinel scrolls into view', async () => {
     type ObserverCallback = (entries: { isIntersecting: boolean }[]) => void
-    const observers: { callback: ObserverCallback }[] = []
+    const observers: { callback: ObserverCallback; observed: Element[] }[] = []
     vi.stubGlobal('IntersectionObserver', class {
       callback: ObserverCallback
+      observed: Element[] = []
       constructor(callback: ObserverCallback) {
         this.callback = callback
         observers.push(this)
       }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+      observe(target: Element) {
+        this.observed.push(target)
+      }
+      unobserve(target: Element) {
+        this.observed = this.observed.filter((item) => item !== target)
+      }
+      disconnect() {
+        this.observed = []
+      }
     })
     const manySongs = Array.from({ length: 45 }, (_, index): Song => ({
       ...songs[0],
@@ -1493,7 +1500,14 @@ describe('Jesty UI', () => {
       expect(await screen.findByText('Showing 1–30 of 45 songs')).toBeTruthy()
       expect(screen.getAllByRole('article')).toHaveLength(30)
 
-      act(() => observers.at(-1)?.callback([{ isIntersecting: true }]))
+      const loadMoreButton = screen.getByRole('button', { name: 'Load more songs' })
+      let sentinelObserver: { callback: ObserverCallback; observed: Element[] } | undefined
+      await waitFor(() => {
+        sentinelObserver = observers.find((observer) => observer.observed.includes(loadMoreButton))
+        expect(sentinelObserver).toBeDefined()
+      })
+
+      act(() => sentinelObserver?.callback([{ isIntersecting: true }]))
       expect(await screen.findByText('Showing 1–45 of 45 songs')).toBeTruthy()
       expect(screen.getAllByRole('article')).toHaveLength(45)
     } finally {

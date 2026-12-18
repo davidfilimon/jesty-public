@@ -4934,6 +4934,44 @@ describe('Jesty UI', () => {
     expect(first.getAttribute('src')).toBeNull()
   })
 
+  it('reuses the prepared next track and its ticket when skipping', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    localStorage.setItem('jesty-playback-settings', JSON.stringify({
+      normalizeLoudness: false,
+      crossfadeSeconds: 6,
+    }))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
+      streamUrl: `/api/songs/${songId}/stream`,
+      expiresAt: '2026-12-02T15:00:00Z',
+    }))
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new DOMException('Aborted', 'AbortError'))))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Audio player').getAttribute('src')).toBe('/api/songs/song-1/stream'))
+    const decks = Array.from(document.querySelectorAll('audio'))
+    await waitFor(() => expect(decks.some((deck) =>
+      deck.getAttribute('src') === '/api/songs/song-2/stream')).toBe(true))
+    const preparedDeck = decks.find((deck) =>
+      deck.getAttribute('src') === '/api/songs/song-2/stream')
+    if (!preparedDeck) throw new Error('Next deck was not prepared')
+    const ticketsBefore = vi.mocked(getPlaybackTicket).mock.calls
+      .filter(([, songId]) => songId === 'song-2').length
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next song' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Audio player')).toBe(preparedDeck))
+    expect(preparedDeck.getAttribute('src')).toBe('/api/songs/song-2/stream')
+    expect(vi.mocked(getPlaybackTicket).mock.calls
+      .filter(([, songId]) => songId === 'song-2').length).toBe(ticketsBefore)
+  })
+
   it('shows playlist shelves on Home and opens the chosen collection', async () => {
     const playlist: PlaylistSummary = {
       id: 'playlist-1',

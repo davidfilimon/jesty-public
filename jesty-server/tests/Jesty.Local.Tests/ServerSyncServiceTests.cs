@@ -78,8 +78,9 @@ public sealed class ServerSyncServiceTests
                 new SyncManifestSong(newId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow),
                 new SyncManifestSong(duplicateId, "Already Here", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)
             ],
-            [new SyncManifestPlaylist(playlistId, "Road trip", DateTimeOffset.UtcNow, [newId, duplicateId])]);
-        using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
+            [new SyncManifestPlaylist(playlistId, "Road trip", DateTimeOffset.UtcNow, [newId, duplicateId], HasCover: true)]);
+        var cover = new byte[] { 1, 2, 3 };
+        using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav", cover);
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http);
         var sync = provider.GetRequiredService<ServerSyncService>();
@@ -109,6 +110,8 @@ public sealed class ServerSyncServiceTests
         var shared = await verify.SharedPlaylists.AsNoTracking().Include(item => item.Songs).SingleAsync();
         Assert.Equal("Road trip", shared.Name);
         Assert.Equal(2, shared.Songs.Count);
+        Assert.Equal(cover, shared.CoverData);
+        Assert.Equal("image/png", shared.CoverContentType);
     }
 
     [Fact]
@@ -320,7 +323,9 @@ public sealed class ServerSyncServiceTests
                 RemotePlaylistId = Guid.NewGuid(),
                 Name = "Road trip",
                 RemoteUpdatedAt = DateTimeOffset.UtcNow,
-                SyncedAt = DateTimeOffset.UtcNow
+                SyncedAt = DateTimeOffset.UtcNow,
+                CoverContentType = "image/png",
+                CoverData = [9, 8, 7]
             };
             var mapping = new PeerSong
             {
@@ -367,6 +372,8 @@ public sealed class ServerSyncServiceTests
         var copied = await verify.Playlists.AsNoTracking().SingleAsync();
         Assert.Equal(userId, copied.UserId);
         Assert.Equal("Road trip", copied.Name);
+        Assert.Equal(new byte[] { 9, 8, 7 }, copied.CoverData);
+        Assert.Equal("image/png", copied.CoverContentType);
         var track = await verify.PlaylistSongs.AsNoTracking().SingleAsync();
         Assert.Equal(localSongId, track.SongId);
         Assert.Single(await verify.SharedPlaylistImports.AsNoTracking().ToArrayAsync());
@@ -670,7 +677,8 @@ public sealed class ServerSyncServiceTests
     private sealed class PeerHandler(
         SyncManifest manifest,
         byte[] file,
-        string fileName) : HttpMessageHandler
+        string fileName,
+        byte[]? cover = null) : HttpMessageHandler
     {
         public List<string> Paths { get; } = [];
 
@@ -706,6 +714,15 @@ public sealed class ServerSyncServiceTests
                 {
                     FileName = fileName
                 };
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            }
+
+            if (cover is not null
+                && path.StartsWith("/api/sync/playlists/", StringComparison.Ordinal)
+                && path.EndsWith("/cover", StringComparison.Ordinal))
+            {
+                var content = new ByteArrayContent(cover);
+                content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
             }
 

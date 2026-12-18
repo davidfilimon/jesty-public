@@ -17,7 +17,7 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.0")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -715,6 +715,14 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid")
                         .HasColumnName("id");
+
+                    b.Property<string>("CoverContentType")
+                        .HasColumnType("text")
+                        .HasColumnName("cover_content_type");
+
+                    b.Property<byte[]>("CoverData")
+                        .HasColumnType("bytea")
+                        .HasColumnName("cover_data");
 
                     b.Property<string>("Name")
                         .IsRequired()

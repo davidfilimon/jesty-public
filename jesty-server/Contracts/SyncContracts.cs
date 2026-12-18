@@ -72,7 +72,8 @@ public sealed record SyncManifestPlaylist(
     Guid Id,
     string Name,
     DateTimeOffset UpdatedAt,
-    IReadOnlyList<Guid> SongIds);
+    IReadOnlyList<Guid> SongIds,
+    bool HasCover = false);
 
 /// <summary>A playlist pulled from a peer, ready for a listener to add.</summary>
 public sealed record SharedPlaylistInfo(

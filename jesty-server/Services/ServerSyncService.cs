@@ -34,6 +34,7 @@ public sealed class ServerSyncService(
     private const int MaxManifestSongs = 100_000;
     private const int MaxManifestPlaylists = 10_000;
     private const long MaxSongBytes = 2L * 1024 * 1024 * 1024;
+    private const long MaxPlaylistCoverBytes = 2L * 1024 * 1024;
     /// <summary>The sync refuses to start when the target volume has less than this left.</summary>
     private const long RequiredHeadroomBytes = 512L * 1024 * 1024;
 
@@ -195,10 +196,16 @@ public sealed class ServerSyncService(
         if (imported is not null)
         {
             var existing = await database.Playlists
-                .AsNoTracking()
                 .SingleOrDefaultAsync(playlist => playlist.Id == imported.LocalPlaylistId, cancellationToken);
             if (existing is not null)
             {
+                if (existing.CoverData is null && shared.CoverData is not null)
+                {
+                    existing.CoverContentType = shared.CoverContentType;
+                    existing.CoverData = shared.CoverData;
+                    await database.SaveChangesAsync(cancellationToken);
+                }
+
                 var count = await database.PlaylistSongs
                     .CountAsync(track => track.PlaylistId == existing.Id, cancellationToken);
                 return new SharedPlaylistImportResult(existing.Id, existing.Name, count);
@@ -219,6 +226,8 @@ public sealed class ServerSyncService(
             Name = name.Length > 100 ? name[..100] : name,
             CreatedAt = now,
             UpdatedAt = now,
+            CoverContentType = shared.CoverContentType,
+            CoverData = shared.CoverData,
             IsPublic = true
         };
         database.Playlists.Add(playlist);
@@ -538,7 +547,13 @@ public sealed class ServerSyncService(
             }
 
             await database.SaveChangesAsync(cancellationToken);
-            await UpsertPlaylistsAsync(database, peer, match.Manifest, mappingsByRemote, cancellationToken);
+            await UpsertPlaylistsAsync(
+                database,
+                peer,
+                client,
+                match.Manifest,
+                mappingsByRemote,
+                cancellationToken);
             lock (_gate)
             {
                 job.Playlists = match.Manifest.Playlists.Count;
@@ -772,9 +787,10 @@ public sealed class ServerSyncService(
         }
     }
 
-    private static async Task UpsertPlaylistsAsync(
+    private async Task UpsertPlaylistsAsync(
         MusicDbContext database,
         ServerPeer peer,
+        HttpClient client,
         SyncManifest manifest,
         IReadOnlyDictionary<Guid, PeerSong> mappingsByRemote,
         CancellationToken cancellationToken)
@@ -794,6 +810,8 @@ public sealed class ServerSyncService(
             }
 
             var playlist = existing.FirstOrDefault(item => item.RemotePlaylistId == remote.Id);
+            var existed = playlist is not null;
+            var previousUpdatedAt = playlist?.RemoteUpdatedAt ?? DateTimeOffset.MinValue;
             if (playlist is null)
             {
                 playlist = new SharedPlaylist
@@ -812,6 +830,57 @@ public sealed class ServerSyncService(
             playlist.Name = remote.Name.Length > 100 ? remote.Name[..100] : remote.Name;
             playlist.RemoteUpdatedAt = remote.UpdatedAt;
             playlist.SyncedAt = now;
+
+            // Playlist covers travel beside the manifest, like song files. A cover
+            // removed or replaced on the peer follows the playlist's UpdatedAt.
+            var remoteChanged = !existed || previousUpdatedAt != remote.UpdatedAt;
+            var previousCoverData = playlist.CoverData;
+            var previousCoverType = playlist.CoverContentType;
+            if (remote.HasCover)
+            {
+                if (playlist.CoverData is null || remoteChanged)
+                {
+                    try
+                    {
+                        var cover = await DownloadPlaylistCoverAsync(
+                            client,
+                            peer,
+                            remote.Id,
+                            cancellationToken);
+                        if (cover is not null)
+                        {
+                            playlist.CoverContentType = cover.Value.ContentType;
+                            playlist.CoverData = cover.Value.Data;
+                        }
+                    }
+                    catch (Exception exception) when (
+                        exception is HttpRequestException or IOException or InvalidOperationException)
+                    {
+                        logger.LogWarning(
+                            exception,
+                            "Could not download the cover for playlist {Playlist} from {Peer}.",
+                            remote.Name,
+                            peer.BaseUrl);
+                    }
+                }
+            }
+            else if (remoteChanged && playlist.CoverData is not null)
+            {
+                playlist.CoverContentType = null;
+                playlist.CoverData = null;
+            }
+
+            if (existed && playlist.CoverData is not null
+                && !ReferenceEquals(previousCoverData, playlist.CoverData))
+            {
+                await UpdateImportedPlaylistCoverAsync(
+                    database,
+                    playlist,
+                    previousCoverData,
+                    previousCoverType,
+                    now,
+                    cancellationToken);
+            }
 
             var position = 1;
             foreach (var songId in remote.SongIds)
@@ -834,6 +903,68 @@ public sealed class ServerSyncService(
         // A playlist the peer stopped sharing is not removed here: the cleanup
         // service deletes it once the retention window since this last sighting
         // passes, so listeners keep a few days to notice and keep it.
+    }
+
+    private async Task UpdateImportedPlaylistCoverAsync(
+        MusicDbContext database,
+        SharedPlaylist shared,
+        byte[]? previousCoverData,
+        string? previousCoverType,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var localIds = await database.SharedPlaylistImports
+            .AsNoTracking()
+            .Where(item => item.SharedPlaylistId == shared.Id)
+            .Select(item => item.LocalPlaylistId)
+            .ToArrayAsync(cancellationToken);
+        if (localIds.Length == 0)
+        {
+            return;
+        }
+
+        var copies = await database.Playlists
+            .Where(playlist => localIds.Contains(playlist.Id))
+            .ToListAsync(cancellationToken);
+        foreach (var copy in copies)
+        {
+            var untouched = copy.CoverData is null
+                || (previousCoverData is not null
+                    && copy.CoverData.AsSpan().SequenceEqual(previousCoverData)
+                    && copy.CoverContentType == previousCoverType);
+            if (!untouched)
+            {
+                continue;
+            }
+
+            copy.CoverContentType = shared.CoverContentType;
+            copy.CoverData = shared.CoverData;
+            copy.UpdatedAt = now;
+        }
+    }
+
+    private async Task<(string ContentType, byte[] Data)?> DownloadPlaylistCoverAsync(
+        HttpClient client,
+        ServerPeer peer,
+        Guid playlistId,
+        CancellationToken cancellationToken)
+    {
+        using var request = PeerRequest(
+            HttpMethod.Get,
+            PeerUri(peer, $"api/sync/playlists/{playlistId}/cover"),
+            peer);
+        using var response = await client.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return null;
+        }
+
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
+        var data = await ReadBoundedAsync(response.Content, MaxPlaylistCoverBytes, cancellationToken);
+        return data.Length == 0 ? null : (contentType, data);
     }
 
     private static PeerSong AddMapping(

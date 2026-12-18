@@ -542,6 +542,8 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
                 .HasColumnName("remote_updated_at")
                 .IsRequired();
             entity.Property(playlist => playlist.SyncedAt).HasColumnName("synced_at").IsRequired();
+            entity.Property(playlist => playlist.CoverContentType).HasColumnName("cover_content_type");
+            entity.Property(playlist => playlist.CoverData).HasColumnName("cover_data");
             entity.HasIndex(playlist => new { playlist.PeerId, playlist.RemotePlaylistId }).IsUnique();
             entity.HasOne(playlist => playlist.Peer)
                 .WithMany(peer => peer.Playlists)

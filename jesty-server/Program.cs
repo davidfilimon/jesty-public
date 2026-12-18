@@ -939,6 +939,7 @@ app.MapGet("/api/sync/manifest", async (
             playlist.Id,
             playlist.Name,
             playlist.UpdatedAt,
+            HasCover = playlist.CoverData != null,
             SongIds = playlist.Songs
                 .OrderBy(track => track.Position)
                 .Select(track => track.SongId)
@@ -963,7 +964,38 @@ app.MapGet("/api/sync/manifest", async (
             playlist.Id,
             playlist.Name,
             playlist.UpdatedAt,
-            playlist.SongIds)).ToList()));
+            playlist.SongIds,
+            playlist.HasCover)).ToList()));
+}).AllowAnonymous();
+
+app.MapGet("/api/sync/playlists/{id:guid}/cover", async (
+    Guid id,
+    HttpContext context,
+    MusicDbContext database,
+    CancellationToken cancellationToken) =>
+{
+    var settings = await database.ServerSettings
+        .AsNoTracking()
+        .SingleOrDefaultAsync(cancellationToken);
+    if (!ServerSyncKeys.Matches(settings?.SyncKey, context.Request.Headers[ServerSyncService.KeyHeader]))
+    {
+        return Results.Unauthorized();
+    }
+
+    var cover = await database.Playlists
+        .AsNoTracking()
+        .Where(playlist => playlist.Id == id
+            && playlist.IsPublic
+            && playlist.CoverData != null
+            && playlist.CoverContentType != null)
+        .Select(playlist => new { playlist.CoverContentType, playlist.CoverData })
+        .SingleOrDefaultAsync(cancellationToken);
+    return cover is null
+        ? Results.NotFound()
+        : Results.File(
+            cover.CoverData!,
+            cover.CoverContentType!,
+            enableRangeProcessing: false);
 }).AllowAnonymous();
 
 app.MapGet("/api/sync/songs/{id:guid}/file", async (

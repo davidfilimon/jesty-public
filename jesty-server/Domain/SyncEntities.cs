@@ -48,6 +48,8 @@ public sealed class SharedPlaylist
     public string Name { get; set; } = string.Empty;
     public DateTimeOffset RemoteUpdatedAt { get; set; }
     public DateTimeOffset SyncedAt { get; set; }
+    public string? CoverContentType { get; set; }
+    public byte[]? CoverData { get; set; }
     public ICollection<SharedPlaylistSong> Songs { get; } = new List<SharedPlaylistSong>();
 }
 

@@ -281,6 +281,7 @@ private struct RadioCard: View {
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -313,26 +314,29 @@ private struct RadioStationArt: View {
     let isActive: Bool
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.surfaceElevated)
-            AsyncImage(url: station.favicon.flatMap { URL(string: $0) }) { phase in
-                switch phase {
-                case .success(let image):
-                    image.resizable().scaledToFill()
-                case .failure:
-                    placeholder
-                default:
-                    placeholder
+        // The clear square gives the card its width from the grid column; the
+        // AsyncImage only fills that square. Putting the image directly in a ZStack
+        // let logo dimensions leak into layout and made cards overlap on iOS.
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .background(Theme.surfaceElevated)
+            .overlay {
+                AsyncImage(url: station.favicon.flatMap { URL(string: $0) }) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    case .failure:
+                        placeholder
+                    default:
+                        placeholder
+                    }
                 }
             }
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isActive ? Theme.accent : Theme.line, lineWidth: isActive ? 2 : 0.5)
-        )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(isActive ? Theme.accent : Theme.line, lineWidth: isActive ? 2 : 0.5)
+            )
     }
 
     private var placeholder: some View {

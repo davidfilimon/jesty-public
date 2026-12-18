@@ -2682,6 +2682,51 @@ function LibraryScreen({
       return
     }
     promotedCrossfadeRef.current = null
+    const previousKey = activeDeckRef.current
+    const previous = deckForKey(previousKey)
+    const nextKey = inactiveDeckKey()
+    const next = deckForKey(nextKey)
+    // A manual skip to the track the crossfade already prepared reuses that
+    // buffered deck. It must not be reloaded with src: the element is ready, so
+    // starting it is instant instead of paying the load/decode gap again.
+    const prepared = preparedCrossfadeRef.current
+    if (
+      prepared
+      && prepared.song.id === currentSong?.id
+      && prepared.url === playbackUrl
+      && next
+      && retiringDeckRef.current !== next
+      && deckLoadedUrlRef.current[nextKey] === prepared.url
+    ) {
+      stopVolumeFade()
+      clearCrossfadeTimer()
+      preparedCrossfadeRef.current = null
+      if (crossfadePendingRef.current?.incoming === next) {
+        crossfadePendingRef.current = null
+      } else {
+        cancelPendingCrossfade()
+      }
+      releaseRetiredDeck()
+      crossfadeTriggeredRevisionRef.current = -1
+      if (previous && previous !== next) {
+        pauseIfPlaying(previous)
+        previous.volume = 0
+        previous.removeAttribute('src')
+        deckLoadedUrlRef.current[previousKey] = ''
+      }
+      activeDeckRef.current = nextKey
+      audioRef.current = next
+      labelActiveDeck()
+      next.volume = targetVolumeForGain(playbackGainDbRef.current)
+      setDuration(Number.isFinite(next.duration) && next.duration > 0 ? next.duration : 0)
+      setIsPlaying(true)
+      setMediaSessionPlaybackState('playing')
+      syncNativeMediaState(buildNativeMediaState(true, true))
+      playGuardUntilRef.current = 0
+      void next.play().catch(() => undefined)
+      scheduleCrossfadeCheck()
+      return
+    }
     // A normal track change (first play, manual skip, party follow) cancels any
     // overlapping crossfade and loads the fresh track into the idle deck. The
     // previous deck is released while it is no longer active, so its pause event
@@ -2694,10 +2739,6 @@ function LibraryScreen({
     crossfadeTriggeredRevisionRef.current = -1
     setDuration(0)
     setIsPlaying(false)
-    const previousKey = activeDeckRef.current
-    const previous = deckForKey(previousKey)
-    const nextKey = inactiveDeckKey()
-    const next = deckForKey(nextKey)
     if (!next) return
     if (previous) {
       if (previous.getAttribute('src')) pauseIfPlaying(previous)
@@ -6472,6 +6513,10 @@ function App() {
   // A new pick lands after that lane and before the rest of the queue, so
   // repeated picks play in the order asked for instead of last-in first-out.
   const playNextLaneRef = useRef<string[]>([])
+  // The next track resolved for the crossfade standby deck. Keeping it here lets
+  // a manual skip reuse that stream ticket and already-buffered deck instead of
+  // fetching a second one while the listener waits.
+  const preparedNextRef = useRef<PreparedCrossfadeTrack | null>(null)
   const [playbackUrl, setPlaybackUrl] = useState('')
   const [playbackGainDb, setPlaybackGainDb] = useState<number | null>(null)
   const [playbackRevision, setPlaybackRevision] = useState(0)
@@ -6524,6 +6569,7 @@ function App() {
     setPlaybackQueue([])
     setPlaybackQueueIndex(-1)
     setPlaybackQueueName('Your library')
+    preparedNextRef.current = null
     playNextLaneRef.current = []
     setRadioStation(null)
     setShuffleEnabled(false)
@@ -7049,10 +7095,16 @@ function App() {
   // just as quick. The window follows every skip and the cache keeps nine tracks
   // at most, so a long radio session does not accumulate audio.
   const prefetchRunRef = useRef(0)
-  const prefetchingRef = useRef(new Set<string>())
   const prefetchAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
+    // A new window replaces the previous one, even when playback stops or moves
+    // to a radio station: its downloads are no longer useful.
+    const runId = prefetchRunRef.current + 1
+    prefetchRunRef.current = runId
+    prefetchAbortRef.current?.abort()
+    prefetchAbortRef.current = null
+
     if (!currentSong || isRadioSong(currentSong)) {
       markPlayingSong(null)
       return
@@ -7080,17 +7132,15 @@ function App() {
       )
     })
 
-    // A new window replaces the previous one: its downloads are no longer useful.
-    prefetchAbortRef.current?.abort()
     const controller = new AbortController()
     prefetchAbortRef.current = controller
-
-    const runId = prefetchRunRef.current + 1
-    prefetchRunRef.current = runId
+    // Kept per window, not per component: a track still downloading for the
+    // previous window must not make the new window skip it after the abort.
+    const inFlight = new Set<string>()
 
     const load = async (track: Song) => {
-      if (prefetchingRef.current.has(track.id)) return
-      prefetchingRef.current.add(track.id)
+      if (inFlight.has(track.id)) return
+      inFlight.add(track.id)
       try {
         if (getCachedAudioUrl(track.id)) return
         if (await loadCachedAudioUrl(track.id)) return
@@ -7100,11 +7150,12 @@ function App() {
         const response = await fetch(playbackUrlFor(ticket), { signal: controller.signal })
         if (!response.ok) return
         const blob = await response.blob()
+        if (controller.signal.aborted) return
         await storeCachedAudio(track.id, blob)
       } catch {
         // Best effort: the ticketed stream still plays when the track is needed.
       } finally {
-        prefetchingRef.current.delete(track.id)
+        inFlight.delete(track.id)
       }
     }
 
@@ -7668,6 +7719,9 @@ function App() {
 
   async function startPlayback(song: Song) {
     if (!tokens) return
+    const preparedNext = preparedNextRef.current
+    preparedNextRef.current = null
+    const preparedForSong = preparedNext?.song.id === song.id ? preparedNext : null
     // A normal song always replaces whatever radio station was playing.
     setRadioStation(null)
     // A click that lands while a button is being disabled can leave a text
@@ -7687,6 +7741,29 @@ function App() {
     // previous cover when uncached) so the notch never lingers on the old art.
     setMediaSessionTrack(song, cachedArtwork)
     try {
+      // A skip to the track the crossfade already resolved reuses that URL and
+      // its buffered standby deck, avoiding a second ticket round trip.
+      if (preparedForSong) {
+        const sessionId = currentPlaySession()
+        activePlayRef.current = { songId: song.id, sessionId }
+        homeStale.current = true
+        if (!cachedArtwork) {
+          void withFreshAccessToken((accessToken) => loadMediaArtwork(accessToken, song.id))
+            .then((resolved) => {
+              if (mediaTrackGenRef.current !== mediaGen) return
+              if (resolved) setMediaSessionTrack(song, resolved)
+            })
+            .catch(() => undefined)
+        }
+        setMediaSessionPlaybackState('playing')
+        recordPlayOrQueue(song.id, playContextFor(song, sessionId))
+        markPlayingSong(song.id)
+        setPlaybackUrl(preparedForSong.url)
+        setPlaybackGainDb(preparedForSong.gainDb)
+        setPlaybackRevision((revision) => revision + 1)
+        return
+      }
+
       // A downloaded track plays from this device even when the server is away;
       // the listening log catches up the next time the server answers.
       if (isSongDownloaded(song.id)) {
@@ -7788,21 +7865,32 @@ function App() {
     const index = playbackQueueIndexRef.current
     if (index < 0) return null
     const nextSong = queue[index + 1]
-    if (!nextSong || isRadioSong(nextSong)) return null
+    if (!nextSong || isRadioSong(nextSong)) {
+      preparedNextRef.current = null
+      return null
+    }
+    const preparedForTrack = (track: PreparedCrossfadeTrack) => {
+      preparedNextRef.current = track
+      return track
+    }
     try {
       if (isSongDownloaded(nextSong.id)) {
         const offlineAudio = await offlineSongUrl(nextSong.id)
-        if (offlineAudio) return { song: nextSong, index: index + 1, url: offlineAudio, gainDb: null }
+        if (offlineAudio) {
+          return preparedForTrack({ song: nextSong, index: index + 1, url: offlineAudio, gainDb: null })
+        }
       }
       const cachedAudio = getCachedAudioUrl(nextSong.id) ?? await loadCachedAudioUrl(nextSong.id)
-      if (cachedAudio) return { song: nextSong, index: index + 1, url: cachedAudio, gainDb: null }
+      if (cachedAudio) {
+        return preparedForTrack({ song: nextSong, index: index + 1, url: cachedAudio, gainDb: null })
+      }
       const ticket = await withFreshAccessToken((accessToken) => getPlaybackTicket(accessToken, nextSong.id))
-      return {
+      return preparedForTrack({
         song: nextSong,
         index: index + 1,
         url: playbackUrlFor(ticket),
         gainDb: ticket.gainDb ?? null,
-      }
+      })
     } catch {
       // The normal ended handler still advances to the next track if preloading fails.
       return null
@@ -7816,6 +7904,7 @@ function App() {
    */
   function activateCrossfadeTrack(prepared: PreparedCrossfadeTrack): boolean {
     if (!tokens) return false
+    preparedNextRef.current = null
     const queue = playbackQueueRef.current
     const index = playbackQueueIndexRef.current
     if (index < 0 || prepared.index !== index + 1 || queue[prepared.index]?.id !== prepared.song.id) {
@@ -7959,6 +8048,7 @@ function App() {
     setPlaybackQueue([radioSong])
     setPlaybackQueueIndex(0)
     setPlaybackQueueName('Radio')
+    preparedNextRef.current = null
     setShuffleEnabled(false)
     setPlaybackBusy(false)
     setPlaybackError('')
@@ -8213,7 +8303,7 @@ function App() {
       return
     }
 
-    setPlaybackQueueIndex(nextIndex)
+    writeQueueIndex(nextIndex)
     void startPlayback(nextSong)
   }
 

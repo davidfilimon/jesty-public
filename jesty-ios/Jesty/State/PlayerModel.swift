@@ -1177,6 +1177,18 @@ final class PlayerModel: ObservableObject {
             return
         }
         let nextIndex = queueIndex + offset
+        // A skip pressed while the crossfade is already overlapping can reuse
+        // the standby deck that is playing the next track, instead of tearing
+        // it down and buffering the stream again from the start.
+        if offset == 1,
+           let state = crossfade,
+           state.nextIndex == nextIndex,
+           standbyPlayer.currentItem === state.newItem,
+           state.newItem.status != .failed {
+            finishCrossfade()
+            await topUpRadioTail()
+            return
+        }
         guard queue.indices.contains(nextIndex) else {
             if offset > 0 {
                 // The end of the queue is where the radio takes over. The tail

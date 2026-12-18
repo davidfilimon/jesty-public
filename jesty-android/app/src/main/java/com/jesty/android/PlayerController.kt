@@ -453,7 +453,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         prefetchJob?.cancel()
         prefetchJob = null
         preparedNext = null
-        if (vm.crossfadeSeconds <= 0 || isRadio || vm.party.isFollowing) return
+        if (isRadio || vm.party.isFollowing) return
         val nextIndex = queueIndex + 1
         if (!queue.indices.contains(nextIndex)) return
         val nextSong = queue[nextIndex]
@@ -612,6 +612,9 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         startPositionSeconds: Double? = null,
         autoPlay: Boolean = true,
     ) {
+        val prepared = preparedNext?.takeIf {
+            it.songId == song.id && startPositionSeconds == null && pendingTransferSeek == null
+        }
         cancelCrossfade()
         prefetchJob?.cancel()
         prefetchJob = null
@@ -620,15 +623,19 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         scope.launch {
             try {
                 val local = vm.offlineFile(song.id)
-                val ticket = if (local == null) vm.playbackTicket(song.id) else null
-                if (generation != playGeneration) return@launch
-                val url = if (local != null) {
-                    Uri.fromFile(local).toString()
-                } else {
-                    vm.streamUrl(ticket!!)
+                val ticket = when {
+                    local != null -> null
+                    prepared != null -> prepared.ticket
+                    else -> vm.playbackTicket(song.id)
                 }
-                lastGainDb = ticket?.gainDb
-                baseVolume = gainToVolume(ticket?.gainDb)
+                if (generation != playGeneration) return@launch
+                val url = when {
+                    local != null -> Uri.fromFile(local).toString()
+                    prepared != null -> prepared.url
+                    else -> vm.streamUrl(ticket!!)
+                }
+                lastGainDb = prepared?.gainDb ?: ticket?.gainDb
+                baseVolume = gainToVolume(lastGainDb)
                 val startPosition = startPositionSeconds ?: pendingTransferSeek.also { pendingTransferSeek = null }
                 val item = songMediaItem(song, url, ticket)
                 withPlayer { player ->
@@ -843,7 +850,6 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         cancelCrossfade()
         prefetchJob?.cancel()
         prefetchJob = null
-        preparedNext = null
         val nextIndex = queueIndex + 1
         if (nextIndex in queue.indices) {
             finishActivePlay()

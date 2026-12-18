@@ -58,6 +58,33 @@ describe('ArtistDialog', () => {
     expect(show.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('shows a release Deezer lists with two dates only once', async () => {
+    vi.mocked(getArtist).mockResolvedValue({
+      ...profile,
+      albums: [
+        {
+          title: 'Hold That Heat',
+          coverUrl: null,
+          releaseDate: '2022-04-22',
+          recordType: 'single',
+          link: null,
+        },
+        {
+          title: 'Hold That Heat',
+          coverUrl: null,
+          releaseDate: '2022-04-20',
+          recordType: 'single',
+          link: null,
+        },
+      ],
+    })
+    vi.mocked(getBlockedArtists).mockResolvedValue([])
+    renderDialog()
+
+    const titles = await screen.findAllByText('Hold That Heat')
+    expect(titles).toHaveLength(1)
+  })
+
   it('offers to restore a blocked artist and calls unblock', async () => {
     vi.mocked(getArtist).mockResolvedValue(profile)
     vi.mocked(getBlockedArtists).mockResolvedValue(['city lights'])

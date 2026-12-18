@@ -105,7 +105,7 @@ public sealed class ArtistService(
     private static IReadOnlyList<ArtistAlbum> MapAlbums(IEnumerable<DeezerRelease>? releases)
     {
         var albums = new List<ArtistAlbum>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var indexByKey = new Dictionary<string, int>(StringComparer.Ordinal);
 
         foreach (var release in releases ?? [])
         {
@@ -121,20 +121,30 @@ public sealed class ArtistService(
                 continue;
             }
 
-            // The same release often appears twice (explicit and clean, or the
-            // album and its deluxe edition); one tile is enough.
-            var key = $"{Normalize(title)}|{recordType}|{release.ReleaseDate}";
-            if (!seen.Add(key))
-            {
-                continue;
-            }
-
-            albums.Add(new ArtistAlbum(
+            // Deezer often lists the same release twice (a pre-release and the
+            // final date, or explicit and clean); one tile is enough. The date
+            // must not be part of the key, or the pair shows up twice.
+            var key = $"{Normalize(title)}|{recordType}";
+            var album = new ArtistAlbum(
                 title,
                 release.CoverBig ?? release.CoverMedium,
                 ParseReleaseDate(release.ReleaseDate),
                 recordType,
-                release.Link));
+                release.Link);
+            if (indexByKey.TryGetValue(key, out var index))
+            {
+                var existing = albums[index];
+                if (existing.ReleaseDate is null
+                    || (album.ReleaseDate is not null && album.ReleaseDate < existing.ReleaseDate))
+                {
+                    albums[index] = album;
+                }
+
+                continue;
+            }
+
+            indexByKey[key] = albums.Count;
+            albums.Add(album);
         }
 
         return albums

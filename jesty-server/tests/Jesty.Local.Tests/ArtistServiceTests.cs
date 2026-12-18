@@ -39,7 +39,8 @@ public sealed class ArtistServiceTests
         Assert.Equal("B-Sides", profile.Albums[0].Title);
         Assert.Equal("single", profile.Albums[0].RecordType);
         Assert.Equal("Ohms", profile.Albums[1].Title);
-        Assert.Equal(new DateOnly(2020, 9, 25), profile.Albums[1].ReleaseDate);
+        // The earlier of the two Deezer dates is kept for the single tile.
+        Assert.Equal(new DateOnly(2020, 9, 24), profile.Albums[1].ReleaseDate);
 
         var calls = handler.Paths.Count;
         var again = await service.GetAsync("Deftones");
@@ -114,7 +115,7 @@ public sealed class ArtistServiceTests
                     """
                     {"data":[
                       {"title":"Ohms","release_date":"2020-09-25","record_type":"album","cover_big":"https://cdn-images.dzcdn.net/ohms.jpg","link":"https://deezer.com/album/1"},
-                      {"title":"Ohms","release_date":"2020-09-25","record_type":"album","cover_big":"https://cdn-images.dzcdn.net/ohms.jpg","link":"https://deezer.com/album/1"},
+                      {"title":"Ohms","release_date":"2020-09-24","record_type":"album","cover_big":"https://cdn-images.dzcdn.net/ohms.jpg","link":"https://deezer.com/album/2"},
                       {"title":"B-Sides","release_date":"2021-01-01","record_type":"single","cover_medium":"https://cdn-images.dzcdn.net/bsides.jpg"}
                     ]}
                     """));

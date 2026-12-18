@@ -646,7 +646,10 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                                 }
                             }
                             val localNames = localAlbums.map { it.name.lowercase() }.toSet()
-                            items(profile?.albums.orEmpty().filterNot { it.title.lowercase() in localNames }, key = { "deezer-${it.title}" }) { album ->
+                            val remoteAlbums = profile?.albums.orEmpty()
+                                .filterNot { it.title.lowercase() in localNames }
+                                .distinctBy { "${it.title.lowercase()}|${it.recordType}" }
+                            items(remoteAlbums, key = { "deezer-${it.title}-${it.recordType}" }) { album ->
                                 Column(
                                     modifier = Modifier.width(120.dp).clickable {
                                         album.link?.takeIf { it.isNotBlank() }?.let { url ->

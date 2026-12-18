@@ -165,20 +165,26 @@ export function ArtistDialog({
   const albums = useMemo(() => {
     const localByKey = new Map(localAlbums.map((item) => [albumKey(item.album), item]))
     const used = new Set<string>()
-    const remote = (profile?.albums ?? []).map((album) => {
-      const key = albumKey(album.title)
-      const local = localByKey.get(key)
-      if (local) used.add(key)
-      return {
-        key,
-        title: album.title,
-        coverUrl: album.coverUrl,
-        year: album.releaseDate?.slice(0, 4) ?? '',
-        recordType: album.recordType,
-        link: album.link,
-        local,
-      }
-    })
+    const seen = new Set<string>()
+    const remote = (profile?.albums ?? [])
+      .flatMap((album) => {
+        const key = albumKey(album.title)
+        const identity = `${key}|${album.recordType}`
+        // Deezer lists the same release twice with different dates.
+        if (seen.has(identity)) return []
+        seen.add(identity)
+        const local = localByKey.get(key)
+        if (local) used.add(key)
+        return [{
+          key,
+          title: album.title,
+          coverUrl: album.coverUrl,
+          year: album.releaseDate?.slice(0, 4) ?? '',
+          recordType: album.recordType,
+          link: album.link,
+          local,
+        }]
+      })
 
     const localOnly = localAlbums
       .filter((item) => !used.has(albumKey(item.album)))

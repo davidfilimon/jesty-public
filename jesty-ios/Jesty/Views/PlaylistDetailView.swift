@@ -51,9 +51,7 @@ struct PlaylistDetailView: View {
             return songs
         }
         return Array(songs.lazy.filter { song in
-            song.title.localizedStandardContains(query)
-                || (song.artist?.localizedStandardContains(query) ?? false)
-                || (song.album?.localizedStandardContains(query) ?? false)
+            SongSearch.matches(SongSearch.haystack(for: song), query: query)
         }.prefix(Self.searchLimit))
     }
 
@@ -605,7 +603,8 @@ private struct AddSongsSheet: View {
     }
 
     private var candidates: [Song] {
-        let query = searchQuery.lowercased()
+        let query = searchQuery
+        let tokens = SongSearch.tokens(query)
         let matches = library.songs.lazy.filter { song in
             guard !existingIds.contains(song.id) || addedIds.contains(song.id) else {
                 return false
@@ -613,9 +612,7 @@ private struct AddSongsSheet: View {
             guard !query.isEmpty else {
                 return true
             }
-            return song.title.lowercased().contains(query)
-                || (song.artist?.lowercased().contains(query) ?? false)
-                || (song.album?.lowercased().contains(query) ?? false)
+            return SongSearch.matches(SongSearch.haystack(for: song), tokens: tokens)
         }
         // Browsing stays paginated at 50; a search is capped at 20 so it stays
         // instant in a large library.

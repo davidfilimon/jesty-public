@@ -51,12 +51,13 @@ struct HomeView: View {
     }
 
     private var searchResults: [Song] {
-        let query = searchQuery.lowercased()
+        let query = searchQuery
         guard !query.isEmpty else {
             return []
         }
+        let tokens = SongSearch.tokens(query)
         return Array(library.searchEntries.lazy.filter { entry in
-            entry.broadHaystack.contains(query)
+            SongSearch.matches(entry.broadHaystack, tokens: tokens)
         }.prefix(Self.searchLimit).map(\.song))
     }
 

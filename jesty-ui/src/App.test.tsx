@@ -400,6 +400,49 @@ describe('Jesty UI', () => {
     expect(screen.queryByText('First Train')).toBeNull()
   })
 
+  it('searches by artist and title together across the library', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([
+      {
+        ...songs[0]!,
+        id: 'x-balvin',
+        title: 'X',
+        artist: 'J Balvin',
+        album: 'Vibras',
+        filePath: '/music/J Balvin/Vibras/x.wav',
+      },
+      {
+        ...songs[0]!,
+        id: 'x-other',
+        title: 'X',
+        artist: 'Other Artist',
+        album: 'Other',
+        filePath: '/music/Other Artist/Other/x.wav',
+      },
+      {
+        ...songs[0]!,
+        id: 'acasa-smiley',
+        title: 'Acasă',
+        artist: 'Smiley',
+        album: 'Acasă',
+        filePath: '/music/Smiley/Acasa/acasa.wav',
+      },
+    ])
+    render(<App />)
+    openLibrary()
+
+    const search = await screen.findByRole('searchbox', { name: 'Search your library and accounts' })
+    fireEvent.change(search, { target: { value: 'j balvin x' } })
+    expect(await screen.findByText('J Balvin')).toBeTruthy()
+    expect(screen.getAllByRole('article')).toHaveLength(1)
+    expect(screen.queryByText('Other Artist')).toBeNull()
+
+    fireEvent.change(search, { target: { value: 'smiley acasa' } })
+    await waitFor(() => expect(screen.getAllByRole('article')).toHaveLength(1))
+    expect(screen.getByText('Smiley')).toBeTruthy()
+    expect(screen.queryByText('J Balvin')).toBeNull()
+  })
+
   it('keeps the session in localStorage so it survives a restart', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)

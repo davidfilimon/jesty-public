@@ -1190,14 +1190,12 @@ fun AddSongsDialog(
     var busyId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val needle = query.trim().lowercase()
-    val candidates = remember(viewModel.songs, existingIds, addedIds, needle) {
+    val queryTokens = remember(query) { searchTokens(query) }
+    val candidates = remember(viewModel.songs, existingIds, addedIds, queryTokens) {
         viewModel.songs.filter { song ->
             if (song.id in existingIds && song.id !in addedIds) return@filter false
-            if (needle.isEmpty()) return@filter true
-            song.title.lowercase().contains(needle) ||
-                (song.artist?.lowercase()?.contains(needle) == true) ||
-                (song.album?.lowercase()?.contains(needle) == true)
+            if (queryTokens.isEmpty()) return@filter true
+            matchesSongSearch(searchTextForSong(song, broad = false), queryTokens)
         }
     }
     Dialog(

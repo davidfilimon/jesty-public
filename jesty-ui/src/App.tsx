@@ -93,6 +93,7 @@ import { checkDesktopUpdate, installDesktopUpdate, type DesktopUpdateCheck } fro
 import { Icon } from './Icon'
 import { JestyLogo, JestySplash } from './Logo'
 import { WhatsNewDialog } from './WhatsNewDialog'
+import { buildSongSearchText, matchesSongSearch, searchTokens } from './songSearch'
 import {
   markWhatsNewSeen,
   pendingWhatsNewVersion,
@@ -2452,12 +2453,18 @@ function LibraryScreen({
     [collectionSongs],
   )
   const libraryQueueSongs = useMemo(() => [...songs].sort(compareSongs), [songs])
-  const addSongSearchFields = useMemo(
-    () => new Map(songs.map((song): [string, string[]] => [
+  const songSearchIndex = useMemo(
+    () => new Map(songs.map((song): [string, string] => [
       song.id,
-      [song.title, song.artist, song.album, song.genre, song.year?.toString(), getFolderName(song.filePath)]
-        .filter((value): value is string => Boolean(value))
-        .map((value) => value.toLocaleLowerCase()),
+      buildSongSearchText([
+        song.title,
+        song.artist,
+        song.album,
+        song.format,
+        getFolderName(song.filePath),
+        song.genre,
+        song.year?.toString(),
+      ]),
     ])),
     [songs],
   )
@@ -2547,9 +2554,9 @@ function LibraryScreen({
       .map((entry) => entry.name)
   }, [songs, editingSong?.artist])
   const filteredSongs = useMemo(() => {
-    const normalizedQuery = deferredQuery.trim().toLocaleLowerCase()
-    const matches = orderedCollectionSongs.filter((song) =>
-      [
+    const queryTokens = searchTokens(deferredQuery)
+    const matches = orderedCollectionSongs.filter((song) => {
+      const haystack = songSearchIndex.get(song.id) ?? buildSongSearchText([
         song.title,
         song.artist,
         song.album,
@@ -2557,8 +2564,9 @@ function LibraryScreen({
         getFolderName(song.filePath),
         song.genre,
         song.year?.toString(),
-      ].some((value) => value?.toLocaleLowerCase().includes(normalizedQuery)),
-    )
+      ])
+      return matchesSongSearch(haystack, queryTokens)
+    })
     return matches.sort((left, right) => {
       const comparison = sortField === 'title'
         ? left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
@@ -2567,14 +2575,14 @@ function LibraryScreen({
           : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
       return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
     })
-  }, [orderedCollectionSongs, deferredQuery, sortDirection, sortField])
+  }, [orderedCollectionSongs, songSearchIndex, deferredQuery, sortDirection, sortField])
   const addSongCandidates = useMemo(() => {
-    const normalizedQuery = deferredAddSongQuery.trim().toLocaleLowerCase()
-    if (!normalizedQuery) return libraryQueueSongs
+    const queryTokens = searchTokens(deferredAddSongQuery)
+    if (queryTokens.length === 0) return libraryQueueSongs
     return libraryQueueSongs.filter((song) =>
-      addSongSearchFields.get(song.id)?.some((field) => field.includes(normalizedQuery)),
+      matchesSongSearch(songSearchIndex.get(song.id) ?? '', queryTokens),
     )
-  }, [libraryQueueSongs, addSongSearchFields, deferredAddSongQuery])
+  }, [libraryQueueSongs, songSearchIndex, deferredAddSongQuery])
   const visibleAddSongCandidates = addSongCandidates.slice(0, addSongLimit)
   const alreadyInPlaylistCount = addSongCandidates.reduce(
     (count, song) => count + Number(playlistSongIds.has(song.id)),

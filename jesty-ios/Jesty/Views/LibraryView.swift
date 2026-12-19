@@ -86,8 +86,9 @@ struct LibraryView: View {
             }
         } else {
             matches.reserveCapacity(searchLimit)
+            let tokens = SongSearch.tokens(query)
             for entry in entries where !likedOnly || likedIds.contains(entry.song.id) {
-                if entry.haystack.contains(query) {
+                if SongSearch.matches(entry.haystack, tokens: tokens) {
                     matches.append(entry)
                     if matches.count >= searchLimit { break }
                 }
@@ -161,7 +162,7 @@ struct LibraryView: View {
                 ascending: sortAscending,
                 version: library.songsVersion
             )) {
-                let query = searchQuery.lowercased()
+                let query = searchQuery
                 let entries = library.searchEntries
                 let likedIds = library.likedSongIds
                 let likedOnly = showLikedOnly

@@ -1,8 +1,44 @@
 import Foundation
 
-/// One song plus its lowercased title/artist/album text, built once per library
-/// change so searching never allocates or lowercases thousands of strings on
-/// every keystroke.
+/// Folds accents and punctuation so "Acasă" and "acasa" are the same word,
+/// and requires every query word to appear across the song's combined fields.
+/// That lets a query mix the artist and title, like "j balvin x".
+enum SongSearch {
+    static func normalize(_ value: String) -> String {
+        value
+            .folding(
+                options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
+                locale: .current
+            )
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    static func tokens(_ query: String) -> [String] {
+        normalize(query).split(separator: " ").map(String.init)
+    }
+
+    static func matches(_ haystack: String, tokens: [String]) -> Bool {
+        tokens.isEmpty || tokens.allSatisfy { haystack.contains($0) }
+    }
+
+    static func matches(_ haystack: String, query: String) -> Bool {
+        matches(haystack, tokens: tokens(query))
+    }
+
+    static func haystack(for song: Song, broad: Bool = false) -> String {
+        var fields = [song.title, song.artist ?? "", song.album ?? ""]
+        if broad {
+            fields.append(contentsOf: [song.genre ?? "", song.year.map(String.init) ?? ""])
+        }
+        return normalize(fields.joined(separator: " "))
+    }
+}
+
+/// One song plus its folded search text, built once per library change so
+/// searching never scans thousands of raw strings on every keystroke.
 struct SongSearchEntry {
     let song: Song
     let haystack: String
@@ -484,15 +520,11 @@ final class LibraryStore: ObservableObject {
     }
 
     private nonisolated static func searchText(for song: Song) -> String {
-        [song.title, song.artist ?? "", song.album ?? ""]
-            .joined(separator: "\n")
-            .lowercased()
+        SongSearch.haystack(for: song)
     }
 
     private nonisolated static func broadSearchText(for song: Song) -> String {
-        [song.title, song.artist ?? "", song.album ?? "", song.genre ?? "", song.year.map(String.init) ?? ""]
-            .joined(separator: "\n")
-            .lowercased()
+        SongSearch.haystack(for: song, broad: true)
     }
 
     private nonisolated static func makeSearchEntries(_ songs: [Song]) -> [SongSearchEntry] {

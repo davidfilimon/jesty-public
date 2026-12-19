@@ -410,7 +410,8 @@ app.Use(async (context, next) =>
         && ForwardedHeaderPolicy.IsTrustedProxy(context.Connection.RemoteIpAddress, knownProxies))
     {
         var client = ForwardedHeaderPolicy.ResolveClientAddress(
-            context.Request.Headers["X-Forwarded-For"].ToString());
+            context.Request.Headers["X-Forwarded-For"].ToString(),
+            knownProxies);
         if (client is not null)
         {
             context.Connection.RemoteIpAddress = client;

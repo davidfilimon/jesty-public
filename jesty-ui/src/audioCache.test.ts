@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  audioCacheGeneration,
   clearAudioCache,
   getCachedAudioUrl,
   loadCachedAudioUrl,
@@ -68,6 +69,16 @@ describe('audio cache', () => {
     expect(getCachedAudioUrl('song-2')).toBeNull()
     expect(getCachedAudioUrl('song-13')).not.toBeNull()
     expect(revoke).toHaveBeenCalled()
+  })
+
+  it('drops a store that started before the cache was cleared', async () => {
+    stubObjectUrls()
+    const generation = audioCacheGeneration()
+
+    clearAudioCache()
+    await storeCachedAudio('song-1', new Blob(['audio']), generation)
+
+    expect(getCachedAudioUrl('song-1')).toBeNull()
   })
 
   it('ignores an empty download', async () => {

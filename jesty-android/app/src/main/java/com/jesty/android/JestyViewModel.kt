@@ -93,6 +93,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private val tokenPrefs = preferences.tokenPrefs
     private var memoryTokens: AuthTokens? = null
     private val api = ApiClient { serverUrl }
+    private val pendingPlaysFlushMutex = Mutex()
 
     var serverUrl by mutableStateOf(
         prefs.getString("serverUrl", null)?.takeIf { it.isNotBlank() } ?: "http://10.0.2.2:5080"
@@ -1003,60 +1004,77 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun flushPendingPlays() {
         val current = tokens ?: return
         if (pendingPlays.entries.isEmpty()) return
-        val generation = pendingPlays.currentGeneration
-        val ownerId = current.userId
-        while (pendingPlays.entries.isNotEmpty() && pendingPlays.currentGeneration == generation) {
-            if (tokens?.userId != ownerId) return
-            val entry = pendingPlays.entries.first()
-            try {
-                authorized { token ->
-                    when (entry.kind) {
-                        "play" -> {
-                            val body = buildJsonObject {
-                                put("sessionId", entry.sessionId)
-                                put("device", "android")
-                            }.toString()
-                            api.send("POST", "/api/songs/${entry.songId}/played", token, body)
-                        }
-                        else -> {
-                            val body = buildJsonObject {
-                                put("sessionId", entry.sessionId)
-                                put("listenedSeconds", entry.listenedSeconds ?: 0)
-                                put("completed", entry.completed ?: false)
-                                put("skipped", entry.skipped ?: true)
-                            }.toString()
-                            api.send("POST", "/api/songs/${entry.songId}/listened", token, body)
+        // Several triggers (presence loop, foreground, flush after a play) can
+        // overlap; only one replay loop may run at a time.
+        if (!pendingPlaysFlushMutex.tryLock()) return
+        try {
+            val generation = pendingPlays.currentGeneration
+            val ownerId = current.userId
+            while (pendingPlays.entries.isNotEmpty() && pendingPlays.currentGeneration == generation) {
+                if (tokens?.userId != ownerId) return
+                val entry = pendingPlays.entries.first()
+                try {
+                    authorized { token ->
+                        when (entry.kind) {
+                            "play" -> {
+                                val body = buildJsonObject {
+                                    put("sessionId", entry.sessionId)
+                                    put("device", "android")
+                                }.toString()
+                                api.send("POST", "/api/songs/${entry.songId}/played", token, body)
+                            }
+                            else -> {
+                                val body = buildJsonObject {
+                                    put("sessionId", entry.sessionId)
+                                    put("listenedSeconds", entry.listenedSeconds ?: 0)
+                                    put("completed", entry.completed ?: false)
+                                    put("skipped", entry.skipped ?: true)
+                                }.toString()
+                                api.send("POST", "/api/songs/${entry.songId}/listened", token, body)
+                            }
                         }
                     }
+                    pendingPlays.remove(entry.id, generation)
+                } catch (error: Exception) {
+                    val status = (error as? ApiException)?.status ?: 0
+                    // Unreachable, signed out, throttled or a server hiccup: keep
+                    // this one and the rest for a later attempt instead of losing
+                    // listens (same rule as the web client).
+                    if (status == 0 || status == 401 || status == 403 || status == 429 || status >= 500) {
+                        return
+                    }
+                    // The request itself is invalid (deleted song, bad payload):
+                    // drop it so it never blocks the queue behind it.
+                    pendingPlays.remove(entry.id, generation)
                 }
-                pendingPlays.remove(entry.id, generation)
-            } catch (error: Exception) {
-                // Still unreachable: keep this one and the rest for the next
-                // attempt. A write the server rejected is dropped so it never
-                // blocks the queue behind it.
-                if (error is ApiException && error.status == 0) return
-                pendingPlays.remove(entry.id, generation)
             }
+        } finally {
+            pendingPlaysFlushMutex.unlock()
         }
     }
 
     private suspend fun syncDownloadedPlaylists(force: Boolean = false) {
-        if (tokens == null || syncingOffline || offline.downloadingPlaylistId != null) return
+        val current = tokens ?: return
+        if (syncingOffline || offline.downloadingPlaylistId != null) return
         val records = offline.playlists
         if (records.isEmpty()) return
         val now = System.currentTimeMillis()
         if (!force && now - lastOfflineSyncAt < 60_000) return
         syncingOffline = true
         lastOfflineSyncAt = now
+        val generation = offline.currentGeneration()
+        val ownerId = current.userId
         try {
             for (record in records) {
                 if (offline.downloadingPlaylistId != null) break
+                if (offline.currentGeneration() != generation || tokens?.userId != ownerId) break
                 val details = try {
                     authorized { token -> api.get<PlaylistDetails>("/api/playlists/${record.id}", token) }
                 } catch (_: Exception) {
                     // Removed on the server or unreachable: keep the offline copy.
                     continue
                 }
+                if (offline.currentGeneration() != generation || tokens?.userId != ownerId) break
                 if (details.songs.isEmpty()) continue
                 val localIds = record.songs.map { it.id }.toSet()
                 val serverIds = details.songs.map { it.id }.toSet()
@@ -1066,6 +1084,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 if (localIds != serverIds || missingLocal) {
                     downloadPlaylist(details, preserveSavedAt = record.savedAt)?.join()
                 } else if (details.updatedAt != record.updatedAt) {
+                    if (offline.currentGeneration() != generation || tokens?.userId != ownerId) break
                     withContext(Dispatchers.IO) {
                         offline.savePlaylist(
                             record.copy(

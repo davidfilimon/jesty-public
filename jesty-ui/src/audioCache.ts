@@ -28,6 +28,13 @@ let playingSongId: string | null = null
 // silently from a dead source.
 const protectedSongs = new Set<string>()
 let prunedDisk = false
+// Bumped when the cache is cleared on sign-out so an in-flight load or store
+// from the previous account cannot re-insert its entry afterwards.
+let cacheEpoch = 0
+
+export function audioCacheGeneration(): number {
+  return cacheEpoch
+}
 
 function diskKey(songId: string): string {
   return `song:${songId}`
@@ -147,8 +154,10 @@ export function loadCachedAudioUrl(songId: string): Promise<string | null> {
     return existing
   }
 
+  const epoch = cacheEpoch
   const request = (async () => {
     const blob = await readImageFromDisk(cacheName, diskKey(songId))
+    if (epoch !== cacheEpoch) return null
     if (!blob || blob.size === 0) {
       return null
     }
@@ -157,7 +166,7 @@ export function loadCachedAudioUrl(songId: string): Promise<string | null> {
     remember(songId, url)
     return url
   })().finally(() => {
-    pending.delete(songId)
+    if (pending.get(songId) === request) pending.delete(songId)
   })
 
   pending.set(songId, request)
@@ -165,8 +174,15 @@ export function loadCachedAudioUrl(songId: string): Promise<string | null> {
 }
 
 /** Stores a downloaded track, both for this session and for the next one. */
-export async function storeCachedAudio(songId: string, blob: Blob): Promise<void> {
+export async function storeCachedAudio(
+  songId: string,
+  blob: Blob,
+  expectedEpoch?: number,
+): Promise<void> {
   if (blob.size === 0) {
+    return
+  }
+  if (expectedEpoch !== undefined && expectedEpoch !== cacheEpoch) {
     return
   }
 
@@ -174,10 +190,12 @@ export async function storeCachedAudio(songId: string, blob: Blob): Promise<void
     return
   }
 
+  const epoch = cacheEpoch
   storing.add(songId)
   try {
     remember(songId, URL.createObjectURL(blob))
     await writeImageToDisk(cacheName, diskKey(songId), blob)
+    if (epoch !== cacheEpoch) return
     await pruneDisk()
   } finally {
     storing.delete(songId)
@@ -185,6 +203,7 @@ export async function storeCachedAudio(songId: string, blob: Blob): Promise<void
 }
 
 export function clearAudioCache(): void {
+  cacheEpoch += 1
   for (const url of memory.values()) {
     URL.revokeObjectURL(url)
   }

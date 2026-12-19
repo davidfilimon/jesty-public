@@ -45,11 +45,14 @@ public static class ForwardedHeaderPolicy
         && knownProxies.Any(proxy => SameAddress(proxy, remote));
 
     /// <summary>
-    /// The client address from an <c>X-Forwarded-For</c> header. The right-most
-    /// entry is the one the trusted proxy saw; earlier entries are client-supplied
-    /// and must not be trusted.
+    /// The client address from an <c>X-Forwarded-For</c> header. Walks from the
+    /// right, skipping hops that are themselves trusted proxies, so both a single
+    /// reverse proxy and an explicit multi-hop chain resolve to the real client.
+    /// Entries before the last trusted hop are client-supplied and never trusted.
     /// </summary>
-    public static IPAddress? ResolveClientAddress(string? forwardedFor)
+    public static IPAddress? ResolveClientAddress(
+        string? forwardedFor,
+        IReadOnlyList<IPAddress>? knownProxies = null)
     {
         if (string.IsNullOrWhiteSpace(forwardedFor))
         {
@@ -64,7 +67,25 @@ public static class ForwardedHeaderPolicy
             return null;
         }
 
-        return IPAddress.TryParse(values[^1], out var client) ? Normalize(client) : null;
+        for (var index = values.Length - 1; index >= 0; index--)
+        {
+            if (!IPAddress.TryParse(values[index], out var candidate))
+            {
+                return null;
+            }
+
+            var normalized = Normalize(candidate);
+            if (index > 0
+                && knownProxies is { Count: > 0 }
+                && knownProxies.Any(proxy => SameAddress(proxy, normalized)))
+            {
+                continue;
+            }
+
+            return normalized;
+        }
+
+        return null;
     }
 
     /// <summary>The scheme from an <c>X-Forwarded-Proto</c> header, or null when unknown.</summary>

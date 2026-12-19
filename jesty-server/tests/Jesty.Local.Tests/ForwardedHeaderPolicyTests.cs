@@ -58,6 +58,20 @@ public sealed class ForwardedHeaderPolicyTests
     }
 
     [Fact]
+    public void Multi_hop_chain_skips_trusted_proxies_to_the_real_client()
+    {
+        var proxies = new[] { IPAddress.Parse("10.0.0.1"), IPAddress.Parse("10.0.0.2") };
+
+        Assert.Equal(
+            IPAddress.Parse("203.0.113.5"),
+            ForwardedHeaderPolicy.ResolveClientAddress("1.2.3.4, 203.0.113.5, 10.0.0.2, 10.0.0.1", proxies));
+        // A spoofed left entry is ignored when the right-most hop is the client.
+        Assert.Equal(
+            IPAddress.Parse("203.0.113.5"),
+            ForwardedHeaderPolicy.ResolveClientAddress("1.2.3.4, 203.0.113.5", proxies));
+    }
+
+    [Fact]
     public void Scheme_only_accepts_http_and_https()
     {
         Assert.Equal("https", ForwardedHeaderPolicy.ResolveScheme("http, https"));

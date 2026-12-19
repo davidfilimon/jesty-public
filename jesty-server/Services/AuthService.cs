@@ -281,30 +281,40 @@ public sealed class AuthService(
         await AccountDeleteGate.WaitAsync(cancellationToken);
         try
         {
-            var user = await database.Users.SingleOrDefaultAsync(
-                candidate => candidate.Id == userId,
-                cancellationToken);
-            if (user is null)
+            // Serialized with refreshes so a concurrent rotation cannot insert a
+            // token row for a user that this delete just removed.
+            await SessionMutationGate.WaitAsync(cancellationToken);
+            try
             {
-                return AccountDeletionResult.NotFound;
-            }
-
-            if (user.Role == UserRoles.Admin)
-            {
-                var hasAnotherAdmin = await database.Users.AnyAsync(
-                    candidate => candidate.Id != userId && candidate.Role == UserRoles.Admin,
+                var user = await database.Users.SingleOrDefaultAsync(
+                    candidate => candidate.Id == userId,
                     cancellationToken);
-                if (!hasAnotherAdmin)
+                if (user is null)
                 {
-                    return AccountDeletionResult.LastAdmin;
+                    return AccountDeletionResult.NotFound;
                 }
-            }
 
-            database.Users.Remove(user);
-            await database.SaveChangesAsync(cancellationToken);
-            presence.Remove(userId);
-            parties?.RemoveUser(userId);
-            return AccountDeletionResult.Deleted;
+                if (user.Role == UserRoles.Admin)
+                {
+                    var hasAnotherAdmin = await database.Users.AnyAsync(
+                        candidate => candidate.Id != userId && candidate.Role == UserRoles.Admin,
+                        cancellationToken);
+                    if (!hasAnotherAdmin)
+                    {
+                        return AccountDeletionResult.LastAdmin;
+                    }
+                }
+
+                database.Users.Remove(user);
+                await database.SaveChangesAsync(cancellationToken);
+                presence.Remove(userId);
+                parties?.RemoveUser(userId);
+                return AccountDeletionResult.Deleted;
+            }
+            finally
+            {
+                SessionMutationGate.Release();
+            }
         }
         finally
         {

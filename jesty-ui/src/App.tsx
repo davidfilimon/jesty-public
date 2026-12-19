@@ -135,6 +135,7 @@ import {
   loadSongCover,
 } from './coverCache'
 import {
+  audioCacheGeneration,
   audioPrefetchAhead,
   audioPrefetchBehind,
   clearAudioCache,
@@ -7309,6 +7310,7 @@ function App() {
     const load = async (track: Song) => {
       if (inFlight.has(track.id)) return
       inFlight.add(track.id)
+      const cacheGeneration = audioCacheGeneration()
       try {
         if (getCachedAudioUrl(track.id)) return
         if (await loadCachedAudioUrl(track.id)) return
@@ -7318,8 +7320,8 @@ function App() {
         const response = await fetch(playbackUrlFor(ticket), { signal: controller.signal })
         if (!response.ok) return
         const blob = await response.blob()
-        if (controller.signal.aborted) return
-        await storeCachedAudio(track.id, blob)
+        if (controller.signal.aborted || audioCacheGeneration() !== cacheGeneration) return
+        await storeCachedAudio(track.id, blob, cacheGeneration)
       } catch {
         // Best effort: the ticketed stream still plays when the track is needed.
       } finally {

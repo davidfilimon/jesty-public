@@ -55,11 +55,11 @@ final class LoginFormModel {
     }
 
     func apiForTypedServer() -> JestyAPI? {
-        var trimmed = serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+        let trimmed = normalizeServerAddress(serverAddress)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              url.host != nil else {
             return nil
         }
         return JestyAPI(baseURL: url)
@@ -209,7 +209,7 @@ struct LoginView: View {
     }
 
     private func saveSetupServer() {
-        let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeServerAddress(form.serverAddress)
         guard !trimmed.isEmpty, !checkingServer else { return }
         focusedField = nil
         serverError = nil
@@ -255,7 +255,7 @@ struct LoginView: View {
     private func submit() {
         guard form.canSubmit(signingIn: session.isSigningIn) else { return }
         focusedField = nil
-        let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeServerAddress(form.serverAddress)
         session.rememberServer(trimmed, name: form.serverName.isEmpty ? nil : form.serverName)
         session.serverURLString = trimmed
         let trimmedUsername = form.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -425,15 +425,18 @@ private struct ServerBookmarkSheet: View {
     @State private var editingName = ""
 
     private var canAdd: Bool {
-        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+        let trimmed = normalizeServerAddress(addAddress)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              url.host != nil else {
             return false
         }
         return true
     }
 
     private func addServer() async {
-        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeServerAddress(addAddress)
         guard !trimmed.isEmpty, !checkingAdd else { return }
         addError = nil
         checkingAdd = true

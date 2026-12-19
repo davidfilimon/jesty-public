@@ -272,7 +272,7 @@ fun LoginScreen(viewModel: JestyViewModel) {
                     else -> null
                 }
                 if (!scannedUrl.isNullOrBlank()) {
-                    val cleaned = scannedUrl.trim().trimEnd('/')
+                    val cleaned = normalizeServerAddress(scannedUrl)
                     if (isHttpServerUrl(cleaned)) {
                         if (scanForAdd) {
                             addServerAddress = cleaned
@@ -441,7 +441,7 @@ fun LoginScreen(viewModel: JestyViewModel) {
                     enabled = server.isNotBlank() && !checkingServer,
                 ) {
                     if (!checkingServer) {
-                        val url = server.trim().trimEnd('/')
+                        val url = normalizeServerAddress(server)
                         checkingServer = true
                         serverError = null
                         scope.launch {
@@ -585,8 +585,9 @@ fun LoginScreen(viewModel: JestyViewModel) {
                     enabled = true,
                     loading = viewModel.signingIn,
                 ) {
-                    val url = server.trim()
+                    val url = normalizeServerAddress(server)
                     if (url.isNotEmpty()) {
+                        server = url
                         viewModel.rememberServer(url)
                         viewModel.updateServerUrl(url)
                     }
@@ -792,7 +793,7 @@ fun LoginScreen(viewModel: JestyViewModel) {
                                 enabled = addServerAddress.isNotBlank() && !checkingAdd,
                             ) {
                                 if (!checkingAdd) {
-                                    val url = addServerAddress.trim().trimEnd('/')
+                                    val url = normalizeServerAddress(addServerAddress)
                                     checkingAdd = true
                                     addServerError = null
                                     scope.launch {

@@ -96,7 +96,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private val pendingPlaysFlushMutex = Mutex()
 
     var serverUrl by mutableStateOf(
-        prefs.getString("serverUrl", null)?.takeIf { it.isNotBlank() } ?: "http://10.0.2.2:5080"
+        normalizeServerAddress(prefs.getString("serverUrl", null) ?: "")
+            .ifEmpty { "http://10.0.2.2:5080" }
     )
         private set
     var savedServers by mutableStateOf(readSavedServers())
@@ -303,7 +304,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private fun deviceName(): String = Build.MODEL?.takeIf { it.isNotBlank() } ?: "Android"
 
     fun updateServerUrl(value: String) {
-        serverUrl = value.trim()
+        serverUrl = normalizeServerAddress(value).ifEmpty { value.trim() }
         prefs.edit().putString("serverUrl", serverUrl).apply()
     }
 
@@ -353,8 +354,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /// Checks that the typed address is a reachable Jesty server before saving it.
+    /// A bare host or host:port gets http:// automatically.
     suspend fun isServerReachable(rawUrl: String): Boolean {
-        val url = rawUrl.trim().trimEnd('/')
+        val url = normalizeServerAddress(rawUrl)
         if (url.isEmpty()) return false
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
@@ -366,7 +368,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         // A pairing link belongs to the login screen; never persist it across an
         // active session where it would apply silently after sign-out.
         if (tokens != null) return
-        val cleaned = url.trim().trimEnd('/')
+        val cleaned = normalizeServerAddress(url)
         val uri = Uri.parse(cleaned)
         val scheme = uri.scheme?.lowercase()
         if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) return

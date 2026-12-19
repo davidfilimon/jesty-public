@@ -40,7 +40,8 @@ final class Session: ObservableObject {
 
     init() {
         let saved = UserDefaults.standard.string(forKey: Self.serverKey) ?? ""
-        serverURLString = saved.isEmpty ? "http://127.0.0.1:5080" : saved
+        let normalized = normalizeServerAddress(saved)
+        serverURLString = normalized.isEmpty ? "http://127.0.0.1:5080" : normalized
         if let data = UserDefaults.standard.data(forKey: Self.serversKey),
            let decoded = try? JSONDecoder().decode([SavedServer].self, from: data) {
             savedServers = decoded
@@ -59,12 +60,9 @@ final class Session: ObservableObject {
     }
 
     var api: JestyAPI? {
-        // Strip whitespace and trailing slashes so a pasted address like
-        // "https://host/" still resolves the same paths.
-        var trimmed = serverURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
+        // Strip whitespace, add a missing scheme and trailing slashes so a pasted
+        // address like "192.168.1.10:5080" or "https://host/" resolves the same.
+        let trimmed = normalizeServerAddress(serverURLString)
         guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
             return nil
         }
@@ -72,10 +70,7 @@ final class Session: ObservableObject {
     }
 
     func rememberServer(_ rawURL: String, name: String? = nil) {
-        var url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while url.hasSuffix("/") {
-            url.removeLast()
-        }
+        let url = normalizeServerAddress(rawURL)
         guard !url.isEmpty else { return }
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let index = savedServers.firstIndex(where: { $0.url.caseInsensitiveCompare(url) == .orderedSame }) {
@@ -100,16 +95,15 @@ final class Session: ObservableObject {
     }
 
     func selectServer(_ url: String) {
-        serverURLString = url
+        serverURLString = normalizeServerAddress(url)
     }
 
     /// Checks that a typed address is a reachable Jesty server before it is saved.
+    /// A bare host or host:port gets http:// automatically.
     func isReachableServer(_ rawURL: String) async -> Bool {
-        var trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard let url = URL(string: trimmed),
+        let trimmed = normalizeServerAddress(rawURL)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
               let scheme = url.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               url.host != nil else {

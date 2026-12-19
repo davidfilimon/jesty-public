@@ -23,6 +23,20 @@ final class AppEnvironment {
     private init() {}
 }
 
+/// Adds http:// when the user types a bare server address (host or host:port).
+/// Addresses that already carry a scheme are kept as typed.
+func normalizeServerAddress(_ raw: String) -> String {
+    var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while trimmed.hasSuffix("/") {
+        trimmed.removeLast()
+    }
+    guard !trimmed.isEmpty else { return "" }
+    if !trimmed.contains("://") {
+        trimmed = "http://" + trimmed
+    }
+    return trimmed
+}
+
 /// Excludes a cache folder from iCloud backups: library/Home/player state can be
 /// rebuilt from the server and must not inflate the user's device backup.
 func excludeFromBackup(_ url: URL) {

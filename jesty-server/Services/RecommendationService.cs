@@ -830,7 +830,8 @@ public sealed class RecommendationService(
             yearTo,
             energy,
             valence,
-            origin);
+            origin,
+            filters?.SameType ?? false);
     }
 
     /// <summary>
@@ -1006,7 +1007,7 @@ public sealed class RecommendationService(
         // One pick in every four is a pure-explore track: an unheard song from an
         // artist the listener has barely played, so the radio keeps widening the
         // catalog instead of circling the same names.
-        if (ranked.Count >= RadioExploreEvery)
+        if (!normalized.SameType && ranked.Count >= RadioExploreEvery)
         {
             var explore = RecommendationCore
                 .Explore(

@@ -3222,6 +3222,35 @@ describe('Jesty UI', () => {
     expect(screen.getByRole('button', { name: 'Open now playing: First Train' })).toBeTruthy()
   })
 
+  it('keeps the tail on the same type with the Same type tuner', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
+    vi.mocked(getRadioRecommendations)
+      .mockResolvedValueOnce([{ song: thirdSong, reason: 'Because you like synths' }])
+      .mockResolvedValue([{ song: songs[1]!, reason: 'Same type' }])
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Play First Train' }))
+    await waitFor(() => expect(getRadioRecommendations).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Your library' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Same type' }))
+
+    await waitFor(() => expect(getRadioRecommendations).toHaveBeenLastCalledWith(
+      authTokens.accessToken,
+      ['song-1'],
+      10,
+      expect.objectContaining({
+        seedSongId: 'song-1',
+        filters: expect.objectContaining({ sameType: true }),
+      }),
+    ))
+    expect(within(dialog).getByRole('button', { name: 'Same type' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('tops up the recommendation tail one song at a time', async () => {
     const recommended = Array.from({ length: 10 }, (_, index) => ({
       ...thirdSong,

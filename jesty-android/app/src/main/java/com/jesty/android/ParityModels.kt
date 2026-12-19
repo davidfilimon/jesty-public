@@ -434,6 +434,8 @@ data class HomeFilters(
     val hideRecent: Boolean = false,
     val likedArtistsOnly: Boolean = false,
     val genre: String? = null,
+    val origin: String? = null,
+    val sameType: Boolean = false,
     val yearFrom: Int? = null,
     val yearTo: Int? = null,
     val energy: Double? = null,

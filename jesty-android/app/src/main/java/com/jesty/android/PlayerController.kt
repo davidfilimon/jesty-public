@@ -35,6 +35,7 @@ import kotlin.math.roundToInt
 enum class UpNextTuner(val id: String, val label: String) {
     All("all", "All"),
     Similar("similar", "Similar"),
+    Same("same", "Same type"),
     Familiar("familiar", "Familiar"),
     Discover("discover", "Discover"),
 }
@@ -965,9 +966,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val tuner = upNextTuner
         val baseFilters = vm.homeFilters
         val filters = when (tuner) {
-            UpNextTuner.Familiar -> baseFilters.copy(familiarity = 1.0)
-            UpNextTuner.Discover -> baseFilters.copy(familiarity = 0.0)
-            else -> baseFilters
+            UpNextTuner.Familiar -> baseFilters.copy(familiarity = 1.0, sameType = false)
+            UpNextTuner.Discover -> baseFilters.copy(familiarity = 0.0, sameType = false)
+            UpNextTuner.Same -> baseFilters.copy(sameType = true)
+            else -> baseFilters.copy(sameType = false)
         }
         scope.launch {
             try {
@@ -1115,7 +1117,12 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         if (index < 0 || index == queueIndex) return
         val known = queue.map { it.id }
         val seed = currentSong?.id ?: queue.getOrNull(queueIndex)?.id
-        val filters = vm.homeFilters
+        val filters = when (upNextTuner) {
+            UpNextTuner.Same -> vm.homeFilters.copy(sameType = true)
+            UpNextTuner.Familiar -> vm.homeFilters.copy(familiarity = 1.0, sameType = false)
+            UpNextTuner.Discover -> vm.homeFilters.copy(familiarity = 0.0, sameType = false)
+            else -> vm.homeFilters.copy(sameType = false)
+        }
         scope.launch {
             try {
                 val replacement = vm.fetchRecommendations(known.takeLast(200), seed, 5, filters)

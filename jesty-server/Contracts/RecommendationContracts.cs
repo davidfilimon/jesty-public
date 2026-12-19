@@ -34,7 +34,10 @@ public sealed record RecommendationFilters(
     double? Valence = null,
     /// <summary>An origin group such as "romanian" or "latin", or an ISO country
     /// code that is folded into its group. Groups countries by shared language.</summary>
-    string? Origin = null);
+    string? Origin = null,
+    /// <summary>Radio only: keep the queue strictly on the seed's genre and scene
+    /// until those tracks run out.</summary>
+    bool SameType = false);
 
 /// <summary>"more" asks for more like this track; "less" hides it and its neighbours.</summary>
 public sealed record RecommendationFeedbackRequest(Guid SongId, string? Kind);

@@ -120,6 +120,7 @@ export interface HomeFilters {
   likedArtistsOnly: boolean
   genre: string | null
   origin: string | null
+  sameType: boolean
   yearFrom: number | null
   yearTo: number | null
   energy: number | null

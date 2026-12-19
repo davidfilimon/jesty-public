@@ -417,6 +417,9 @@ public static class RecommendationCore
                 .Where(song => string.IsNullOrEmpty(filters.Genre)
                     || string.Equals(song.Genre, filters.Genre, StringComparison.OrdinalIgnoreCase))
                 .Where(song => OriginMatches(song, filters.Origin))
+                .Where(song => !filters.SameType
+                    || seedSong is null
+                    || SameTypeMatch(song, seedSong))
                 .Where(song => filters.YearFrom is not { } yearFrom
                     || (song.Year is not null && song.Year >= yearFrom))
                 .Where(song => filters.YearTo is not { } yearTo
@@ -699,6 +702,11 @@ public static class RecommendationCore
             if (seedSong is not null && song.Id == seedSong.Id)
             {
                 continue; // the track the queue started from
+            }
+
+            if (filters.SameType && seedSong is not null && !SameTypeMatch(song, seedSong))
+            {
+                continue; // Same type keeps the station on the seed's genre and scene
             }
 
             var isLiked = myLikes.Contains(song.Id);
@@ -1948,6 +1956,51 @@ public static class RecommendationCore
     private static bool OriginMatches(RecommendationSong song, string? origin) =>
         string.IsNullOrEmpty(origin)
         || string.Equals(OriginGroup(song), origin, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Strict "same type" match for the Same type tuner: the candidate shares
+    /// the seed's artist/album, or its scene and genre family. When the seed has
+    /// both a scene and a genre, a fully tagged candidate has to match both; a
+    /// candidate missing one tag can still match on the other, so a sparsely
+    /// tagged library does not go silent.
+    /// </summary>
+    private static bool SameTypeMatch(RecommendationSong song, RecommendationSong seed)
+    {
+        if (SameText(song.Artist, seed.Artist) || SameText(song.Album, seed.Album))
+        {
+            return true;
+        }
+
+        var seedGenre = EffectiveGenre(seed.Genre);
+        var songGenre = EffectiveGenre(song.Genre);
+        var seedFamily = GenreFamilies.Of(seedGenre);
+        var songFamily = GenreFamilies.Of(songGenre);
+        var genreMatch = seedGenre is not null
+            && songGenre is not null
+            && (string.Equals(seedGenre, songGenre, StringComparison.OrdinalIgnoreCase)
+                || (seedFamily is not null
+                    && string.Equals(seedFamily, songFamily, StringComparison.Ordinal)));
+
+        var seedOrigin = OriginGroup(seed);
+        var songOrigin = OriginGroup(song);
+        var originMatch = seedOrigin is not null
+            && songOrigin is not null
+            && string.Equals(seedOrigin, songOrigin, StringComparison.OrdinalIgnoreCase);
+
+        if (seedOrigin is not null && seedGenre is not null)
+        {
+            return songOrigin is not null && songGenre is not null
+                ? originMatch && genreMatch
+                : originMatch || genreMatch;
+        }
+
+        if (seedOrigin is not null)
+        {
+            return originMatch;
+        }
+
+        return seedGenre is not null && genreMatch;
+    }
 
     /// <summary>
     /// Extra score for a candidate in the seed's own scene: the same origin group

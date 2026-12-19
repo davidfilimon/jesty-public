@@ -189,6 +189,7 @@ const defaultHomeFilters: HomeFilters = {
   likedArtistsOnly: false,
   genre: null,
   origin: null,
+  sameType: false,
   yearFrom: null,
   yearTo: null,
   energy: null,
@@ -196,29 +197,31 @@ const defaultHomeFilters: HomeFilters = {
 }
 
 /** The Up Next tuner: one tap reshapes the radio from the track that is playing. */
-type UpNextTuner = 'all' | 'similar' | 'familiar' | 'discover'
+type UpNextTuner = 'all' | 'similar' | 'same' | 'familiar' | 'discover'
 
 /** The Up Next tuner: one tap reshapes the radio from the track that is playing. */
 const upNextTuners: { id: UpNextTuner; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'similar', label: 'Similar' },
+  { id: 'same', label: 'Same type' },
   { id: 'familiar', label: 'Familiar' },
   { id: 'discover', label: 'Discover' },
 ]
 
 /** Only the tuner's own knobs change; the rest of the mix the user picked stays. */
 const upNextFilters = (filters: HomeFilters, tuner: UpNextTuner): HomeFilters => {
+  const base = { ...filters, sameType: tuner === 'same' }
   switch (tuner) {
     case 'similar':
       // The similar queue comes from the sound-alike endpoint instead of these
       // knobs, but the rest of the Home mix still applies when the radio resumes.
-      return filters
+      return base
     case 'familiar':
-      return { ...filters, familiarity: 1 }
+      return { ...base, familiarity: 1 }
     case 'discover':
-      return { ...filters, familiarity: 0 }
+      return { ...base, familiarity: 0 }
     default:
-      return filters
+      return base
   }
 }
 const smartCollectionPrefix = 'smart:'

@@ -631,8 +631,9 @@ struct RadioRecommendationFilters: Encodable {
     let yearTo: Int?
     let energy: Double?
     let valence: Double?
+    let sameType: Bool
 
-    init(home: HomeFilters) {
+    init(home: HomeFilters, sameType: Bool = false) {
         let trimmedGenre = home.genre?.trimmingCharacters(in: .whitespacesAndNewlines)
         preset = home.preset.rawValue
         familiarity = home.familiarity
@@ -643,6 +644,7 @@ struct RadioRecommendationFilters: Encodable {
         yearTo = home.yearTo
         energy = home.energy
         valence = home.valence
+        self.sameType = sameType
     }
 }
 

@@ -1708,6 +1708,58 @@ public sealed class RecommendationServiceTests
     }
 
     [Fact]
+    public async Task SameTypeRadioKeepsOnlyTheSeedsGenreAndSceneUntilExhausted()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var seed = AddSong(database, "Seed", "Smiley", genre: "Pop", country: "RO");
+        var romanianPop = AddSong(database, "Romana", "Artist B", genre: "Pop", country: "RO");
+        var moldovanPop = AddSong(database, "Moldova", "Artist C", genre: "Pop", country: "MD");
+        var synthpop = AddSong(database, "Synth", "Artist D", genre: "Synthpop", country: "RO");
+        var romanianRock = AddSong(database, "Rock", "Artist E", genre: "Rock", country: "RO");
+        var americanPop = AddSong(database, "US Pop", "Artist F", genre: "Pop", country: "US");
+        for (var index = 0; index < 6; index++)
+        {
+            database.PlayEvents.Add(new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = americanPop.Id,
+                PlayedAt = now.AddDays(-1).AddMinutes(index * 4),
+                SessionId = Guid.NewGuid(),
+                DurationSeconds = 200,
+                ListenedSeconds = 190,
+                Completed = true
+            });
+        }
+        await database.SaveChangesAsync();
+
+        var service = new RecommendationService(database);
+        var filters = new RecommendationFilters(SameType: true);
+        var radio = await service.GetRadioAsync(
+            userId,
+            [seed.Id],
+            count: 10,
+            filters: filters,
+            seedSongId: seed.Id);
+
+        Assert.Equal(
+            new[] { romanianPop.Id, moldovanPop.Id, synthpop.Id }.OrderBy(id => id),
+            radio.Select(item => item.Song.Id).OrderBy(id => id));
+        Assert.DoesNotContain(radio, item => item.Song.Id == romanianRock.Id);
+        Assert.DoesNotContain(radio, item => item.Song.Id == americanPop.Id);
+
+        var exhausted = await service.GetRadioAsync(
+            userId,
+            [seed.Id, .. radio.Select(item => item.Song.Id)],
+            count: 10,
+            filters: filters,
+            seedSongId: seed.Id);
+        Assert.Empty(exhausted);
+    }
+
+    [Fact]
     public async Task RadioResolvesAMissingSeedOriginBeforeRanking()
     {
         await using var database = CreateDatabase();

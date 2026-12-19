@@ -511,6 +511,7 @@ export function HomeView({
       likedArtistsOnly: false,
       genre: null,
       origin: null,
+      sameType: false,
       yearFrom: null,
       yearTo: null,
       energy: null,

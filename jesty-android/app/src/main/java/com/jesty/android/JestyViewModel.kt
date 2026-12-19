@@ -775,6 +775,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                         put("hideRecent", filters.hideRecent)
                         put("likedArtistsOnly", filters.likedArtistsOnly)
                         filters.genre?.takeIf { it.isNotBlank() }?.let { put("genre", it) }
+                        filters.origin?.takeIf { it.isNotBlank() }?.let { put("origin", it) }
+                        put("sameType", filters.sameType)
                         filters.yearFrom?.let { put("yearFrom", it) }
                         filters.yearTo?.let { put("yearTo", it) }
                         filters.energy?.let { put("energy", it) }

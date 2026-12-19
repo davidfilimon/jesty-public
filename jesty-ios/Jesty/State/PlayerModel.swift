@@ -21,6 +21,7 @@ struct QueuedSong: Identifiable, Codable, @unchecked Sendable {
 enum UpNextTuner: String, CaseIterable, Identifiable {
     case all
     case similar
+    case same
     case familiar
     case discover
 
@@ -30,6 +31,7 @@ enum UpNextTuner: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "All"
         case .similar: return "Similar"
+        case .same: return "Same type"
         case .familiar: return "Familiar"
         case .discover: return "Discover"
         }
@@ -1352,14 +1354,14 @@ final class PlayerModel: ObservableObject {
         // or loaded, so a missing store falls back to the defaults instead of nil.
         var filters = home?.filters ?? HomeFilters()
         switch upNextTuner {
-        case .all, .similar:
+        case .all, .similar, .same:
             break
         case .familiar:
             filters.familiarity = 1
         case .discover:
             filters.familiarity = 0
         }
-        return RadioRecommendationFilters(home: filters)
+        return RadioRecommendationFilters(home: filters, sameType: upNextTuner == .same)
     }
 
     private func loadRadioArtwork(_ station: RadioStation) {

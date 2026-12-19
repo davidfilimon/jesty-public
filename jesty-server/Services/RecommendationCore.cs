@@ -137,6 +137,20 @@ public static class RecommendationCore
     private const double SeedFollowWeight = 6.0;
     /// <summary>How close a track must sound to the seed to ride in its lane.</summary>
     private const double SeedLeadFloor = 0.6;
+    /// <summary>How strongly the seed's scene (Romanian, Latin) leads its next picks.</summary>
+    private const double SeedOriginWeight = 4.0;
+    private const double SeedGenreWeight = 1.2;
+    private const double SeedFamilyWeight = 0.5;
+    /// <summary>
+    /// The short-term mood profile: what the listener is playing now says more
+    /// about the next pick than their average over the last month, so recent
+    /// genres and scenes carry a fast half-life and a bounded additive boost.
+    /// </summary>
+    private const double RecentProfileHalfLifeDays = 3.0;
+    private const double RecentProfileWindowDays = 21.0;
+    private const double RecentGenreBoost = 4.5;
+    private const double RecentFamilyBoost = 1.0;
+    private const double RecentOriginBoost = 2.5;
 
     /// <summary>A play with its engagement weight: positive when heard, negative when skipped.</summary>
     private readonly record struct WeightedPlay(RecommendationPlay Play, double Weight);
@@ -293,6 +307,9 @@ public static class RecommendationCore
                 songsById,
                 features,
                 libraryCentroid);
+        var seedGenre = EffectiveGenre(seedSong?.Genre);
+        var seedFamily = GenreFamilies.Of(seedGenre);
+        var seedOrigin = OriginFamilies.Of(seedGenre);
         var seedFollows = new Dictionary<Guid, double>();
         var seedNeighborArtists = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         if (seedSong is not null)
@@ -340,6 +357,47 @@ public static class RecommendationCore
             }
         }
 
+        var lessSongIds = new HashSet<Guid>();
+        var lessArtists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var lessAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var moreArtists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var moreAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var feedback in feedbackRows)
+        {
+            if (!songsById.TryGetValue(feedback.SongId, out var reactedSong))
+            {
+                continue;
+            }
+
+            var artist = reactedSong.Artist?.Trim();
+            var album = reactedSong.Album?.Trim();
+            if (feedback.Kind == "less")
+            {
+                lessSongIds.Add(feedback.SongId);
+                if (!string.IsNullOrEmpty(artist))
+                {
+                    lessArtists.Add(artist);
+                }
+
+                if (!string.IsNullOrEmpty(album))
+                {
+                    lessAlbums.Add(album);
+                }
+            }
+            else if (feedback.Kind == "more")
+            {
+                if (!string.IsNullOrEmpty(artist))
+                {
+                    moreArtists.Add(artist);
+                }
+
+                if (!string.IsNullOrEmpty(album))
+                {
+                    moreAlbums.Add(album);
+                }
+            }
+        }
+
         // Nothing to learn from yet: the newest music, spread across sound profiles
         // instead of ten tracks from the same album.
         if (affinity.Count == 0)
@@ -349,6 +407,9 @@ public static class RecommendationCore
             var moodActive = filters.Energy is not null || filters.Valence is not null;
             IEnumerable<RecommendationSong> coldPool = songs
                 .Where(song => excluded?.Contains(song.Id) != true)
+                .Where(song => !lessSongIds.Contains(song.Id))
+                .Where(song => string.IsNullOrWhiteSpace(song.Artist)
+                    || !lessArtists.Contains(song.Artist.Trim()))
                 .Where(song => filters.Preset != "fresh" || song.IndexedAt >= freshCutoff)
                 .Where(song => !filters.LikedArtistsOnly
                     || likedArtists.Contains(song.Artist ?? string.Empty))
@@ -391,15 +452,21 @@ public static class RecommendationCore
             }
 
             // A seeded queue starts from the track just played: the first picks
-            // share its genre and sound instead of being simply the newest music.
+            // share its genre, scene and sound instead of being simply the newest
+            // music.
             if (settings.UseContent && seedSong is not null && seedProfile is not null)
             {
                 var seeded = coldPool
                     .Where(song => song.Id != seedSong.Id)
-                    .Select(song => (Song: song, Match: ContentScore(
-                        song, features.GetValueOrDefault(song.Id), seedProfile)))
-                    .Where(item => item.Match.Score > ContentFloor)
-                    .OrderByDescending(item => item.Match.Score)
+                    .Select(song =>
+                    {
+                        var match = ContentScore(
+                            song, features.GetValueOrDefault(song.Id), seedProfile);
+                        var scene = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                        return (Song: song, Match: match, Scene: scene, Score: match.Score + scene);
+                    })
+                    .Where(item => item.Match.Score > ContentFloor || item.Scene > 0)
+                    .OrderByDescending(item => item.Score)
                     .ThenBy(item => item.Song.Title, StringComparer.OrdinalIgnoreCase)
                     .Take(count)
                     .Select(item => new RecommendationResult(
@@ -486,47 +553,6 @@ public static class RecommendationCore
             .GroupBy(play => play.Play.SongId)
             .ToDictionary(group => group.Key, group => group.Count());
         var maxPlays = playCounts.Count > 0 ? playCounts.Values.Max() : 0;
-
-        var lessSongIds = new HashSet<Guid>();
-        var lessArtists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var lessAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var moreArtists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var moreAlbums = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var feedback in feedbackRows)
-        {
-            if (!songsById.TryGetValue(feedback.SongId, out var reactedSong))
-            {
-                continue;
-            }
-
-            var artist = reactedSong.Artist?.Trim();
-            var album = reactedSong.Album?.Trim();
-            if (feedback.Kind == "less")
-            {
-                lessSongIds.Add(feedback.SongId);
-                if (!string.IsNullOrEmpty(artist))
-                {
-                    lessArtists.Add(artist);
-                }
-
-                if (!string.IsNullOrEmpty(album))
-                {
-                    lessAlbums.Add(album);
-                }
-            }
-            else if (feedback.Kind == "more")
-            {
-                if (!string.IsNullOrEmpty(artist))
-                {
-                    moreArtists.Add(artist);
-                }
-
-                if (!string.IsNullOrEmpty(album))
-                {
-                    moreAlbums.Add(album);
-                }
-            }
-        }
 
         // Time-of-day affinity for the "Right now" preset: a small window around
         // the current hour is enough to notice an evening or morning habit.
@@ -651,6 +677,7 @@ public static class RecommendationCore
             }
         }
 
+        var recentTaste = BuildRecentTaste(plays, songsById, now);
         var candidates = new List<(RecommendationSong Song, double Score, string Reason)>();
         var freshnessCutoff = now.AddDays(-30);
         foreach (var song in songs)
@@ -658,6 +685,12 @@ public static class RecommendationCore
             if (excluded?.Contains(song.Id) == true || lessSongIds.Contains(song.Id))
             {
                 continue; // already queued, or explicitly rejected
+            }
+
+            if (!string.IsNullOrWhiteSpace(song.Artist)
+                && lessArtists.Contains(song.Artist.Trim()))
+            {
+                continue; // Not for me covers the artist, not only that one track
             }
 
             if (seedSong is not null && song.Id == seedSong.Id)
@@ -810,6 +843,34 @@ public static class RecommendationCore
                     var weight = SeedContentWeight * (seedMatch.Score - ContentFloor) / (1 - ContentFloor);
                     score += weight;
                     reasons.Add((weight, $"More like {seedSong.Title}"));
+                }
+            }
+
+            // A Romanian seed stays in Romanian company, and a Latin one in Latin
+            // company, before the wider family takes over.
+            if (seedSong is not null)
+            {
+                var sceneWeight = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                if (sceneWeight > 0)
+                {
+                    score += sceneWeight;
+                    reasons.Add((sceneWeight, $"More like {seedSong.Title}"));
+                }
+            }
+
+            // The short-term mood: genres and scenes played in the last few days
+            // pull matching tracks forward, so a Latin pop run recommends Latin pop
+            // instead of only the average of the last month.
+            if (recentTaste is not null)
+            {
+                var recentWeight = recentTaste.Boost(song.Genre);
+                if (recentWeight > 0)
+                {
+                    score += recentWeight;
+                    var playedGenre = EffectiveGenre(song.Genre);
+                    reasons.Add((recentWeight * 0.6, playedGenre is null
+                        ? "Matches what you've been playing"
+                        : $"Because you've been playing {playedGenre}"));
                 }
             }
 
@@ -1007,7 +1068,37 @@ public static class RecommendationCore
             if (lane.Count > 0)
             {
                 var leadCount = Math.Min(count, Math.Max(3, count / 2));
-                picked.AddRange(PickDiverse(lane, leadCount, artistCounts));
+                var originLane = new List<(RecommendationSong Song, double Score, string Reason)>();
+                if (seedOrigin is not null)
+                {
+                    originLane = lane
+                        .Where(candidate => string.Equals(
+                            OriginFamilies.Of(candidate.Song.Genre),
+                            seedOrigin,
+                            StringComparison.Ordinal))
+                        .ToList();
+                }
+
+                if (originLane.Count > 0)
+                {
+                    picked.AddRange(PickDiverse(originLane, leadCount, artistCounts));
+                    if (picked.Count < leadCount)
+                    {
+                        var pickedIds = picked.Select(item => item.SongId).ToHashSet();
+                        var restLane = lane
+                            .Where(candidate => !pickedIds.Contains(candidate.Song.Id))
+                            .ToList();
+                        picked.AddRange(PickDiverse(
+                            restLane,
+                            leadCount - picked.Count,
+                            artistCounts));
+                    }
+                }
+                else
+                {
+                    picked.AddRange(PickDiverse(lane, leadCount, artistCounts));
+                }
+
                 protectedLead = picked.Count;
                 var taken = picked.Select(result => result.SongId).ToHashSet();
                 candidates = candidates
@@ -1139,6 +1230,9 @@ public static class RecommendationCore
                 songsById,
                 features,
                 centroid);
+        var seedGenre = EffectiveGenre(seedSong?.Genre);
+        var seedFamily = GenreFamilies.Of(seedGenre);
+        var seedOrigin = OriginFamilies.Of(seedGenre);
         var sampling = settings.SamplingSeed is not null && settings.SamplingTemperature > 0;
 
         var coOccurrence = ExploreCoOccurrence(userId, playlistEntries, recentAffinity);
@@ -1209,6 +1303,16 @@ public static class RecommendationCore
                 {
                     score += SeedContentWeight
                         * (seedMatch.Score - ContentFloor) / (1 - ContentFloor);
+                    soundMatch = true;
+                }
+            }
+
+            if (seedSong is not null)
+            {
+                var sceneWeight = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                if (sceneWeight > 0)
+                {
+                    score += sceneWeight;
                     soundMatch = true;
                 }
             }
@@ -1337,6 +1441,9 @@ public static class RecommendationCore
             songsById,
             features,
             centroid);
+        var seedGenre = EffectiveGenre(seed.Genre);
+        var seedFamily = GenreFamilies.Of(seedGenre);
+        var seedOrigin = OriginFamilies.Of(seedGenre);
 
         return songs
             .Where(song => song.Id != seed.Id)
@@ -1345,9 +1452,11 @@ public static class RecommendationCore
                 var sameArtist = SameText(seed.Artist, song.Artist);
                 var sameAlbum = sameArtist && SameText(seed.Album, song.Album);
                 var match = ContentScore(song, features.GetValueOrDefault(song.Id), profile);
+                var scene = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
                 var score = match.Score
                     + (sameArtist ? 0.12 : 0)
-                    + (sameAlbum ? 0.06 : 0);
+                    + (sameAlbum ? 0.06 : 0)
+                    + (scene > 0 ? 0.12 * Math.Min(1, scene / SeedOriginWeight) : 0);
                 return (Song: song, Score: score, SameArtist: sameArtist, SameAlbum: sameAlbum);
             })
             .Where(item => item.Score > 0.05)
@@ -1420,6 +1529,13 @@ public static class RecommendationCore
         var seedFamily = GenreFamilies.Of(genre);
         if (seedFamily is not null
             && string.Equals(GenreFamilies.Of(song.Genre), seedFamily, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var seedOrigin = OriginFamilies.Of(genre);
+        if (seedOrigin is not null
+            && string.Equals(OriginFamilies.Of(song.Genre), seedOrigin, StringComparison.Ordinal))
         {
             return true;
         }
@@ -1790,6 +1906,162 @@ public static class RecommendationCore
         }
 
         return candidates.Count == 0 ? [] : PickDiverse(candidates, count);
+    }
+
+    private static string? EffectiveGenre(string? genre)
+    {
+        var trimmed = genre?.Trim();
+        return string.IsNullOrEmpty(trimmed) || GenreTags.IsPlaceholder(trimmed)
+            ? null
+            : trimmed;
+    }
+
+    /// <summary>
+    /// Extra score for a candidate in the seed's own scene: the same origin
+    /// (Romanian, Latin) leads, then the same genre, then its family. Without an
+    /// origin cue this is only the genre-family preference the seed lane already
+    /// had, so untagged libraries rank as before.
+    /// </summary>
+    private static double SeedSceneBoost(
+        string? seedGenre,
+        string? seedFamily,
+        string? seedOrigin,
+        string? songGenre)
+    {
+        var candidate = EffectiveGenre(songGenre);
+        if (candidate is null)
+        {
+            return 0;
+        }
+
+        var boost = 0.0;
+        if (seedGenre is not null
+            && string.Equals(candidate, seedGenre, StringComparison.OrdinalIgnoreCase))
+        {
+            boost += SeedGenreWeight;
+        }
+        else if (seedFamily is not null
+            && string.Equals(GenreFamilies.Of(candidate), seedFamily, StringComparison.Ordinal))
+        {
+            boost += SeedFamilyWeight;
+        }
+
+        if (seedOrigin is not null
+            && string.Equals(OriginFamilies.Of(candidate), seedOrigin, StringComparison.Ordinal))
+        {
+            boost += SeedOriginWeight;
+        }
+
+        return boost;
+    }
+
+    /// <summary>
+    /// The listener's current mood: genres, genre families and scenes from the
+    /// last few weeks, weighted by engagement and a short half-life so yesterday's
+    /// listening counts far more than last month's.
+    /// </summary>
+    private sealed record RecentTaste(
+        IReadOnlyDictionary<string, double> Genres,
+        double MaxGenre,
+        IReadOnlyDictionary<string, double> Families,
+        double MaxFamily,
+        IReadOnlyDictionary<string, double> Origins,
+        double MaxOrigin)
+    {
+        public double Boost(string? genre)
+        {
+            var value = EffectiveGenre(genre);
+            if (value is null)
+            {
+                return 0;
+            }
+
+            var boost = 0.0;
+            if (MaxGenre > 0
+                && Genres.TryGetValue(value, out var genreWeight))
+            {
+                boost += RecentGenreBoost * Math.Clamp(genreWeight / MaxGenre, 0, 1);
+            }
+
+            if (MaxFamily > 0
+                && GenreFamilies.Of(value) is { } family
+                && Families.TryGetValue(family, out var familyWeight))
+            {
+                boost += RecentFamilyBoost * Math.Clamp(familyWeight / MaxFamily, 0, 1);
+            }
+
+            if (MaxOrigin > 0
+                && OriginFamilies.Of(value) is { } origin
+                && Origins.TryGetValue(origin, out var originWeight))
+            {
+                boost += RecentOriginBoost * Math.Clamp(originWeight / MaxOrigin, 0, 1);
+            }
+
+            return boost;
+        }
+    }
+
+    private static RecentTaste? BuildRecentTaste(
+        IReadOnlyList<RecommendationPlay> plays,
+        IReadOnlyDictionary<Guid, RecommendationSong> songsById,
+        DateTimeOffset now)
+    {
+        var cutoff = now.AddDays(-RecentProfileWindowDays);
+        var genres = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var families = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var origins = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var play in plays)
+        {
+            if (play.PlayedAt > now || play.PlayedAt < cutoff)
+            {
+                continue;
+            }
+
+            if (!songsById.TryGetValue(play.SongId, out var song))
+            {
+                continue;
+            }
+
+            var genre = EffectiveGenre(song.Genre);
+            if (genre is null)
+            {
+                continue;
+            }
+
+            var engagement = Engagement(play);
+            if (engagement <= 0)
+            {
+                continue;
+            }
+
+            var weight = engagement
+                * (play.FromRecommendation ? RecommendationPlayWeight : 1.0)
+                * Math.Pow(0.5, Math.Max(0, (now - play.PlayedAt).TotalDays) / RecentProfileHalfLifeDays);
+            genres[genre] = genres.GetValueOrDefault(genre) + weight;
+            if (GenreFamilies.Of(genre) is { } family)
+            {
+                families[family] = families.GetValueOrDefault(family) + weight;
+            }
+
+            if (OriginFamilies.Of(genre) is { } origin)
+            {
+                origins[origin] = origins.GetValueOrDefault(origin) + weight;
+            }
+        }
+
+        if (genres.Count == 0 && families.Count == 0 && origins.Count == 0)
+        {
+            return null;
+        }
+
+        return new RecentTaste(
+            genres,
+            genres.Count > 0 ? genres.Values.Max() : 0,
+            families,
+            families.Count > 0 ? families.Values.Max() : 0,
+            origins,
+            origins.Count > 0 ? origins.Values.Max() : 0);
     }
 
     private sealed record ContentProfile(

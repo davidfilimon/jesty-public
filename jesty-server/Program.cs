@@ -3443,7 +3443,8 @@ app.MapPost("/api/recommendations", async (
 }).RequireAuthorization("UserAccess");
 
 // Direct "more like this song" list. It uses only the seed's content, so a
-// familiar track and one the listener has never played are ranked the same way.
+// familiar track and one the listener has never played are ranked the same way,
+// while blocked artists and "Not for me" reactions still stay hidden.
 app.MapGet("/api/songs/{id:guid}/similar", async (
     Guid id,
     int? count,
@@ -3451,12 +3452,14 @@ app.MapGet("/api/songs/{id:guid}/similar", async (
     RecommendationService recommendations,
     CancellationToken cancellationToken) =>
 {
-    if (user.GetUserId() is null)
+    var userId = user.GetUserId();
+    if (userId is null)
     {
         return Results.Unauthorized();
     }
 
     return Results.Ok(await recommendations.GetSimilarAsync(
+        userId.Value,
         id,
         count ?? 20,
         cancellationToken));

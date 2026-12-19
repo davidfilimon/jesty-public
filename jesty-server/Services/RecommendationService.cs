@@ -23,7 +23,8 @@ namespace Jesty.Music.Api.Services;
 public sealed class RecommendationService(
     MusicDbContext database,
     IMemoryCache? cache = null,
-    ScrobbleQueue? scrobbles = null)
+    ScrobbleQueue? scrobbles = null,
+    ArtistOriginLookupService? origins = null)
 {
     /// <summary>How many tracks the shelf asks for; the five presets share it.</summary>
     private const int RecommendationCount = 12;
@@ -260,6 +261,13 @@ public sealed class RecommendationService(
             .Where(song => song.Year is not null)
             .Select(song => song.Year!.Value)
             .ToArray();
+        var origins = songs
+            .Select(song => OriginFamilies.EffectiveGroup(song.Country, song.Genre))
+            .Where(origin => !string.IsNullOrEmpty(origin))
+            .Select(origin => origin!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(origin => origin, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         return new HomeData(
             recommended,
             recentlyPlayed,
@@ -268,7 +276,8 @@ public sealed class RecommendationService(
             years.Length > 0 ? years.Min() : null,
             years.Length > 0 ? years.Max() : null,
             snapshot.Features.Count,
-            community);
+            community,
+            origins);
     }
 
     /// <summary>
@@ -810,6 +819,7 @@ public sealed class RecommendationService(
         var valence = filters?.Valence is { } valenceValue && double.IsFinite(valenceValue)
             ? Math.Clamp(valenceValue, 0, 1)
             : (double?)null;
+        var origin = OriginFamilies.NormalizeFilter(filters?.Origin);
         return new RecommendationFilters(
             preset,
             familiarity,
@@ -819,7 +829,8 @@ public sealed class RecommendationService(
             yearFrom,
             yearTo,
             energy,
-            valence);
+            valence,
+            origin);
     }
 
     /// <summary>
@@ -846,7 +857,8 @@ public sealed class RecommendationService(
                 song.Album,
                 song.Genre,
                 song.Year,
-                song.IndexedAt))
+                song.IndexedAt,
+                song.Country))
             .ToList();
 
         var likes = await database.LikedSongs
@@ -924,6 +936,46 @@ public sealed class RecommendationService(
     {
         var songs = await database.Songs.AsNoTracking().ToListAsync(cancellationToken);
         var songsById = songs.ToDictionary(song => song.Id);
+        if (origins is not null
+            && seedSongId is { } seedId
+            && songsById.TryGetValue(seedId, out var seedSong)
+            && OriginFamilies.EffectiveGroup(seedSong.Country, seedSong.Genre) is null
+            && !string.IsNullOrWhiteSpace(seedSong.Artist))
+        {
+            // A fresh library may not have run the metadata job yet. Resolve the
+            // seed artist once so a Romanian song still keeps its station in scene.
+            var country = await origins.LookupCountryAsync(seedSong.Artist, cancellationToken);
+            if (country is not null)
+            {
+                var artistKey = SongTitle.CleanArtist(seedSong.Artist).Trim().ToLowerInvariant();
+                var missing = songs
+                    .Where(song => string.IsNullOrWhiteSpace(song.Country)
+                        && !string.IsNullOrWhiteSpace(song.Artist)
+                        && string.Equals(
+                            SongTitle.CleanArtist(song.Artist).Trim().ToLowerInvariant(),
+                            artistKey,
+                            StringComparison.Ordinal))
+                    .ToArray();
+                if (missing.Length > 0)
+                {
+                    var ids = missing.Select(song => song.Id).ToHashSet();
+                    var tracked = await database.Songs
+                        .Where(song => ids.Contains(song.Id))
+                        .ToListAsync(cancellationToken);
+                    foreach (var song in tracked)
+                    {
+                        song.Country = country;
+                    }
+
+                    await database.SaveChangesAsync(cancellationToken);
+                    foreach (var song in missing)
+                    {
+                        song.Country = country;
+                    }
+                }
+            }
+        }
+
         var snapshot = await LoadSnapshotAsync(userId, playLimit: 500, songs, cancellationToken);
         var excluded = exclude is { Count: > 0 }
             ? exclude.Take(MaxExcluded).ToHashSet()
@@ -1044,7 +1096,8 @@ public sealed class RecommendationService(
                 song.Album,
                 song.Genre,
                 song.Year,
-                song.IndexedAt))
+                song.IndexedAt,
+                song.Country))
             .ToList();
 
         return RecommendationCore

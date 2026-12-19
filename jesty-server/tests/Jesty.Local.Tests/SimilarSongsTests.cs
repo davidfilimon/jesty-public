@@ -75,6 +75,28 @@ public sealed class SimilarSongsTests
     }
 
     [Fact]
+    public void Groups_the_seeds_language_so_spanish_and_argentinian_tracks_match()
+    {
+        var seed = Song("Seed", "Artist A", "Seed Album", "Pop", country: "ES");
+        var argentinian = Song("Argentinian", "Artist B", "Other Album", "Pop", country: "AR");
+        var american = Song("American", "Artist C", "Other Album", "Pop", country: "US");
+        var features = new Dictionary<Guid, RecommendationFeatures>
+        {
+            [seed.Id] = Audio(seed.Id, 120, 0.80, 0.60, 0.70, 0.70, 0.10),
+            [argentinian.Id] = Audio(argentinian.Id, 120, 0.80, 0.60, 0.70, 0.70, 0.10),
+            [american.Id] = Audio(american.Id, 120, 0.80, 0.60, 0.70, 0.70, 0.10),
+        };
+
+        var results = RecommendationCore.RankSimilar(
+            seed.Id,
+            [seed, american, argentinian],
+            features,
+            count: 2);
+
+        Assert.Equal(argentinian.Id, results[0].SongId);
+    }
+
+    [Fact]
     public void Returns_nothing_for_an_unknown_seed()
     {
         var song = Song("Song", "Artist A", "Album", "Rock");
@@ -92,8 +114,9 @@ public sealed class SimilarSongsTests
         string title,
         string artist,
         string album,
-        string? genre) =>
-        new(Guid.NewGuid(), title, artist, album, genre, 2024, IndexedAt);
+        string? genre,
+        string? country = null) =>
+        new(Guid.NewGuid(), title, artist, album, genre, 2024, IndexedAt, country);
 
     private static RecommendationFeatures Audio(
         Guid songId,

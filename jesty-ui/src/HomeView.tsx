@@ -472,6 +472,7 @@ export function HomeView({
   const hasCustomFilters = filters.hideRecent
     || filters.likedArtistsOnly
     || filters.genre !== null
+    || filters.origin !== null
     || filters.yearFrom !== null
     || filters.yearTo !== null
     || moodEnabled
@@ -482,6 +483,7 @@ export function HomeView({
     filters.hideRecent,
     filters.likedArtistsOnly,
     filters.genre !== null,
+    filters.origin !== null,
     filters.yearFrom !== null,
     filters.yearTo !== null,
     moodEnabled,
@@ -508,6 +510,7 @@ export function HomeView({
       hideRecent: false,
       likedArtistsOnly: false,
       genre: null,
+      origin: null,
       yearFrom: null,
       yearTo: null,
       energy: null,
@@ -526,6 +529,7 @@ export function HomeView({
   const recentlyPlayed = data?.recentlyPlayed ?? []
   const filledSmartPlaylists = smartPlaylists.filter((playlist) => playlist.songCount > 0)
   const dataGenres = data?.genres ?? []
+  const dataOrigins = data?.origins ?? []
   const analyzedSongs = data?.analyzedSongs ?? 0
   const yearMin = data?.yearMin ?? undefined
   const yearMax = data?.yearMax ?? undefined
@@ -635,6 +639,26 @@ export function HomeView({
                         options={[
                           { value: '', label: 'Any genre' },
                           ...dataGenres.map((genre) => ({ value: genre, label: genre })),
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="filter-group">
+                    <div className="filter-field">
+                      <span>Origin</span>
+                      <Select
+                        ariaLabel="Origin"
+                        value={filters.origin ?? ''}
+                        onChange={(origin) => onFiltersChange({ origin: origin || null })}
+                        options={[
+                          { value: '', label: 'Any origin' },
+                          ...dataOrigins.map((origin) => ({
+                            value: origin,
+                            label: origin.length === 2
+                              ? origin.toUpperCase()
+                              : origin.charAt(0).toUpperCase() + origin.slice(1),
+                          })),
                         ]}
                       />
                     </div>

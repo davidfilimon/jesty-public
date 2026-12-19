@@ -122,6 +122,7 @@ builder.Services.AddSingleton<IPushSender, ApnsPushSender>();
 builder.Services.AddHostedService<ReleaseRefreshService>();
 builder.Services.AddHostedService<SharedPlaylistCleanupService>();
 builder.Services.AddSingleton<AudioAnalysisService>();
+builder.Services.AddSingleton<ArtistOriginLookupService>();
 builder.Services.AddSingleton<GenreLookupService>();
 builder.Services.AddSingleton<ArtistService>();
 builder.Services.AddSingleton<SongFileOrganizer>();
@@ -149,6 +150,13 @@ builder.Services.AddHttpClient<LyricsService>(client =>
 builder.Services.AddHttpClient("deezer", client =>
 {
     client.BaseAddress = new Uri("https://api.deezer.com");
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+});
+
+builder.Services.AddHttpClient("wikidata", client =>
+{
+    client.BaseAddress = new Uri("https://www.wikidata.org");
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
@@ -3393,6 +3401,7 @@ app.MapGet("/api/home", async (
     int? yearTo,
     double? energy,
     double? valence,
+    string? origin,
     string? refresh,
     ClaimsPrincipal user,
     RecommendationService recommendations,
@@ -3413,7 +3422,8 @@ app.MapGet("/api/home", async (
         yearFrom,
         yearTo,
         energy,
-        valence);
+        valence,
+        origin);
     return Results.Ok(await recommendations.GetHomeAsync(
         userId.Value, filters, cancellationToken, refresh));
 }).RequireAuthorization("UserAccess");

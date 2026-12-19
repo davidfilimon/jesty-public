@@ -20,6 +20,12 @@ public sealed class Song
     /// </summary>
     public bool GenreFromTags { get; set; } = true;
     public int? Year { get; set; }
+    /// <summary>
+    /// ISO 3166-1 alpha-2 country of the artist (or the release tag when the
+    /// artist lookup has not run yet), for example "RO". The recommender keeps
+    /// a station in the same scene and Home can filter by it.
+    /// </summary>
+    public string? Country { get; set; }
     public string FilePath { get; set; } = string.Empty;
     public string Format { get; set; } = string.Empty;
     public int? DurationSeconds { get; set; }

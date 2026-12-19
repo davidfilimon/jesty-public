@@ -31,7 +31,10 @@ public sealed record RecommendationFilters(
     int? YearFrom = null,
     int? YearTo = null,
     double? Energy = null,
-    double? Valence = null);
+    double? Valence = null,
+    /// <summary>An origin group such as "romanian" or "latin", or an ISO country
+    /// code that is folded into its group. Groups countries by shared language.</summary>
+    string? Origin = null);
 
 /// <summary>"more" asks for more like this track; "less" hides it and its neighbours.</summary>
 public sealed record RecommendationFeedbackRequest(Guid SongId, string? Kind);

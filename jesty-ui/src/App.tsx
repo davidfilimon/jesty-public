@@ -188,6 +188,7 @@ const defaultHomeFilters: HomeFilters = {
   hideRecent: false,
   likedArtistsOnly: false,
   genre: null,
+  origin: null,
   yearFrom: null,
   yearTo: null,
   energy: null,

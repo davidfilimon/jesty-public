@@ -10,7 +10,8 @@ public sealed record RecommendationSong(
     string? Album,
     string? Genre,
     int? Year,
-    DateTimeOffset IndexedAt);
+    DateTimeOffset IndexedAt,
+    string? Country = null);
 
 /// <summary>The audio descriptors the content term needs.</summary>
 public sealed record RecommendationFeatures(
@@ -138,7 +139,7 @@ public static class RecommendationCore
     /// <summary>How close a track must sound to the seed to ride in its lane.</summary>
     private const double SeedLeadFloor = 0.6;
     /// <summary>How strongly the seed's scene (Romanian, Latin) leads its next picks.</summary>
-    private const double SeedOriginWeight = 4.0;
+    private const double SeedOriginWeight = 5.0;
     private const double SeedGenreWeight = 1.2;
     private const double SeedFamilyWeight = 0.5;
     /// <summary>
@@ -150,7 +151,7 @@ public static class RecommendationCore
     private const double RecentProfileWindowDays = 21.0;
     private const double RecentGenreBoost = 4.5;
     private const double RecentFamilyBoost = 1.0;
-    private const double RecentOriginBoost = 2.5;
+    private const double RecentOriginBoost = 3.0;
 
     /// <summary>A play with its engagement weight: positive when heard, negative when skipped.</summary>
     private readonly record struct WeightedPlay(RecommendationPlay Play, double Weight);
@@ -309,7 +310,7 @@ public static class RecommendationCore
                 libraryCentroid);
         var seedGenre = EffectiveGenre(seedSong?.Genre);
         var seedFamily = GenreFamilies.Of(seedGenre);
-        var seedOrigin = OriginFamilies.Of(seedGenre);
+        var seedOrigin = OriginGroup(seedSong);
         var seedFollows = new Dictionary<Guid, double>();
         var seedNeighborArtists = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         if (seedSong is not null)
@@ -415,6 +416,7 @@ public static class RecommendationCore
                     || likedArtists.Contains(song.Artist ?? string.Empty))
                 .Where(song => string.IsNullOrEmpty(filters.Genre)
                     || string.Equals(song.Genre, filters.Genre, StringComparison.OrdinalIgnoreCase))
+                .Where(song => OriginMatches(song, filters.Origin))
                 .Where(song => filters.YearFrom is not { } yearFrom
                     || (song.Year is not null && song.Year >= yearFrom))
                 .Where(song => filters.YearTo is not { } yearTo
@@ -462,7 +464,8 @@ public static class RecommendationCore
                     {
                         var match = ContentScore(
                             song, features.GetValueOrDefault(song.Id), seedProfile);
-                        var scene = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                        var scene = SeedSceneBoost(
+                            seedGenre, seedFamily, seedOrigin, song.Genre, OriginGroup(song));
                         return (Song: song, Match: match, Scene: scene, Score: match.Score + scene);
                     })
                     .Where(item => item.Match.Score > ContentFloor || item.Scene > 0)
@@ -754,6 +757,11 @@ public static class RecommendationCore
                 continue;
             }
 
+            if (!OriginMatches(song, filters.Origin))
+            {
+                continue;
+            }
+
             if (filters.YearFrom is { } yearFrom
                 && (song.Year is null || song.Year < yearFrom))
             {
@@ -850,7 +858,8 @@ public static class RecommendationCore
             // company, before the wider family takes over.
             if (seedSong is not null)
             {
-                var sceneWeight = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                var sceneWeight = SeedSceneBoost(
+                    seedGenre, seedFamily, seedOrigin, song.Genre, OriginGroup(song));
                 if (sceneWeight > 0)
                 {
                     score += sceneWeight;
@@ -863,7 +872,7 @@ public static class RecommendationCore
             // instead of only the average of the last month.
             if (recentTaste is not null)
             {
-                var recentWeight = recentTaste.Boost(song.Genre);
+                var recentWeight = recentTaste.Boost(song.Genre, song.Country);
                 if (recentWeight > 0)
                 {
                     score += recentWeight;
@@ -1073,9 +1082,9 @@ public static class RecommendationCore
                 {
                     originLane = lane
                         .Where(candidate => string.Equals(
-                            OriginFamilies.Of(candidate.Song.Genre),
+                            OriginGroup(candidate.Song),
                             seedOrigin,
-                            StringComparison.Ordinal))
+                            StringComparison.OrdinalIgnoreCase))
                         .ToList();
                 }
 
@@ -1232,7 +1241,7 @@ public static class RecommendationCore
                 centroid);
         var seedGenre = EffectiveGenre(seedSong?.Genre);
         var seedFamily = GenreFamilies.Of(seedGenre);
-        var seedOrigin = OriginFamilies.Of(seedGenre);
+        var seedOrigin = OriginGroup(seedSong);
         var sampling = settings.SamplingSeed is not null && settings.SamplingTemperature > 0;
 
         var coOccurrence = ExploreCoOccurrence(userId, playlistEntries, recentAffinity);
@@ -1262,6 +1271,11 @@ public static class RecommendationCore
 
             if (!string.IsNullOrEmpty(filters.Genre)
                 && !string.Equals(song.Genre, filters.Genre, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!OriginMatches(song, filters.Origin))
             {
                 continue;
             }
@@ -1309,7 +1323,8 @@ public static class RecommendationCore
 
             if (seedSong is not null)
             {
-                var sceneWeight = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                var sceneWeight = SeedSceneBoost(
+                    seedGenre, seedFamily, seedOrigin, song.Genre, OriginGroup(song));
                 if (sceneWeight > 0)
                 {
                     score += sceneWeight;
@@ -1443,7 +1458,7 @@ public static class RecommendationCore
             centroid);
         var seedGenre = EffectiveGenre(seed.Genre);
         var seedFamily = GenreFamilies.Of(seedGenre);
-        var seedOrigin = OriginFamilies.Of(seedGenre);
+        var seedOrigin = OriginGroup(seed);
 
         return songs
             .Where(song => song.Id != seed.Id)
@@ -1452,7 +1467,8 @@ public static class RecommendationCore
                 var sameArtist = SameText(seed.Artist, song.Artist);
                 var sameAlbum = sameArtist && SameText(seed.Album, song.Album);
                 var match = ContentScore(song, features.GetValueOrDefault(song.Id), profile);
-                var scene = SeedSceneBoost(seedGenre, seedFamily, seedOrigin, song.Genre);
+                var scene = SeedSceneBoost(
+                    seedGenre, seedFamily, seedOrigin, song.Genre, OriginGroup(song));
                 var score = match.Score
                     + (sameArtist ? 0.12 : 0)
                     + (sameAlbum ? 0.06 : 0)
@@ -1533,9 +1549,12 @@ public static class RecommendationCore
             return true;
         }
 
-        var seedOrigin = OriginFamilies.Of(genre);
+        var seedOrigin = OriginFamilies.EffectiveGroup(seed.Country, genre);
         if (seedOrigin is not null
-            && string.Equals(OriginFamilies.Of(song.Genre), seedOrigin, StringComparison.Ordinal))
+            && string.Equals(
+                OriginFamilies.EffectiveGroup(song.Country, song.Genre),
+                seedOrigin,
+                StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
@@ -1856,6 +1875,11 @@ public static class RecommendationCore
                 continue;
             }
 
+            if (!OriginMatches(song, filters.Origin))
+            {
+                continue;
+            }
+
             if (filters.YearFrom is { } yearFrom && (song.Year is null || song.Year < yearFrom))
             {
                 continue;
@@ -1916,9 +1940,20 @@ public static class RecommendationCore
             : trimmed;
     }
 
+    private static string? OriginGroup(RecommendationSong? song) =>
+        song is null
+            ? null
+            : OriginFamilies.EffectiveGroup(song.Country, song.Genre);
+
+    private static bool OriginMatches(RecommendationSong song, string? origin) =>
+        string.IsNullOrEmpty(origin)
+        || string.Equals(OriginGroup(song), origin, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Extra score for a candidate in the seed's own scene: the same origin
-    /// (Romanian, Latin) leads, then the same genre, then its family. Without an
+    /// Extra score for a candidate in the seed's own scene: the same origin group
+    /// (Romanian, Latin, English) leads, then the same genre, then its family.
+    /// The group folds countries that share a language, so a Romanian seed also
+    /// matches a Moldovan track and a Spanish seed an Argentine one. Without an
     /// origin cue this is only the genre-family preference the seed lane already
     /// had, so untagged libraries rank as before.
     /// </summary>
@@ -1926,28 +1961,28 @@ public static class RecommendationCore
         string? seedGenre,
         string? seedFamily,
         string? seedOrigin,
-        string? songGenre)
+        string? songGenre,
+        string? songOrigin)
     {
         var candidate = EffectiveGenre(songGenre);
-        if (candidate is null)
-        {
-            return 0;
-        }
-
         var boost = 0.0;
-        if (seedGenre is not null
-            && string.Equals(candidate, seedGenre, StringComparison.OrdinalIgnoreCase))
+        if (candidate is not null)
         {
-            boost += SeedGenreWeight;
-        }
-        else if (seedFamily is not null
-            && string.Equals(GenreFamilies.Of(candidate), seedFamily, StringComparison.Ordinal))
-        {
-            boost += SeedFamilyWeight;
+            if (seedGenre is not null
+                && string.Equals(candidate, seedGenre, StringComparison.OrdinalIgnoreCase))
+            {
+                boost += SeedGenreWeight;
+            }
+            else if (seedFamily is not null
+                && string.Equals(GenreFamilies.Of(candidate), seedFamily, StringComparison.Ordinal))
+            {
+                boost += SeedFamilyWeight;
+            }
         }
 
         if (seedOrigin is not null
-            && string.Equals(OriginFamilies.Of(candidate), seedOrigin, StringComparison.Ordinal))
+            && songOrigin is not null
+            && string.Equals(songOrigin, seedOrigin, StringComparison.OrdinalIgnoreCase))
         {
             boost += SeedOriginWeight;
         }
@@ -1968,30 +2003,28 @@ public static class RecommendationCore
         IReadOnlyDictionary<string, double> Origins,
         double MaxOrigin)
     {
-        public double Boost(string? genre)
+        public double Boost(string? genre, string? country)
         {
             var value = EffectiveGenre(genre);
-            if (value is null)
-            {
-                return 0;
-            }
-
             var boost = 0.0;
-            if (MaxGenre > 0
-                && Genres.TryGetValue(value, out var genreWeight))
+            if (value is not null)
             {
-                boost += RecentGenreBoost * Math.Clamp(genreWeight / MaxGenre, 0, 1);
-            }
+                if (MaxGenre > 0
+                    && Genres.TryGetValue(value, out var genreWeight))
+                {
+                    boost += RecentGenreBoost * Math.Clamp(genreWeight / MaxGenre, 0, 1);
+                }
 
-            if (MaxFamily > 0
-                && GenreFamilies.Of(value) is { } family
-                && Families.TryGetValue(family, out var familyWeight))
-            {
-                boost += RecentFamilyBoost * Math.Clamp(familyWeight / MaxFamily, 0, 1);
+                if (MaxFamily > 0
+                    && GenreFamilies.Of(value) is { } family
+                    && Families.TryGetValue(family, out var familyWeight))
+                {
+                    boost += RecentFamilyBoost * Math.Clamp(familyWeight / MaxFamily, 0, 1);
+                }
             }
 
             if (MaxOrigin > 0
-                && OriginFamilies.Of(value) is { } origin
+                && OriginFamilies.EffectiveGroup(country, genre) is { } origin
                 && Origins.TryGetValue(origin, out var originWeight))
             {
                 boost += RecentOriginBoost * Math.Clamp(originWeight / MaxOrigin, 0, 1);
@@ -2024,7 +2057,8 @@ public static class RecommendationCore
             }
 
             var genre = EffectiveGenre(song.Genre);
-            if (genre is null)
+            var origin = OriginFamilies.EffectiveGroup(song.Country, song.Genre);
+            if (genre is null && origin is null)
             {
                 continue;
             }
@@ -2038,13 +2072,16 @@ public static class RecommendationCore
             var weight = engagement
                 * (play.FromRecommendation ? RecommendationPlayWeight : 1.0)
                 * Math.Pow(0.5, Math.Max(0, (now - play.PlayedAt).TotalDays) / RecentProfileHalfLifeDays);
-            genres[genre] = genres.GetValueOrDefault(genre) + weight;
-            if (GenreFamilies.Of(genre) is { } family)
+            if (genre is not null)
             {
-                families[family] = families.GetValueOrDefault(family) + weight;
+                genres[genre] = genres.GetValueOrDefault(genre) + weight;
+                if (GenreFamilies.Of(genre) is { } family)
+                {
+                    families[family] = families.GetValueOrDefault(family) + weight;
+                }
             }
 
-            if (OriginFamilies.Of(genre) is { } origin)
+            if (origin is not null)
             {
                 origins[origin] = origins.GetValueOrDefault(origin) + weight;
             }

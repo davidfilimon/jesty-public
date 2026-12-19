@@ -21,7 +21,8 @@ public sealed class GenreLookupService(
     IHttpClientFactory httpClientFactory,
     IConfiguration configuration,
     SongFileOrganizer organizer,
-    ILogger<GenreLookupService> logger)
+    ILogger<GenreLookupService> logger,
+    ArtistOriginLookupService? origins = null)
 {
     private const string HttpClientName = "deezer";
     private static readonly TimeSpan FinishedDisplayWindow = TimeSpan.FromSeconds(60);
@@ -192,10 +193,30 @@ public sealed class GenreLookupService(
                 .OrderBy(candidate => candidate.Song.Title, StringComparer.OrdinalIgnoreCase)
                 .ToList();
             var genreCandidates = candidates.Count(candidate => candidate.GenreMissing);
+            var originGroups = new List<(string Artist, List<Song> Songs)>();
+            if (origins is not null)
+            {
+                foreach (var group in allSongs
+                    .Where(song => !string.IsNullOrWhiteSpace(song.Artist))
+                    .GroupBy(
+                        song => SongTitle.CleanArtist(song.Artist).Trim().ToLowerInvariant(),
+                        StringComparer.Ordinal))
+                {
+                    if (group.Key.Length == 0
+                        || group.All(song => !string.IsNullOrWhiteSpace(song.Country)))
+                    {
+                        continue;
+                    }
+
+                    originGroups.Add((
+                        SongTitle.CleanArtist(group.First().Artist),
+                        group.ToList()));
+                }
+            }
 
             lock (_gate)
             {
-                job.Total = candidates.Count;
+                job.Total = candidates.Count + originGroups.Count;
             }
 
             var tagged = 0;
@@ -204,6 +225,7 @@ public sealed class GenreLookupService(
             var tidied = 0;
             var moved = 0;
             var cleared = 0;
+            var originsTagged = 0;
             var unsaved = renamed;
             var processed = 0;
             var unreachable = 0;
@@ -429,12 +451,57 @@ public sealed class GenreLookupService(
                 }
             }
 
+            if (origins is not null)
+            {
+                foreach (var (artist, songs) in originGroups)
+                {
+                    var known = songs
+                        .Select(song => OriginFamilies.NormalizeCountry(song.Country)
+                            ?? OriginFamilies.CountryForGenre(song.Genre))
+                        .FirstOrDefault(country => country is not null);
+                    var country = known
+                        ?? await origins.LookupCountryAsync(artist);
+                    if (country is not null)
+                    {
+                        foreach (var song in songs.Where(song => string.IsNullOrWhiteSpace(song.Country)))
+                        {
+                            song.Country = country;
+                            originsTagged++;
+                            unsaved++;
+                        }
+                    }
+
+                    processed++;
+                    lock (_gate)
+                    {
+                        job.Processed = processed;
+                    }
+
+                    if (unsaved >= 10)
+                    {
+                        await database.SaveChangesAsync();
+                        unsaved = 0;
+                    }
+                }
+            }
+
             if (unsaved > 0)
             {
                 await database.SaveChangesAsync();
             }
 
-            SetFinished(job, message: BuildMessage(tagged, genreCandidates, renamed, albums, covers, tidied, moved, cleared));
+            SetFinished(
+                job,
+                message: BuildMessage(
+                    tagged,
+                    genreCandidates,
+                    renamed,
+                    albums,
+                    covers,
+                    tidied,
+                    moved,
+                    cleared,
+                    originsTagged));
         }
         catch (Exception exception)
         {
@@ -925,7 +992,8 @@ public sealed class GenreLookupService(
         int covers,
         int tidied,
         int moved,
-        int cleared)
+        int cleared,
+        int origins = 0)
     {
         var parts = new List<string>();
         if (missing > 0)
@@ -961,6 +1029,11 @@ public sealed class GenreLookupService(
         if (tidied > 0)
         {
             parts.Add($"Cleaned up {tidied} title{(tidied == 1 ? string.Empty : "s")}.");
+        }
+
+        if (origins > 0)
+        {
+            parts.Add($"Detected the origin for {origins} song{(origins == 1 ? string.Empty : "s")}.");
         }
 
         return parts.Count == 0

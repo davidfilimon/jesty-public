@@ -132,7 +132,21 @@ final class MetadataStore: ObservableObject {
     }
 
     private func apply(_ next: GenreLookupStatus?) {
-        guard let next else { return }
+        guard let next else {
+            // The server forgets a job shortly after it ends, and a server restart
+            // or a backgrounded app can miss the final poll. Keeping the last
+            // running status would leave the button and banner stuck on "Fetching…"
+            // forever, so a null answer clears it instead.
+            if let stale = status {
+                status = nil
+                errorMessage = nil
+                if stale.running {
+                    isHidden = false
+                    onFinished?()
+                }
+            }
+            return
+        }
         if !next.running {
             // The completion notice brings the banner back even if the progress
             // was hidden while the lookup ran.

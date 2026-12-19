@@ -30,6 +30,7 @@ import {
   getParty,
   getPlaylistCover,
   getPlaybackTicket,
+  getUserPlaylistCover,
   copyMessagePlaylist,
   getPlaylist,
   getPlaylists,
@@ -5107,6 +5108,37 @@ describe('Jesty UI', () => {
     const smartShelf = await screen.findByRole('region', { name: 'Smart playlists' })
     fireEvent.click(within(smartShelf).getByRole('button', { name: 'Open smart playlist Top rated' }))
     await waitFor(() => expect(getSmartPlaylist).toHaveBeenCalledWith(authTokens.accessToken, 'top-rated'))
+  })
+
+  it('loads a private saved playlist cover from the own playlist endpoint', async () => {
+    const playlist: PlaylistSummary = {
+      id: 'playlist-private',
+      name: 'da',
+      createdAt: '2026-12-01T12:00:00Z',
+      updatedAt: '2026-12-01T12:00:00Z',
+      songCount: 181,
+      hasCover: true,
+      ownerUserId: authTokens.userId,
+      ownerUsername: authTokens.username,
+      isOwner: true,
+      isShared: false,
+      isPublic: false,
+    }
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getPlaylists).mockResolvedValue([playlist])
+    vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
+    vi.mocked(getPlaylistCover).mockResolvedValue(null)
+    vi.mocked(getUserPlaylistCover).mockClear()
+    render(<App />)
+
+    await screen.findByRole('region', { name: 'Your playlists' })
+    await waitFor(() => expect(getPlaylistCover).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'playlist-private',
+      expect.anything(),
+    ))
+    expect(getUserPlaylistCover).not.toHaveBeenCalled()
   })
 
   it('does not block the library when Home fails to load', async () => {

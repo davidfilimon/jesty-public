@@ -213,7 +213,6 @@ function PlaylistCard({
           accessToken={accessToken}
           hasCover={playlist.hasCover ?? false}
           playlistId={playlist.id}
-          ownerUserId={playlist.ownerUserId}
           revision={Date.parse(playlist.updatedAt) || 0}
           size="lg"
         />

@@ -505,6 +505,63 @@ public sealed class GenreLookupServiceTests
         Assert.Equal("Issa Album", fixedSong.Album);
     }
 
+    [Fact]
+    public async Task RunDetectsTheArtistsOriginAndStoresItOnEverySong()
+    {
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var database = new MusicDbContext(options);
+        var first = AddSong(database, "Song One", "Smiley", "Pop");
+        var second = AddSong(database, "Song Two", "Smiley", "Pop");
+        database.SongCovers.Add(StoredCover(first.Id));
+        database.SongCovers.Add(StoredCover(second.Id));
+        await database.SaveChangesAsync();
+
+        using var deezerHttp = new HttpClient(new DeezerHandler())
+        {
+            BaseAddress = new Uri("https://api.deezer.com")
+        };
+        using var wikidataHttp = new HttpClient(new WikidataOriginHandler())
+        {
+            BaseAddress = new Uri("https://www.wikidata.org")
+        };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Genres:DelayMilliseconds"] = "0",
+                ["Origins:DelayMilliseconds"] = "0"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new MusicDbContext(options));
+        using var provider = services.BuildServiceProvider();
+        var factory = new NamedStubFactory(deezerHttp, wikidataHttp);
+        var origins = new ArtistOriginLookupService(
+            factory,
+            configuration,
+            NullLogger<ArtistOriginLookupService>.Instance);
+        var service = new GenreLookupService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            factory,
+            configuration,
+            new SongFileOrganizer(
+                configuration,
+                new TestHostEnvironment(Path.GetTempPath()),
+                NullLogger<SongFileOrganizer>.Instance),
+            NullLogger<GenreLookupService>.Instance,
+            origins);
+
+        Assert.True(service.TryStart(out _, out _));
+        var status = await WaitForCompletion(service);
+
+        Assert.Equal(1, status.Total);
+        Assert.Contains("Detected the origin for 2 songs.", status.Message);
+        database.ChangeTracker.Clear();
+        var stored = await database.Songs.ToListAsync();
+        Assert.All(stored, song => Assert.Equal("RO", song.Country));
+    }
+
     private static async Task<GenreLookupStatus> WaitForCompletion(GenreLookupService service)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
@@ -561,6 +618,26 @@ public sealed class GenreLookupServiceTests
     private sealed class StubFactory(HttpClient client) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class NamedStubFactory(HttpClient deezer, HttpClient wikidata) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) =>
+            name == "wikidata" ? wikidata : deezer;
+    }
+
+    private sealed class WikidataOriginHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var json = "{\"search\":[{\"label\":\"Smiley\",\"description\":\"Romanian musician\"}]}";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+        }
     }
 
     private sealed class DeezerHandler : HttpMessageHandler

@@ -72,6 +72,7 @@ export interface Song {
   artist: string | null
   album: string | null
   genre?: string | null
+  country?: string | null
   year?: number | null
   filePath: string
   format: string
@@ -102,6 +103,8 @@ export interface HomeData {
   /** Tracks other listeners play that this listener has not heard yet. */
   community?: Recommendation[]
   genres?: string[]
+  /** Origin/scene groups present in the library, e.g. "romanian", "latin". */
+  origins?: string[]
   yearMin?: number | null
   yearMax?: number | null
   analyzedSongs?: number
@@ -116,6 +119,7 @@ export interface HomeFilters {
   hideRecent: boolean
   likedArtistsOnly: boolean
   genre: string | null
+  origin: string | null
   yearFrom: number | null
   yearTo: number | null
   energy: number | null
@@ -1469,6 +1473,7 @@ export function getHome(
     if (filters.hideRecent) params.set('hideRecent', 'true')
     if (filters.likedArtistsOnly) params.set('likedArtistsOnly', 'true')
     if (filters.genre) params.set('genre', filters.genre)
+    if (filters.origin) params.set('origin', filters.origin)
     if (filters.yearFrom !== null) params.set('yearFrom', String(filters.yearFrom))
     if (filters.yearTo !== null) params.set('yearTo', String(filters.yearTo))
     if (filters.energy !== null) params.set('energy', filters.energy.toFixed(2))

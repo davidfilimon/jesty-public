@@ -209,6 +209,11 @@ public sealed class LocalMusicScanner(
                     song.Genre = null;
                 }
                 song.Year = metadata.Year;
+                // Keep an origin already detected by the artist lookup; a tag or a
+                // Romanian genre hint fills it when the lookup has not run yet.
+                song.Country = metadata.Country
+                    ?? song.Country
+                    ?? OriginFamilies.CountryForGenre(song.Genre);
             }
 
             song.Format = extension.TrimStart('.').ToLowerInvariant();
@@ -285,7 +290,8 @@ public sealed class LocalMusicScanner(
         string? Artist,
         string? Album,
         string? Genre,
-        int? Year);
+        int? Year,
+        string? Country);
 
     private AudioMetadata ReadAudioMetadata(string path)
     {
@@ -304,7 +310,8 @@ public sealed class LocalMusicScanner(
                     ?? CleanTagValue(tag?.AlbumArtists?.FirstOrDefault()),
                 CleanTagValue(tag?.Album),
                 GenreTags.Pick(tag?.Genres),
-                year);
+                year,
+                OriginFamilies.NormalizeCountry(tag?.MusicBrainzReleaseCountry));
         }
         catch (Exception exception) when (
             exception is TagLib.CorruptFileException
@@ -313,7 +320,7 @@ public sealed class LocalMusicScanner(
                 or UnauthorizedAccessException)
         {
             logger.LogWarning(exception, "Could not read audio metadata from {AudioFile}.", path);
-            return new AudioMetadata(null, null, null, null, null, null);
+            return new AudioMetadata(null, null, null, null, null, null, null);
         }
     }
 

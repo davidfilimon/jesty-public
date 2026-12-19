@@ -83,4 +83,6 @@ public sealed record HomeData(
     int? YearMax,
     int AnalyzedSongs,
     // Tracks other listeners play that this listener has not heard yet.
-    Recommendation[]? Community = null);
+    Recommendation[]? Community = null,
+    // Origin groups present in the library, e.g. "romanian", "latin", "english".
+    string[]? Origins = null);

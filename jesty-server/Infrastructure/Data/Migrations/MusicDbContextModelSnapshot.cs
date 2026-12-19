@@ -864,6 +864,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(300)")
                         .HasColumnName("artist");
 
+                    b.Property<string>("Country")
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("country");
+
                     b.Property<int?>("DurationSeconds")
                         .HasColumnType("integer")
                         .HasColumnName("duration_seconds");
@@ -920,6 +924,8 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnName("year");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Country");
 
                     b.HasIndex("FilePath")
                         .IsUnique();

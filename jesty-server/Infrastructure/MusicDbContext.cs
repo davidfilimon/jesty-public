@@ -59,8 +59,12 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
                 .HasColumnName("genre_from_tags")
                 .HasDefaultValue(true);
             entity.Property(song => song.Year).HasColumnName("year");
+            entity.Property(song => song.Country)
+                .HasColumnName("country")
+                .HasColumnType("character varying(16)");
             entity.HasIndex(song => song.Genre);
             entity.HasIndex(song => song.Year);
+            entity.HasIndex(song => song.Country);
             entity.Property(song => song.FilePath)
                 .HasColumnName("file_path")
                 .HasColumnType("text")

@@ -4,6 +4,7 @@ using Jesty.Music.Api.Infrastructure;
 using Jesty.Music.Api.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
 
 namespace Jesty.Local.Tests;
 
@@ -1585,6 +1586,162 @@ public sealed class RecommendationServiceTests
     }
 
     [Fact]
+    public async Task SeededRadioPrefersTheSameLanguageGroupForAGenericGenreSeed()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var seed = AddSong(database, "Smiley Song", "Smiley", genre: "Pop", country: "RO");
+        var romanian = AddSong(database, "Romana", "Inna", genre: "Pop", country: "RO");
+        var moldovan = AddSong(database, "Moldovenesca", "Carla's Dreams", genre: "Pop", country: "MD");
+        var spanish = AddSong(database, "Spanish", "Spanish Artist", genre: "Pop", country: "ES");
+        var american = AddSong(database, "American", "Alice in Chains", genre: "Pop", country: "US");
+        await database.SaveChangesAsync();
+
+        var radio = await new RecommendationService(database).GetRadioAsync(
+            userId,
+            [seed.Id],
+            count: 2,
+            seedSongId: seed.Id);
+
+        Assert.Equal(
+            new[] { romanian.Id, moldovan.Id }.OrderBy(id => id),
+            radio.Select(item => item.Song.Id).OrderBy(id => id));
+        Assert.DoesNotContain(radio, item => item.Song.Id == spanish.Id);
+        Assert.DoesNotContain(radio, item => item.Song.Id == american.Id);
+    }
+
+    [Fact]
+    public async Task SeededRadioGroupsSpainAndArgentinaTogether()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var seed = AddSong(database, "Seed", "Spanish Artist", genre: "Pop", country: "ES");
+        var argentinian = AddSong(database, "Argentina", "Argentinian Artist", genre: "Pop", country: "AR");
+        var mexican = AddSong(database, "Mexico", "Mexican Artist", genre: "Pop", country: "MX");
+        var american = AddSong(database, "American", "US Artist", genre: "Pop", country: "US");
+        await database.SaveChangesAsync();
+
+        var radio = await new RecommendationService(database).GetRadioAsync(
+            userId,
+            [seed.Id],
+            count: 2,
+            seedSongId: seed.Id);
+
+        Assert.Equal(
+            new[] { argentinian.Id, mexican.Id }.OrderBy(id => id),
+            radio.Select(item => item.Song.Id).OrderBy(id => id));
+        Assert.DoesNotContain(radio, item => item.Song.Id == american.Id);
+    }
+
+    [Fact]
+    public async Task RecentRomanianPlaysSteerTheRadioTowardsRomanianTracks()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var oldRock = AddSong(database, "Old Rock", "Rock Band", genre: "Rock", country: "US");
+        var oldRockNext = AddSong(database, "Old Rock Next", "Rock Band 2", genre: "Rock", country: "US");
+        var romanianPlayed = AddSong(database, "Romana", "Smiley", genre: "Pop", country: "RO");
+        var romanianNext = AddSong(database, "Romana Next", "Inna", genre: "Pop", country: "RO");
+        var american = AddSong(database, "American", "US Artist", genre: "Pop", country: "US");
+        for (var index = 0; index < 6; index++)
+        {
+            database.PlayEvents.Add(new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = oldRock.Id,
+                PlayedAt = now.AddDays(-30).AddMinutes(index * 4),
+                SessionId = Guid.NewGuid(),
+                DurationSeconds = 200,
+                ListenedSeconds = 190,
+                Completed = true
+            });
+        }
+
+        database.PlayEvents.Add(new PlayEvent
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            SongId = romanianPlayed.Id,
+            PlayedAt = now.AddMinutes(-20),
+            SessionId = Guid.NewGuid(),
+            DurationSeconds = 200,
+            ListenedSeconds = 190,
+            Completed = true
+        });
+        await database.SaveChangesAsync();
+
+        var radio = await new RecommendationService(database).GetRadioAsync(
+            userId,
+            [],
+            count: 2);
+
+        Assert.Equal(romanianNext.Id, radio[0].Song.Id);
+        Assert.NotEqual(oldRockNext.Id, radio[0].Song.Id);
+        Assert.NotEqual(american.Id, radio[0].Song.Id);
+    }
+
+    [Fact]
+    public async Task HomeOriginFilterKeepsTheWholeLanguageGroup()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var romanian = AddSong(database, "Romana", "Smiley", genre: "Pop", country: "RO");
+        var moldovan = AddSong(database, "Moldovenesca", "Carla's Dreams", genre: "Rock", country: "MD");
+        var argentinian = AddSong(database, "Argentina", "Artist", genre: "Pop", country: "AR");
+        var american = AddSong(database, "American", "Artist", genre: "Rock", country: "US");
+        await database.SaveChangesAsync();
+
+        var home = await new RecommendationService(database).GetHomeAsync(
+            userId,
+            new RecommendationFilters(Origin: "RO"));
+
+        Assert.Equal(
+            new[] { romanian.Id, moldovan.Id }.OrderBy(id => id),
+            home.Recommended.Select(item => item.Song.Id).OrderBy(id => id));
+        Assert.DoesNotContain(home.Recommended, item => item.Song.Id == argentinian.Id);
+        Assert.DoesNotContain(home.Recommended, item => item.Song.Id == american.Id);
+        Assert.Contains("romanian", home.Origins ?? []);
+        Assert.Contains("latin", home.Origins ?? []);
+        Assert.Contains("english", home.Origins ?? []);
+    }
+
+    [Fact]
+    public async Task RadioResolvesAMissingSeedOriginBeforeRanking()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var seed = AddSong(database, "Smiley Song", "Smiley", genre: "Pop");
+        var romanian = AddSong(database, "Romana", "Inna", genre: "Pop", country: "RO");
+        var american = AddSong(database, "American", "Alice in Chains", genre: "Pop", country: "US");
+        await database.SaveChangesAsync();
+
+        using var http = new HttpClient(new SmileyWikidataHandler())
+        {
+            BaseAddress = new Uri("https://www.wikidata.org")
+        };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Origins:DelayMilliseconds"] = "0"
+            })
+            .Build();
+        var origins = new ArtistOriginLookupService(
+            new SingleClientFactory(http),
+            configuration,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ArtistOriginLookupService>.Instance);
+        var service = new RecommendationService(database, origins: origins);
+
+        var radio = await service.GetRadioAsync(userId, [seed.Id], count: 1, seedSongId: seed.Id);
+
+        Assert.Equal(romanian.Id, radio[0].Song.Id);
+        Assert.DoesNotContain(radio, item => item.Song.Id == american.Id);
+        database.ChangeTracker.Clear();
+        Assert.Equal("RO", (await database.Songs.SingleAsync(song => song.Id == seed.Id)).Country);
+    }
+
+    [Fact]
     public async Task ColdStartRadioKeepsARomanianSeedInRomanianCompany()
     {
         await using var database = CreateDatabase();
@@ -1673,7 +1830,8 @@ public sealed class RecommendationServiceTests
         string artist,
         int? durationSeconds = 180,
         string? album = null,
-        string? genre = null)
+        string? genre = null,
+        string? country = null)
     {
         var song = new Song
         {
@@ -1682,6 +1840,7 @@ public sealed class RecommendationServiceTests
             Artist = artist,
             Album = album,
             Genre = genre,
+            Country = country,
             FilePath = $"/music/{title.Replace(' ', '-').ToLowerInvariant()}.mp3",
             Format = "mp3",
             DurationSeconds = durationSeconds,
@@ -1692,6 +1851,25 @@ public sealed class RecommendationServiceTests
         database.Songs.Add(song);
         database.SaveChanges();
         return song;
+    }
+
+    private sealed class SingleClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class SmileyWikidataHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var json = "{\"search\":[{\"label\":\"Smiley\",\"description\":\"Romanian musician\"}]}";
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            });
+        }
     }
 
     private static SongFeatures Features(

@@ -10,6 +10,9 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    define: {
+      __APP_VERSION__: JSON.stringify(process.env.JESTY_VERSION_NAME || '0.0.0'),
+    },
     server: {
       // Reachable from phones and tablets on the same network (the proxy keeps
       // /api same-origin, so no CORS is needed there).

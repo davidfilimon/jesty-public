@@ -92,6 +92,12 @@ import { apiUrl, getServerUrl, rememberUsername, setServerUrl } from './serverUr
 import { checkDesktopUpdate, installDesktopUpdate, type DesktopUpdateCheck } from './desktopUpdate'
 import { Icon } from './Icon'
 import { JestyLogo, JestySplash } from './Logo'
+import { WhatsNewDialog } from './WhatsNewDialog'
+import {
+  markWhatsNewSeen,
+  pendingWhatsNewVersion,
+  resolveClientVersion,
+} from './whatsNew'
 import { Lyrics } from './Lyrics'
 import { reportPlaybackTime } from './playbackClock'
 import {
@@ -6494,6 +6500,7 @@ function App() {
     : downloadedPlaylist
   const [showProfile, setShowProfile] = useState(false)
   const [showMessages, setShowMessages] = useState(false)
+  const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(null)
   const [messageUnread, setMessageUnread] = useState(0)
   const [messageUnreadVersion, setMessageUnreadVersion] = useState(0)
   const [messagePeer, setMessagePeer] = useState<MessagePerson | null>(null)
@@ -6798,6 +6805,28 @@ function App() {
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, [resetSessionState])
+
+  // Announce the client update once per installed build, after the first screen
+  // is ready so the card never competes with the boot splash.
+  useEffect(() => {
+    if (!tokens || booting) return
+    let active = true
+    void resolveClientVersion(desktopShell).then((version) => {
+      if (!active) return
+      const pending = pendingWhatsNewVersion(version)
+      if (pending) setWhatsNewVersion(pending)
+    })
+    return () => {
+      active = false
+    }
+  }, [booting, tokens])
+
+  const dismissWhatsNew = useCallback(() => {
+    setWhatsNewVersion((current) => {
+      if (current) markWhatsNewSeen(current)
+      return null
+    })
+  }, [])
 
   // Hold the splash until the first screen can actually be used: the library and
   // Home data are in (signed in), or the sign-in form has mounted (signed out).
@@ -8760,6 +8789,9 @@ function App() {
         theme={theme}
         tokens={tokens}
       />
+      {whatsNewVersion && (
+        <WhatsNewDialog version={whatsNewVersion} onClose={dismissWhatsNew} />
+      )}
     </>
   )
 }

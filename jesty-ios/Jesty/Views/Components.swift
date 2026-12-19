@@ -737,3 +737,219 @@ struct EmptyStateView: View {
         .frame(maxWidth: .infinity)
     }
 }
+
+// MARK: - What's new
+
+struct WhatsNewFeature: Identifiable {
+    let id: String
+    let symbol: String
+    let title: String
+    let detail: String
+
+    init(_ symbol: String, _ title: String, _ detail: String) {
+        self.id = title
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+    }
+}
+
+/// Version bookkeeping for the once-per-update welcome card. The card appears
+/// the first time a newly installed build reaches the main screen, then stays
+/// out of the way until the version changes again.
+enum WhatsNew {
+    private static let seenVersionKey = "jesty-whats-new-seen-version"
+
+    static let features: [WhatsNewFeature] = [
+        WhatsNewFeature(
+            "sparkles",
+            "Recommendations that learn your mood",
+            "Jesty follows what you play now, keeps scenes like Romanian and Latin together, and never brings back hidden artists."
+        ),
+        WhatsNewFeature(
+            "shuffle",
+            "Smoother crossfade",
+            "The next track takes over as soon as the blend starts. Skip during the fade and it moves straight to the one after."
+        ),
+        WhatsNewFeature(
+            "magnifyingglass",
+            "Faster search on mobile",
+            "Instant results even when your library has thousands of songs."
+        ),
+        WhatsNewFeature(
+            "trash",
+            "Clean up from albums",
+            "Long-press a song on your phone or right-click it on desktop to delete it."
+        ),
+    ]
+
+    static func currentVersion() -> String? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+            return nil
+        }
+        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^[vV]", with: "", options: .regularExpression)
+        guard !cleaned.isEmpty, cleaned != "0.0.0" else { return nil }
+        return cleaned
+    }
+
+    static func pendingVersion() -> String? {
+        guard let version = currentVersion() else { return nil }
+        return UserDefaults.standard.string(forKey: seenVersionKey) == version ? nil : version
+    }
+
+    static func markSeen(_ version: String) {
+        UserDefaults.standard.set(version, forKey: seenVersionKey)
+    }
+}
+
+struct WhatsNewPopup: View {
+    let version: String
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.62)
+                .ignoresSafeArea()
+                .onTapGesture(perform: onClose)
+
+            VStack(spacing: 0) {
+                header
+                featureList
+                footer
+            }
+            .background(Theme.surfaceElevated)
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .stroke(Theme.line, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.55), radius: 34, y: 16)
+            .frame(maxWidth: 380)
+            .padding(.horizontal, 22)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var header: some View {
+        ZStack(alignment: .topTrailing) {
+            LinearGradient(
+                colors: [
+                    Theme.accent.opacity(0.28),
+                    Theme.accent.opacity(0.05),
+                    Color.clear,
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(Theme.accent.opacity(0.14))
+                    JestyLogoMark()
+                        .fill(Theme.accent)
+                        .frame(width: 32, height: 32)
+                }
+                .frame(width: 58, height: 58)
+                .overlay(Circle().stroke(Theme.accent.opacity(0.3), lineWidth: 1))
+                .padding(.bottom, 2)
+
+                Text("WHAT'S NEW")
+                    .font(.caption2.weight(.bold))
+                    .tracking(1.7)
+                    .foregroundStyle(Theme.accent)
+
+                Text("Fresh in Jesty")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(Theme.text)
+
+                HStack(spacing: 7) {
+                    Text("A few new touches in this update")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.secondary)
+                    Text("v\(version)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Theme.accent.opacity(0.14), in: Capsule())
+                }
+                .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 24)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 18)
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Theme.secondary)
+                    .frame(width: 30, height: 30)
+                    .background(Theme.text.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(14)
+            .accessibilityLabel("Close what's new")
+        }
+    }
+
+    private var featureList: some View {
+        VStack(spacing: 4) {
+            ForEach(WhatsNew.features) { feature in
+                HStack(alignment: .top, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(Theme.accent.opacity(0.13))
+                        Image(systemName: feature.symbol)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .frame(width: 36, height: 36)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(feature.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                        Text(feature.detail)
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private var footer: some View {
+        Button(action: onClose) {
+            HStack(spacing: 8) {
+                Text("Start listening")
+                    .font(.subheadline.weight(.semibold))
+                Image(systemName: "arrow.right")
+                    .font(.caption.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(
+                LinearGradient(
+                    colors: [Theme.accent, Color(hex: 0xFF5B52)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .shadow(color: Theme.accent.opacity(0.3), radius: 14, y: 7)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 20)
+    }
+}

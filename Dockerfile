@@ -3,10 +3,14 @@
 # ---------- Web UI (React + Vite) ----------
 FROM node:24-alpine AS ui
 WORKDIR /ui
+# Release tags embed their version so the web client can show What's new after
+# an update; branch/SHA builds keep the dev placeholder and stay quiet.
+ARG JESTY_BUILD_VERSION=0.0.0
 COPY jesty-ui/package.json jesty-ui/package-lock.json ./
 RUN npm ci
 COPY jesty-ui/ ./
-RUN npm run build
+RUN case "$JESTY_BUILD_VERSION" in v[0-9]*) VERSION="${JESTY_BUILD_VERSION#v}" ;; *) VERSION="0.0.0" ;; esac; \
+    JESTY_VERSION_NAME="$VERSION" npm run build
 
 # ---------- API server (.NET 10) ----------
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build

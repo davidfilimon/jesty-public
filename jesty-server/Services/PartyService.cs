@@ -163,6 +163,46 @@ public sealed class PartyService(TimeProvider clock)
         }
     }
 
+    /// <summary>
+    /// Drops an account from every live party without touching the database.
+    /// Removing the host ends the party for everyone, matching a host leaving.
+    /// </summary>
+    public void RemoveUser(Guid userId)
+    {
+        lock (_membershipGate)
+        {
+            Prune();
+            foreach (var party in parties.Values.ToArray())
+            {
+                var ended = false;
+                lock (party.Gate)
+                {
+                    if (party.Ended)
+                    {
+                        continue;
+                    }
+
+                    if (party.HostUserId == userId)
+                    {
+                        party.Members.Remove(userId);
+                        party.Ended = true;
+                        ended = true;
+                    }
+                    else if (party.Members.Remove(userId))
+                    {
+                        party.UpdatedAt = clock.GetUtcNow();
+                    }
+                }
+
+                if (ended)
+                {
+                    parties.TryRemove(party.Id, out _);
+                    codes.TryRemove(party.Code, out _);
+                }
+            }
+        }
+    }
+
     public PartyState? GetCurrent(Guid userId)
     {
         lock (_membershipGate)

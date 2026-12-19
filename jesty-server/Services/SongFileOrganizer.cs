@@ -38,7 +38,8 @@ public sealed class SongFileOrganizer(
 
         try
         {
-            if (!File.Exists(source))
+            if (!File.Exists(source)
+                || (File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
             {
                 return false;
             }
@@ -50,6 +51,11 @@ public sealed class SongFileOrganizer(
             }
 
             var root = GetMusicRoot();
+            if (ContainsReparsePoint(root, directory))
+            {
+                return false;
+            }
+
             var folder = Path.GetFileName(directory);
             var albumFolder = SafeFolderName(album);
             if (albumFolder.Length == 0
@@ -178,6 +184,25 @@ public sealed class SongFileOrganizer(
         var configuredRoot = configuration["Music:Root"] ?? "music";
         return Path.TrimEndingDirectorySeparator(
             Path.GetFullPath(configuredRoot, environment.ContentRootPath));
+    }
+
+    private static bool ContainsReparsePoint(string root, string directory)
+    {
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        while (current.Length > fullRoot.Length
+            && current.StartsWith(fullRoot, StringComparison.Ordinal))
+        {
+            if (Directory.Exists(current)
+                && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            {
+                return true;
+            }
+
+            current = Path.GetDirectoryName(current) ?? fullRoot;
+        }
+
+        return false;
     }
 
     public static string SafeFolderName(string album)

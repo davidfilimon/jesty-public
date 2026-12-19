@@ -331,6 +331,51 @@ fi
 GIT_BIN="$(command -v git || true)"
 SYSTEMCTL_BIN="$(command -v systemctl || echo /usr/bin/systemctl)"
 
+# Auto-update must never execute code from a checkout the login user can edit.
+# Keep a separate root-owned clone under the app directory and build/pull only
+# from that copy. The operator's checkout is used once to seed the mirror.
+UPDATE_SOURCE=""
+if [[ "$IS_CHECKOUT" -eq 1 && -n "$GIT_BIN" ]]; then
+  UPDATE_SOURCE="$APP_DIR/update-source"
+  mkdir -p "$APP_DIR"
+  SOURCE_REAL="$(cd "$SOURCE_DIR" && pwd -P)"
+  UPDATE_REAL=""
+  if [[ -d "$UPDATE_SOURCE" ]]; then
+    UPDATE_REAL="$(cd "$UPDATE_SOURCE" && pwd -P)"
+  fi
+  SOURCE_IS_UPDATE_SOURCE=0
+  if [[ -n "$UPDATE_REAL" && ( "$SOURCE_REAL" == "$UPDATE_REAL" || "$SOURCE_REAL" == "$UPDATE_REAL"/* ) ]]; then
+    SOURCE_IS_UPDATE_SOURCE=1
+  fi
+  if [[ "$SOURCE_IS_UPDATE_SOURCE" -eq 0 ]]; then
+    echo "==> Creating the root-owned update source"
+    remote_url="$("$GIT_BIN" -c safe.directory="$CHECKOUT_ROOT" -C "$CHECKOUT_ROOT" remote get-url origin 2>/dev/null || true)"
+    [[ -n "$remote_url" ]] || remote_url="$REPO"
+    UPDATE_TMP="${UPDATE_SOURCE}.new.$$"
+    rm -rf "$UPDATE_TMP"
+    "$GIT_BIN" -c safe.directory="$CHECKOUT_ROOT" clone --quiet --no-hardlinks --branch "$BRANCH" "$CHECKOUT_ROOT" "$UPDATE_TMP"
+    "$GIT_BIN" -C "$UPDATE_TMP" remote set-url origin "$remote_url"
+    # The mirror is cloned from the local checkout so it can be created without
+    # network credentials; record the remote branch so update checks work until
+    # the first fetch contact succeeds. The clone holds only committed files.
+    "$GIT_BIN" -C "$UPDATE_TMP" update-ref "refs/remotes/origin/$BRANCH" HEAD
+    chown -R root:root "$UPDATE_TMP"
+    chmod -R go-w "$UPDATE_TMP"
+    chmod 755 "$UPDATE_TMP"
+    rm -rf "$UPDATE_SOURCE"
+    mv "$UPDATE_TMP" "$UPDATE_SOURCE"
+  fi
+  # Re-check ownership on every install; a hand-edited mirror must not stay writable.
+  chown -R root:root "$UPDATE_SOURCE"
+  chmod -R go-w "$UPDATE_SOURCE"
+  chmod 755 "$UPDATE_SOURCE"
+  SOURCE_DIR="$UPDATE_SOURCE/jesty-server"
+  CHECKOUT_ROOT="$UPDATE_SOURCE"
+  REPO_OWNER="root"
+  OWNER_HOME="/root"
+fi
+GIT_ROOT="$CHECKOUT_ROOT"
+
 shell_quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
@@ -365,8 +410,6 @@ fi
 # installer run git as the checkout owner, and the API reads the checkout as the
 # service account with HOME=$DATA_DIR, so trust it in every config that can run
 # git instead of depending on the service user owning the checkout.
-GIT_ROOT="$CHECKOUT_ROOT"
-
 ensure_safe_directory() {
   local config_file="$1"
   [[ -n "$config_file" && -n "$GIT_BIN" ]] || return 0
@@ -461,6 +504,11 @@ chmod 750 "$APP_DIR/run-server.sh"
 chmod 750 "$APP_DIR/reset-password.sh"
 chown "root:$SERVICE_USER" "$ENV_FILE"
 chmod 640 "$ENV_FILE"
+if [[ -n "$UPDATE_SOURCE" && -d "$UPDATE_SOURCE" ]]; then
+  chown -R root:root "$UPDATE_SOURCE"
+  chmod -R go-w "$UPDATE_SOURCE"
+  chmod 755 "$UPDATE_SOURCE"
+fi
 
 echo "==> Stopping any previous Jesty service"
 if command -v systemctl >/dev/null 2>&1; then

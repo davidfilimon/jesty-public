@@ -14,15 +14,18 @@ public static class ServerPairing
     private const string Prefix = "JST1.";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    private static readonly TimeSpan CodeLifetime = TimeSpan.FromHours(24);
+
     private sealed record Payload(
         [property: JsonPropertyName("u")] string Url,
         [property: JsonPropertyName("k")] string Key,
-        [property: JsonPropertyName("n")] string? Name);
+        [property: JsonPropertyName("n")] string? Name,
+        [property: JsonPropertyName("e")] DateTimeOffset ExpiresAt);
 
     public static string Create(string url, string key, string? name)
     {
         var payload = JsonSerializer.SerializeToUtf8Bytes(
-            new Payload(url.TrimEnd('/'), key, name),
+            new Payload(url.TrimEnd('/'), key, name, DateTimeOffset.UtcNow.Add(CodeLifetime)),
             JsonOptions);
         return Prefix + Convert.ToBase64String(payload)
             .TrimEnd('=')
@@ -49,8 +52,9 @@ public static class ServerPairing
             if (payload is null
                 || string.IsNullOrWhiteSpace(payload.Key)
                 || payload.Key.Length < 16
-                || !Uri.TryCreate(payload.Url, UriKind.Absolute, out var uri)
-                || uri.Scheme is not ("http" or "https"))
+                || payload.ExpiresAt <= DateTimeOffset.UtcNow
+                || !OutboundUrlPolicy.TryParsePeerUrl(payload.Url, out var uri)
+                || uri is null)
             {
                 return null;
             }

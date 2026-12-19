@@ -360,31 +360,58 @@ public sealed class MongoLogStore : BackgroundService
         // second index makes "recent errors first" queries cheap.
         var retention = TimeSpan.FromDays(Math.Max(1, options.RetentionDays));
 
-        await logCollection.Indexes.CreateManyAsync(
-            [
-                new CreateIndexModel<MongoLogDocument>(
-                    Builders<MongoLogDocument>.IndexKeys.Descending(document => document.TimestampUtc),
-                    new CreateIndexOptions { Name = "timestamp_ttl", ExpireAfter = retention }),
-                new CreateIndexModel<MongoLogDocument>(
-                    Builders<MongoLogDocument>.IndexKeys
-                        .Ascending(document => document.Level)
-                        .Descending(document => document.TimestampUtc),
-                    new CreateIndexOptions { Name = "level_timestamp" })
-            ],
+        await EnsureIndexAsync(
+            logCollection,
+            new CreateIndexModel<MongoLogDocument>(
+                Builders<MongoLogDocument>.IndexKeys.Descending(document => document.TimestampUtc),
+                new CreateIndexOptions { Name = "timestamp_ttl", ExpireAfter = retention }),
             cancellationToken);
+        await EnsureIndexAsync(
+            logCollection,
+            new CreateIndexModel<MongoLogDocument>(
+                Builders<MongoLogDocument>.IndexKeys
+                    .Ascending(document => document.Level)
+                    .Descending(document => document.TimestampUtc),
+                new CreateIndexOptions { Name = "level_timestamp" }),
+            cancellationToken);
+        await EnsureIndexAsync(
+            requestCollection,
+            new CreateIndexModel<MongoRequestLogDocument>(
+                Builders<MongoRequestLogDocument>.IndexKeys.Descending(document => document.TimestampUtc),
+                new CreateIndexOptions { Name = "timestamp_ttl", ExpireAfter = retention }),
+            cancellationToken);
+        await EnsureIndexAsync(
+            requestCollection,
+            new CreateIndexModel<MongoRequestLogDocument>(
+                Builders<MongoRequestLogDocument>.IndexKeys
+                    .Ascending(document => document.StatusCode)
+                    .Descending(document => document.TimestampUtc),
+                new CreateIndexOptions { Name = "status_timestamp" }),
+            cancellationToken);
+    }
 
-        await requestCollection.Indexes.CreateManyAsync(
-            [
-                new CreateIndexModel<MongoRequestLogDocument>(
-                    Builders<MongoRequestLogDocument>.IndexKeys.Descending(document => document.TimestampUtc),
-                    new CreateIndexOptions { Name = "timestamp_ttl", ExpireAfter = retention }),
-                new CreateIndexModel<MongoRequestLogDocument>(
-                    Builders<MongoRequestLogDocument>.IndexKeys
-                        .Ascending(document => document.StatusCode)
-                        .Descending(document => document.TimestampUtc),
-                    new CreateIndexOptions { Name = "status_timestamp" })
-            ],
-            cancellationToken);
+    private static async Task EnsureIndexAsync<T>(
+        IMongoCollection<T> collection,
+        CreateIndexModel<T> model,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await collection.Indexes.CreateOneAsync(model, cancellationToken: cancellationToken);
+        }
+        catch (MongoCommandException exception) when (
+            exception.Code is 85 or 86
+            || exception.CodeName is "IndexOptionsConflict" or "IndexKeySpecsConflict")
+        {
+            // Changing Mongo:RetentionDays changes the TTL option of the existing
+            // index. Mongo refuses to update it in place, so replace the index.
+            if (model.Options.Name is { } name)
+            {
+                await collection.Indexes.DropOneAsync(name, cancellationToken);
+            }
+
+            await collection.Indexes.CreateOneAsync(model, cancellationToken: cancellationToken);
+        }
     }
 
     private static LogFeedEntry ToEntry(MongoLogDocument document) => new(

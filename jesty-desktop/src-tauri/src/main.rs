@@ -6,6 +6,7 @@
 use include_dir::{include_dir, Dir};
 use serde_json::json;
 use std::io::{self, Read};
+use std::sync::OnceLock;
 use std::thread;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -39,22 +40,49 @@ const CONTENT_SECURITY_POLICY: &str =
 /// Used only when the user has not picked a server yet.
 const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:5080";
 
-fn default_server_script(native_media: bool) -> String {
+/// Header carrying the per-launch secret for `/__offline/*` requests.
+pub(crate) const OFFLINE_TOKEN_HEADER: &str = "X-Jesty-Offline-Token";
+/// Query parameter carrying the same secret for media GETs (`<audio>`, `<img>`)
+/// that cannot attach custom request headers.
+pub(crate) const OFFLINE_TOKEN_QUERY_PARAM: &str = "jesty_offline_token";
+
+/// A random secret generated once per launch and injected only into the Tauri
+/// webview (as `window.__JESTY_OFFLINE_TOKEN__`). It keeps other local processes
+/// and localhost tabs from calling the offline file routes unauthenticated.
+pub(crate) fn offline_token() -> &'static str {
+    static TOKEN: OnceLock<String> = OnceLock::new();
+    TOKEN.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("failed to generate the offline token");
+        let mut token = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut token, "{byte:02x}");
+        }
+        token
+    })
+}
+
+fn default_server_script(native_media: bool, offline_token: &str) -> String {
     // `__JESTY_DESKTOP__` tells the UI it runs inside the desktop shell, where the
     // session must be persisted in localStorage (sessionStorage does not survive
     // closing the window). `__JESTY_NATIVE_MEDIA__` switches the UI from the
     // webview Media Session API to the native Now Playing bridge (macOS only).
+    // `__JESTY_OFFLINE_TOKEN__` authorizes the `/__offline/*` routes.
     let native = if native_media {
         "window.__JESTY_NATIVE_MEDIA__ = true;"
     } else {
         ""
     };
+    let token = serde_json::to_string(offline_token).unwrap_or_else(|_| "\"\"".to_string());
     format!(
-        "{native} window.__JESTY_DESKTOP__ = true; try {{ if (!localStorage.getItem('jesty-server-url')) {{ localStorage.setItem('jesty-server-url', '{DEFAULT_SERVER_URL}'); }} }} catch (error) {{}}"
+        "{native} window.__JESTY_DESKTOP__ = true; window.__JESTY_OFFLINE_TOKEN__ = {token}; try {{ if (!localStorage.getItem('jesty-server-url')) {{ localStorage.setItem('jesty-server-url', '{DEFAULT_SERVER_URL}'); }} }} catch (error) {{}}"
     )
 }
 
 fn main() {
+    // Generate the secret before any loopback request handler can start.
+    let _ = offline_token();
     // macOS reopens apps that were running at logout by default. Jesty lives in the
     // tray, so that brought it back every time the laptop was signed back in even
     // though the listener never opened it. Opt out so it only starts on demand.
@@ -100,7 +128,10 @@ fn main() {
                 // reordering the play queue and the file drop zone. The UI handles
                 // drag and drop itself, so let the webview own it.
                 .disable_drag_drop_handler()
-                .initialization_script(default_server_script(cfg!(target_os = "macos")));
+                .initialization_script(default_server_script(
+                    cfg!(target_os = "macos"),
+                    offline_token(),
+                ));
 
             // Let the traffic lights float over the app's own sidebar instead of
             // drawing a system-colored title bar above it.
@@ -285,6 +316,48 @@ pub(crate) fn media_request_allowed(request: &tiny_http::Request) -> bool {
     }
 
     true
+}
+
+/// Rejects an unauthenticated `/__offline/*` request. The existing browser-origin
+/// checks still apply, and the per-launch token must arrive either in the
+/// `X-Jesty-Offline-Token` header or the `jesty_offline_token` query parameter.
+pub(crate) fn offline_request_allowed(request: &tiny_http::Request, raw_url: &str) -> bool {
+    if !media_request_allowed(request) {
+        return false;
+    }
+    let header_token = request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv(OFFLINE_TOKEN_HEADER))
+        .map(|header| header.value.as_str());
+    let query_token = offline::query_param(raw_url, OFFLINE_TOKEN_QUERY_PARAM);
+    offline_token_matches(header_token, query_token.as_deref(), offline_token())
+}
+
+pub(crate) fn offline_token_matches(
+    header: Option<&str>,
+    query: Option<&str>,
+    expected: &str,
+) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    let header_ok = header.is_some_and(|value| constant_time_eq(value.trim(), expected));
+    let query_ok = query.is_some_and(|value| constant_time_eq(value, expected));
+    header_ok || query_ok
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
 }
 
 /// Syncs native macOS media command state (next/previous, like, shuffle) from
@@ -539,7 +612,13 @@ fn index_asset() -> (Vec<u8>, &'static str) {
 }
 
 pub(crate) fn mime_for(path: &str) -> &'static str {
-    match path.rsplit('.').next().unwrap_or("") {
+    match path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "html" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -560,5 +639,39 @@ pub(crate) fn mime_for(path: &str) -> &'static str {
         "ttf" => "font/ttf",
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_token_is_required() {
+        let expected = "a".repeat(64);
+        assert!(offline_token_matches(Some(&expected), None, &expected));
+        assert!(offline_token_matches(None, Some(&expected), &expected));
+        assert!(!offline_token_matches(None, None, &expected));
+        assert!(!offline_token_matches(Some("wrong"), None, &expected));
+        assert!(!offline_token_matches(
+            None,
+            Some(&expected[..32]),
+            &expected
+        ));
+        assert!(!offline_token_matches(Some(""), Some(""), ""));
+    }
+
+    #[test]
+    fn offline_token_has_high_entropy() {
+        let token = offline_token();
+        assert_eq!(token.len(), 64);
+        assert!(token.chars().all(|character| character.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn initialization_script_exposes_the_offline_token() {
+        let script = default_server_script(false, "deadbeef");
+        assert!(script.contains("window.__JESTY_DESKTOP__ = true;"));
+        assert!(script.contains("window.__JESTY_OFFLINE_TOKEN__ = \"deadbeef\";"));
     }
 }

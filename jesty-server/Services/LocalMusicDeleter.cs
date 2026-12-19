@@ -11,6 +11,19 @@ public sealed class LocalMusicDeleter(
 {
     public async Task<bool> DeleteAsync(Guid songId, CancellationToken cancellationToken = default)
     {
+        await LibrarySync.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await DeleteLockedAsync(songId, cancellationToken);
+        }
+        finally
+        {
+            LibrarySync.Gate.Release();
+        }
+    }
+
+    private async Task<bool> DeleteLockedAsync(Guid songId, CancellationToken cancellationToken)
+    {
         var song = await database.Songs
             .SingleOrDefaultAsync(item => item.Id == songId, cancellationToken);
         if (song is null)
@@ -111,6 +124,12 @@ public sealed class LocalMusicDeleter(
             {
                 return false;
             }
+        }
+
+        if (File.Exists(filePath)
+            && (File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+        {
+            return false;
         }
 
         return segments.Length > 0;

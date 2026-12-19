@@ -19,6 +19,7 @@ const metaKey = 'jesty-offline-v1'
 const audioCacheName = 'jesty-offline-audio'
 
 export interface OfflinePlaylist {
+  userId?: string
   server: string
   id: string
   name: string
@@ -40,6 +41,55 @@ interface OfflineDocument {
 }
 
 const memoryUrls = new Map<string, string>()
+let offlineAccountId: string | null = readStoredAccountId()
+
+/** Keeps downloaded playlists private to the signed-in account on this browser. */
+export function setOfflineAccount(userId: string | null): void {
+  offlineAccountId = userId?.trim() || null
+}
+
+function readStoredAccountId(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = localStorage.getItem('jesty-session') ?? sessionStorage.getItem('jesty-session')
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { userId?: unknown }
+    return typeof parsed.userId === 'string' && parsed.userId.trim()
+      ? parsed.userId.trim()
+      : null
+  } catch {
+    return null
+  }
+}
+
+function currentAccountId(): string | null {
+  return offlineAccountId
+}
+
+interface DesktopWindow extends Window {
+  __JESTY_OFFLINE_TOKEN__?: string
+}
+
+function offlineToken(): string | null {
+  if (typeof window === 'undefined') return null
+  const token = (window as DesktopWindow).__JESTY_OFFLINE_TOKEN__
+  return typeof token === 'string' && token.trim() ? token.trim() : null
+}
+
+/** Adds the per-launch desktop token to `/__offline/*` requests. */
+function offlineUrl(path: string, params?: Record<string, string>): string {
+  const search = new URLSearchParams(params)
+  const token = offlineToken()
+  if (token) search.set('jesty_offline_token', token)
+  const query = search.toString()
+  if (!query) return path
+  return `${path}${path.includes('?') ? '&' : '?'}${query}`
+}
+
+function offlineHeaders(headers: Record<string, string> = {}): Record<string, string> {
+  const token = offlineToken()
+  return token ? { ...headers, 'X-Jesty-Offline-Token': token } : headers
+}
 
 function isDesktopShell(): boolean {
   if (typeof window === 'undefined') return false
@@ -93,19 +143,23 @@ function writeDocument(document: OfflineDocument): void {
   }
 }
 
-function recordKey(server: string, playlistId: string): string {
-  return `${server}|${playlistId}`
+function recordKey(accountId: string, server: string, playlistId: string): string {
+  return `${accountId}|${server}|${playlistId}`
 }
 
 export function getOfflinePlaylists(): OfflinePlaylist[] {
+  const account = currentAccountId()
+  if (!account) return []
   const server = currentServerKey()
   return Object.values(readDocument().playlists)
-    .filter((playlist) => playlist.server === server)
+    .filter((playlist) => playlist.userId === account && playlist.server === server)
     .sort((left, right) => right.savedAt.localeCompare(left.savedAt))
 }
 
 export function getOfflinePlaylist(playlistId: string): OfflinePlaylist | null {
-  return readDocument().playlists[recordKey(currentServerKey(), playlistId)] ?? null
+  const account = currentAccountId()
+  if (!account) return null
+  return readDocument().playlists[recordKey(account, currentServerKey(), playlistId)] ?? null
 }
 
 /**
@@ -159,7 +213,10 @@ export function isSongDownloaded(songId: string): boolean {
 }
 
 export function saveOfflinePlaylist(playlist: PlaylistDetails, songs: Song[]): OfflinePlaylist {
+  const account = currentAccountId()
+  if (!account) throw new Error('Sign in to keep playlists offline.')
   const record: OfflinePlaylist = {
+    userId: account,
     server: currentServerKey(),
     id: playlist.id,
     name: playlist.name,
@@ -170,7 +227,7 @@ export function saveOfflinePlaylist(playlist: PlaylistDetails, songs: Song[]): O
     songs,
   }
   const document = readDocument()
-  document.playlists[recordKey(record.server, record.id)] = record
+  document.playlists[recordKey(account, record.server, record.id)] = record
   writeDocument(document)
   return record
 }
@@ -182,8 +239,10 @@ export function saveOfflinePlaylist(playlist: PlaylistDetails, songs: Song[]): O
  * the caller can delete their audio.
  */
 export function updateOfflinePlaylist(playlist: PlaylistDetails, songs: Song[]): string[] {
+  const account = currentAccountId()
+  if (!account) return []
   const document = readDocument()
-  const key = recordKey(currentServerKey(), playlist.id)
+  const key = recordKey(account, currentServerKey(), playlist.id)
   const existing = document.playlists[key]
   if (!existing) return []
 
@@ -199,13 +258,21 @@ export function updateOfflinePlaylist(playlist: PlaylistDetails, songs: Song[]):
   writeDocument(document)
 
   const stillNeeded = new Set(
-    Object.values(readDocument().playlists).flatMap((entry) => entry.songs.map((song) => song.id)))
+    Object.values(readDocument().playlists)
+      .filter((entry) => entry.userId === account && entry.server === existing.server)
+      .flatMap((entry) => entry.songs.map((song) => song.id)))
   return [...previousIds].filter((id) => !stillNeeded.has(id))
 }
 
-function otherPlaylistsUsing(songIds: Set<string>, excludingPlaylistId: string): Set<string> {
+function otherPlaylistsUsing(
+  songIds: Set<string>,
+  excludingPlaylistId: string,
+  account: string,
+  server: string,
+): Set<string> {
   const stillNeeded = new Set<string>()
   for (const playlist of Object.values(readDocument().playlists)) {
+    if (playlist.userId !== account || playlist.server !== server) continue
     if (playlist.id === excludingPlaylistId) continue
     for (const song of playlist.songs) {
       if (songIds.has(song.id)) stillNeeded.add(song.id)
@@ -216,33 +283,40 @@ function otherPlaylistsUsing(songIds: Set<string>, excludingPlaylistId: string):
 
 /** Forgets a playlist and deletes the tracks no other download still needs. */
 export async function removeOfflinePlaylist(playlistId: string): Promise<void> {
+  const account = currentAccountId()
+  if (!account) return
+  const server = currentServerKey()
   const document = readDocument()
-  const record = document.playlists[recordKey(currentServerKey(), playlistId)]
+  const key = recordKey(account, server, playlistId)
+  const record = document.playlists[key]
   if (!record) return
 
-  delete document.playlists[recordKey(currentServerKey(), playlistId)]
+  delete document.playlists[key]
   writeDocument(document)
 
   const songIds = new Set(record.songs.map((song) => song.id))
-  const stillNeeded = otherPlaylistsUsing(songIds, playlistId)
+  const stillNeeded = otherPlaylistsUsing(songIds, playlistId, account, server)
   const removable = [...songIds].filter((id) => !stillNeeded.has(id))
   await deleteOfflineSongs(removable)
 }
 
 export async function clearOfflineDownloads(): Promise<void> {
+  const account = currentAccountId()
+  if (!account) return
   const document = readDocument()
   const server = currentServerKey()
   const removedSongs = new Set<string>()
   for (const [key, playlist] of Object.entries(document.playlists)) {
-    if (playlist.server !== server) continue
+    if (playlist.userId !== account || playlist.server !== server) continue
     for (const song of playlist.songs) removedSongs.add(song.id)
     delete document.playlists[key]
   }
   writeDocument(document)
 
-  // A song kept by another server's download must stay on disk.
+  // A song kept by another playlist of this account must stay on disk.
   const stillNeeded = new Set<string>()
   for (const playlist of Object.values(document.playlists)) {
+    if (playlist.userId !== account || playlist.server !== server) continue
     for (const song of playlist.songs) stillNeeded.add(song.id)
   }
   const removable = [...removedSongs].filter((id) => !stillNeeded.has(id))
@@ -250,7 +324,8 @@ export async function clearOfflineDownloads(): Promise<void> {
 }
 
 function audioKey(songId: string): string {
-  return `song:${songId}`
+  const account = currentAccountId() ?? ''
+  return `song:${account}|${currentServerKey()}|${songId}`
 }
 
 async function bridgeError(response: Response): Promise<Error> {
@@ -268,10 +343,10 @@ export async function saveOfflineSong(song: Song, blob: Blob): Promise<void> {
   if (usesDiskStorage()) {
     const name = fileNameFor(song)
     const response = await fetch(
-      `/__offline/songs/${encodeURIComponent(song.id)}?name=${encodeURIComponent(name)}`,
+      offlineUrl(`/__offline/songs/${encodeURIComponent(song.id)}`, { name }),
       {
         method: 'POST',
-        headers: { 'Content-Type': blob.type || 'application/octet-stream' },
+        headers: offlineHeaders({ 'Content-Type': blob.type || 'application/octet-stream' }),
         body: blob,
       },
     )
@@ -281,56 +356,64 @@ export async function saveOfflineSong(song: Song, blob: Blob): Promise<void> {
 
   // Browsers without a secure context have no Cache Storage at all. Throwing
   // here aborts the download instead of marking an empty playlist as saved.
+  const cacheKey = audioKey(song.id)
   await writeBlobToDisk(
     audioCacheName,
-    audioKey(song.id),
+    cacheKey,
     blob,
     blob.type || 'application/octet-stream',
   )
-  const existing = memoryUrls.get(song.id)
+  const existing = memoryUrls.get(cacheKey)
   if (existing) URL.revokeObjectURL(existing)
-  memoryUrls.set(song.id, URL.createObjectURL(blob))
+  memoryUrls.set(cacheKey, URL.createObjectURL(blob))
 }
 
 /** A playable URL for a downloaded track, or null when it is not on this device. */
 export async function offlineSongUrl(songId: string): Promise<string | null> {
   if (usesDiskStorage()) {
     try {
-      const response = await fetch(`/__offline/songs/${encodeURIComponent(songId)}`, {
+      const url = offlineUrl(`/__offline/songs/${encodeURIComponent(songId)}`)
+      const response = await fetch(url, {
         method: 'HEAD',
+        headers: offlineHeaders(),
       })
-      return response.ok ? `/__offline/songs/${encodeURIComponent(songId)}` : null
+      return response.ok ? url : null
     } catch {
       return null
     }
   }
 
-  const cached = memoryUrls.get(songId)
+  const cacheKey = audioKey(songId)
+  const cached = memoryUrls.get(cacheKey)
   if (cached) return cached
 
-  const blob = await readImageFromDisk(audioCacheName, audioKey(songId))
+  const blob = await readImageFromDisk(audioCacheName, cacheKey)
   if (!blob || blob.size === 0) return null
   const url = URL.createObjectURL(blob)
-  memoryUrls.set(songId, url)
+  memoryUrls.set(cacheKey, url)
   return url
 }
 
 export async function deleteOfflineSong(songId: string): Promise<void> {
-  const cached = memoryUrls.get(songId)
+  const cacheKey = audioKey(songId)
+  const cached = memoryUrls.get(cacheKey)
   if (cached) {
     URL.revokeObjectURL(cached)
-    memoryUrls.delete(songId)
+    memoryUrls.delete(cacheKey)
   }
 
   if (usesDiskStorage()) {
     try {
-      await fetch(`/__offline/songs/${encodeURIComponent(songId)}`, { method: 'DELETE' })
+      await fetch(offlineUrl(`/__offline/songs/${encodeURIComponent(songId)}`), {
+        method: 'DELETE',
+        headers: offlineHeaders(),
+      })
     } catch {
       // The index is the source of truth; a missed delete only wastes space.
     }
     return
   }
-  await removeImageFromDisk(audioCacheName, audioKey(songId))
+  await removeImageFromDisk(audioCacheName, cacheKey)
 }
 
 export async function deleteOfflineSongs(songIds: Iterable<string>): Promise<void> {
@@ -342,7 +425,9 @@ export async function getOfflineStorage(): Promise<OfflineStorageInfo> {
     return { configurable: false, location: null, defaultLocation: null }
   }
   try {
-    const response = await fetch('/__offline/config', { headers: { Accept: 'application/json' } })
+    const response = await fetch(offlineUrl('/__offline/config'), {
+      headers: offlineHeaders({ Accept: 'application/json' }),
+    })
     if (!response.ok) throw new Error('unavailable')
     const body = (await response.json()) as Partial<OfflineStorageInfo> & {
       configurable?: boolean
@@ -358,9 +443,9 @@ export async function getOfflineStorage(): Promise<OfflineStorageInfo> {
 }
 
 export async function setOfflineStorage(location: string): Promise<OfflineStorageInfo> {
-  const response = await fetch('/__offline/config', {
+  const response = await fetch(offlineUrl('/__offline/config'), {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers: offlineHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ location }),
   })
   if (!response.ok) throw await bridgeError(response)
@@ -380,7 +465,7 @@ export async function setOfflineStorage(location: string): Promise<OfflineStorag
 export async function offlineUsageBytes(): Promise<number> {
   if (usesDiskStorage()) {
     try {
-      const response = await fetch('/__offline/usage')
+      const response = await fetch(offlineUrl('/__offline/usage'), { headers: offlineHeaders() })
       if (response.ok) {
         const body = (await response.json()) as { bytes?: number }
         if (typeof body.bytes === 'number') return body.bytes

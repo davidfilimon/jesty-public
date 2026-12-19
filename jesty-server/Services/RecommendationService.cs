@@ -74,13 +74,13 @@ public sealed class RecommendationService(
 
         var now = DateTimeOffset.UtcNow;
         var sessionId = context?.SessionId;
-        // A client replaying the same song within seconds (reconnects, double clicks) counts
-        // once, but the same track in a new listening session is a new play.
+        // A client replaying the same song within seconds (reconnects, double clicks)
+        // counts once. The session id comes from the client, so it must not be the
+        // thing that unlocks a replay burst inside the same 20 seconds.
         var recentlyRecorded = await database.PlayEvents.AnyAsync(
             play => play.UserId == userId
                 && play.SongId == songId
-                && play.PlayedAt > now.AddSeconds(-20)
-                && (sessionId == null || play.SessionId == null || play.SessionId == sessionId),
+                && play.PlayedAt > now.AddSeconds(-20),
             cancellationToken);
         if (recentlyRecorded)
         {

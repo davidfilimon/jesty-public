@@ -17,6 +17,7 @@ import {
   isSongDownloaded,
   removeOfflinePlaylist,
   saveOfflinePlaylist,
+  setOfflineAccount,
   saveOfflineSong,
   updateOfflinePlaylist,
   type OfflinePlaylist,
@@ -58,6 +59,11 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
   }, [])
 
   useEffect(() => () => abortRef.current?.abort(), [])
+
+  useEffect(() => {
+    setOfflineAccount(tokens?.userId ?? null)
+    refresh()
+  }, [tokens?.userId, refresh])
 
   /** Fetches the given tracks, skipping the ones another download already keeps. */
   const downloadSongs = useCallback(async (

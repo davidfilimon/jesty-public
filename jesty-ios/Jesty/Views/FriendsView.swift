@@ -18,8 +18,8 @@ private enum ChatRoute: Identifiable {
 struct FriendsView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var messages: MessagesStore
+    @EnvironmentObject private var store: FriendsStore
     @ObservedObject private var push = PushRegistration.shared
-    @StateObject private var store = FriendsStore()
     @State private var selected: ActivityUser?
     @State private var chatRoute: ChatRoute?
 

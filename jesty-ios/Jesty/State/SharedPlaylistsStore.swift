@@ -11,6 +11,19 @@ final class SharedPlaylistsStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var notice: String?
 
+    private var generation = 0
+
+    /// Clears account-scoped state without touching the server, used on sign-out.
+    func reset() {
+        generation &+= 1
+        playlists = []
+        details = [:]
+        loading = false
+        loadingDetails = nil
+        errorMessage = nil
+        notice = nil
+    }
+
     /// Playlists still worth showing in the lists; "Not for me" hides them
     /// until the server offers them again.
     var visiblePlaylists: [SharedPlaylistInfo] {
@@ -22,34 +35,50 @@ final class SharedPlaylistsStore: ObservableObject {
     }
 
     func load(session: Session) async {
-        guard let api = session.api, let token = session.tokens?.accessToken else { return }
+        guard session.api != nil, session.tokens != nil else { return }
+        let generationAtStart = generation
         loading = true
-        defer { loading = false }
+        defer { if generationAtStart == generation { loading = false } }
         do {
-            playlists = try await api.sharedPlaylists(token: token)
+            let result = try await session.authorized { api, token in
+                try await api.sharedPlaylists(token: token)
+            }
+            guard generationAtStart == generation else { return }
+            playlists = result
             errorMessage = nil
         } catch {
+            guard generationAtStart == generation else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func loadDetails(_ id: UUID, session: Session) async {
-        guard let api = session.api, let token = session.tokens?.accessToken else { return }
+        guard session.api != nil, session.tokens != nil else { return }
+        let generationAtStart = generation
         loadingDetails = id
-        defer { if loadingDetails == id { loadingDetails = nil } }
+        defer { if generationAtStart == generation, loadingDetails == id { loadingDetails = nil } }
         do {
-            details[id] = try await api.sharedPlaylist(id: id, token: token)
+            let detail = try await session.authorized { api, token in
+                try await api.sharedPlaylist(id: id, token: token)
+            }
+            guard generationAtStart == generation else { return }
+            details[id] = detail
             errorMessage = nil
         } catch {
+            guard generationAtStart == generation else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     /// Copies the playlist and returns a summary so the caller can open it.
     func add(_ id: UUID, session: Session) async -> PlaylistSummary? {
-        guard let api = session.api, let token = session.tokens?.accessToken else { return nil }
+        guard session.api != nil, session.tokens != nil else { return nil }
+        let generationAtStart = generation
         do {
-            let result = try await api.importSharedPlaylist(id: id, token: token)
+            let result = try await session.authorized { api, token in
+                try await api.importSharedPlaylist(id: id, token: token)
+            }
+            guard generationAtStart == generation else { return nil }
             apply(id, imported: true, localPlaylistId: result.playlistId, dismissed: false)
             notice = "Added \(result.name) to your playlists."
             return PlaylistSummary(
@@ -65,29 +94,41 @@ final class SharedPlaylistsStore: ObservableObject {
                 isPublic: true
             )
         } catch {
-            errorMessage = error.localizedDescription
+            if generationAtStart == generation {
+                errorMessage = error.localizedDescription
+            }
             return nil
         }
     }
 
     func dismiss(_ id: UUID, session: Session) async {
-        guard let api = session.api, let token = session.tokens?.accessToken else { return }
+        guard session.api != nil, session.tokens != nil else { return }
+        let generationAtStart = generation
         do {
-            try await api.dismissSharedPlaylist(id: id, token: token)
+            try await session.authorized { api, token in
+                try await api.dismissSharedPlaylist(id: id, token: token)
+            }
+            guard generationAtStart == generation else { return }
             apply(id, imported: current(id)?.imported ?? false, localPlaylistId: current(id)?.localPlaylistId, dismissed: true)
             errorMessage = nil
         } catch {
+            guard generationAtStart == generation else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func restore(_ id: UUID, session: Session) async {
-        guard let api = session.api, let token = session.tokens?.accessToken else { return }
+        guard session.api != nil, session.tokens != nil else { return }
+        let generationAtStart = generation
         do {
-            try await api.restoreSharedPlaylist(id: id, token: token)
+            try await session.authorized { api, token in
+                try await api.restoreSharedPlaylist(id: id, token: token)
+            }
+            guard generationAtStart == generation else { return }
             apply(id, imported: current(id)?.imported ?? false, localPlaylistId: current(id)?.localPlaylistId, dismissed: false)
             errorMessage = nil
         } catch {
+            guard generationAtStart == generation else { return }
             errorMessage = error.localizedDescription
         }
     }

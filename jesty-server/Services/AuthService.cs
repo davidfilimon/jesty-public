@@ -23,7 +23,8 @@ public sealed class AuthService(
     MusicDbContext database,
     IConfiguration configuration,
     IPasswordHasher<UserAccount> passwordHasher,
-    PresenceTracker presence)
+    PresenceTracker presence,
+    PartyService? parties = null)
 {
     private static readonly TimeSpan AccessTokenLifetime = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(90);
@@ -39,6 +40,15 @@ public sealed class AuthService(
     // the very first one (the owner), then writes. Two concurrent sign-ups must not
     // interleave, or they can exceed MaxUses or both become the owner.
     private static readonly SemaphoreSlim RegistrationGate = new(1, 1);
+
+    // Rotation compares the token row and then writes the replacement. Serializing
+    // refreshes inside this process (plus a conditional database update where the
+    // provider supports it) keeps two concurrent requests from both winning.
+    private static readonly SemaphoreSlim RefreshGate = new(1, 1);
+
+    // Deleting the last administrator checks the remaining count before removing
+    // the row; two concurrent deletes must not both pass the check.
+    private static readonly SemaphoreSlim AccountDeleteGate = new(1, 1);
 
     // Ambiguous characters (I, O, 0, 1) are left out so codes are easy to read aloud.
     private const string InviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -273,29 +283,38 @@ public sealed class AuthService(
         Guid userId,
         CancellationToken cancellationToken = default)
     {
-        var user = await database.Users.SingleOrDefaultAsync(
-            candidate => candidate.Id == userId,
-            cancellationToken);
-        if (user is null)
+        await AccountDeleteGate.WaitAsync(cancellationToken);
+        try
         {
-            return AccountDeletionResult.NotFound;
-        }
-
-        if (user.Role == UserRoles.Admin)
-        {
-            var hasAnotherAdmin = await database.Users.AnyAsync(
-                candidate => candidate.Id != userId && candidate.Role == UserRoles.Admin,
+            var user = await database.Users.SingleOrDefaultAsync(
+                candidate => candidate.Id == userId,
                 cancellationToken);
-            if (!hasAnotherAdmin)
+            if (user is null)
             {
-                return AccountDeletionResult.LastAdmin;
+                return AccountDeletionResult.NotFound;
             }
-        }
 
-        database.Users.Remove(user);
-        await database.SaveChangesAsync(cancellationToken);
-        presence.Remove(userId);
-        return AccountDeletionResult.Deleted;
+            if (user.Role == UserRoles.Admin)
+            {
+                var hasAnotherAdmin = await database.Users.AnyAsync(
+                    candidate => candidate.Id != userId && candidate.Role == UserRoles.Admin,
+                    cancellationToken);
+                if (!hasAnotherAdmin)
+                {
+                    return AccountDeletionResult.LastAdmin;
+                }
+            }
+
+            database.Users.Remove(user);
+            await database.SaveChangesAsync(cancellationToken);
+            presence.Remove(userId);
+            parties?.RemoveUser(userId);
+            return AccountDeletionResult.Deleted;
+        }
+        finally
+        {
+            AccountDeleteGate.Release();
+        }
     }
 
     public async Task<bool> SetAvatarAsync(
@@ -414,11 +433,16 @@ public sealed class AuthService(
         user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
         var now = DateTimeOffset.UtcNow;
         var activeTokens = await database.RefreshTokens
-            .Where(token => token.UserId == userId && token.RevokedAt == null)
+            .Where(token => token.UserId == userId
+                && (token.RevokedAt == null || token.GraceUsedAt == null))
             .ToArrayAsync(cancellationToken);
         foreach (var activeToken in activeTokens)
         {
-            activeToken.RevokedAt = now;
+            // Mark a rotated token's grace window as consumed too, otherwise a
+            // recently rotated token could still be replayed inside the 60s grace
+            // window after the password changed.
+            activeToken.RevokedAt ??= now;
+            activeToken.GraceUsedAt ??= now;
         }
 
         var (refreshToken, plainRefreshToken) = CreateRefreshToken(
@@ -488,9 +512,10 @@ public sealed class AuthService(
         }
 
         var now = DateTimeOffset.UtcNow;
-        foreach (var token in tokens.Where(token => token.RevokedAt is null))
+        foreach (var token in tokens)
         {
-            token.RevokedAt = now;
+            token.RevokedAt ??= now;
+            token.GraceUsedAt ??= now;
         }
 
         await database.SaveChangesAsync(cancellationToken);
@@ -628,60 +653,111 @@ public sealed class AuthService(
             return null;
         }
 
-        var hash = HashToken(request.RefreshToken);
-        var storedToken = await database.RefreshTokens
-            .Include(token => token.User)
-            .SingleOrDefaultAsync(token => token.TokenHash == hash, cancellationToken);
-        if (storedToken is null)
+        await RefreshGate.WaitAsync(cancellationToken);
+        try
         {
-            return null;
-        }
-
-        if (storedToken.RevokedAt is not null)
-        {
-            var now = DateTimeOffset.UtcNow;
-            if (storedToken.ReplacedById is not null
-                && storedToken.GraceUsedAt is null
-                && now - storedToken.RevokedAt.Value <= RefreshReuseGrace)
+            var hash = HashToken(request.RefreshToken);
+            var storedToken = await database.RefreshTokens
+                .Include(token => token.User)
+                .SingleOrDefaultAsync(token => token.TokenHash == hash, cancellationToken);
+            if (storedToken is null)
             {
-                // Two tabs can refresh at the same instant and one still holds the
-                // pair the other just rotated, so the first replay gets a pair.
-                storedToken.GraceUsedAt = now;
-                var (graceToken, plainGraceToken) = CreateRefreshToken(
-                    storedToken.UserId,
-                    sessionId: storedToken.SessionId,
-                    clientId: request.ClientId ?? storedToken.ClientId,
-                    deviceName: request.DeviceName ?? storedToken.DeviceName);
-                database.RefreshTokens.Add(graceToken);
-                await database.SaveChangesAsync(cancellationToken);
-                return CreateTokenResponse(storedToken.User, graceToken, plainGraceToken);
+                return null;
             }
 
-            // A replay outside the grace window (or a second replay of the same
-            // token) is stale, not proof of theft: reject only this request. The
-            // active tokens used to be revoked here, which signed out every tab,
-            // phone and desktop window as soon as one client woke up holding a
-            // token the server had already rotated.
-            return null;
-        }
+            var now = DateTimeOffset.UtcNow;
+            if (storedToken.ExpiresAt <= now
+                || (storedToken.User.LockoutEnd is { } lockoutEnd && lockoutEnd > now))
+            {
+                return null;
+            }
 
-        if (storedToken.ExpiresAt <= DateTimeOffset.UtcNow)
+            if (storedToken.RevokedAt is not null)
+            {
+                if (storedToken.ReplacedById is not null
+                    && storedToken.GraceUsedAt is null
+                    && now - storedToken.RevokedAt.Value <= RefreshReuseGrace)
+                {
+                    // Two tabs can refresh at the same instant and one still holds the
+                    // pair the other just rotated, so the first replay gets a pair.
+                    // The conditional update is the claim: only one request can consume
+                    // the grace window, even with more than one server process.
+                    if (database.Database.IsRelational())
+                    {
+                        var claimed = await database.RefreshTokens
+                            .Where(token => token.Id == storedToken.Id
+                                && token.ReplacedById != null
+                                && token.GraceUsedAt == null
+                                && token.RevokedAt != null)
+                            .ExecuteUpdateAsync(
+                                setters => setters.SetProperty(token => token.GraceUsedAt, now),
+                                cancellationToken);
+                        if (claimed == 0)
+                        {
+                            return null;
+                        }
+                    }
+                    else
+                    {
+                        storedToken.GraceUsedAt = now;
+                    }
+
+                    var (graceToken, plainGraceToken) = CreateRefreshToken(
+                        storedToken.UserId,
+                        sessionId: storedToken.SessionId,
+                        clientId: request.ClientId ?? storedToken.ClientId,
+                        deviceName: request.DeviceName ?? storedToken.DeviceName);
+                    database.RefreshTokens.Add(graceToken);
+                    await database.SaveChangesAsync(cancellationToken);
+                    return CreateTokenResponse(storedToken.User, graceToken, plainGraceToken);
+                }
+
+                // A replay outside the grace window (or a second replay of the same
+                // token) is stale, not proof of theft: reject only this request. The
+                // active tokens used to be revoked here, which signed out every tab,
+                // phone and desktop window as soon as one client woke up holding a
+                // token the server had already rotated.
+                return null;
+            }
+
+            var (replacement, plainRefreshToken) = CreateRefreshToken(
+                storedToken.UserId,
+                sessionId: storedToken.SessionId,
+                clientId: request.ClientId ?? storedToken.ClientId,
+                deviceName: request.DeviceName ?? storedToken.DeviceName);
+            if (database.Database.IsRelational())
+            {
+                var claimed = await database.RefreshTokens
+                    .Where(token => token.Id == storedToken.Id
+                        && token.RevokedAt == null
+                        && token.ExpiresAt > now)
+                    .ExecuteUpdateAsync(
+                        setters => setters
+                            .SetProperty(token => token.RevokedAt, now)
+                            .SetProperty(token => token.LastSeenAt, now)
+                            .SetProperty(token => token.ReplacedById, replacement.Id),
+                        cancellationToken);
+                if (claimed == 0)
+                {
+                    return null;
+                }
+            }
+            else
+            {
+                storedToken.RevokedAt = now;
+                storedToken.LastSeenAt = now;
+                storedToken.ReplacedById = replacement.Id;
+            }
+
+            database.RefreshTokens.Add(replacement);
+            await database.SaveChangesAsync(cancellationToken);
+
+            return CreateTokenResponse(storedToken.User, replacement, plainRefreshToken);
+        }
+        finally
         {
-            return null;
+            RefreshGate.Release();
         }
-
-        var (replacement, plainRefreshToken) = CreateRefreshToken(
-            storedToken.UserId,
-            sessionId: storedToken.SessionId,
-            clientId: request.ClientId ?? storedToken.ClientId,
-            deviceName: request.DeviceName ?? storedToken.DeviceName);
-        storedToken.RevokedAt = DateTimeOffset.UtcNow;
-        storedToken.LastSeenAt = storedToken.RevokedAt;
-        storedToken.ReplacedById = replacement.Id;
-        database.RefreshTokens.Add(replacement);
-        await database.SaveChangesAsync(cancellationToken);
-
-        return CreateTokenResponse(storedToken.User, replacement, plainRefreshToken);
     }
 
     public async Task RevokeRefreshTokenAsync(
@@ -697,12 +773,31 @@ public sealed class AuthService(
         var token = await database.RefreshTokens.SingleOrDefaultAsync(
             item => item.TokenHash == hash,
             cancellationToken);
-        if (token is null || token.RevokedAt is not null)
+        if (token is null)
         {
             return;
         }
 
-        token.RevokedAt = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        var sessionTokens = await database.RefreshTokens
+            .Where(item => item.UserId == token.UserId && item.SessionId == token.SessionId)
+            .ToArrayAsync(cancellationToken);
+        foreach (var sessionToken in sessionTokens)
+        {
+            // Block the reuse grace window for the whole session; otherwise a token
+            // rotated moments before logout could still mint a new pair.
+            sessionToken.GraceUsedAt ??= now;
+            if (token.RevokedAt is null)
+            {
+                sessionToken.RevokedAt ??= now;
+            }
+        }
+
+        if (token.RevokedAt is null)
+        {
+            token.RevokedAt = now;
+        }
+
         await database.SaveChangesAsync(cancellationToken);
     }
 

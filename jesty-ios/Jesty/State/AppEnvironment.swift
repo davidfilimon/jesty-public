@@ -17,6 +17,7 @@ final class AppEnvironment {
     let party = PartyStore()
     let similar = SimilarStore()
     let messages = MessagesStore()
+    let friends = FriendsStore()
     let share = ShareCoordinator()
 
     private init() {}

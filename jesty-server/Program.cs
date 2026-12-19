@@ -153,6 +153,10 @@ builder.Services.AddHttpClient("deezer", client =>
     client.BaseAddress = new Uri("https://api.deezer.com");
     client.Timeout = TimeSpan.FromSeconds(10);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    ConnectCallback = OutboundUrlPolicy.ConnectPublicAsync
 });
 
 builder.Services.AddHttpClient("wikidata", client =>
@@ -167,6 +171,12 @@ builder.Services.AddHttpClient(nameof(ServerSyncService), client =>
 {
     client.Timeout = TimeSpan.FromMinutes(10);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    // A peer URL is admin-supplied, but a redirect must never carry the sync key
+    // to another host or reach an internal address.
+    AllowAutoRedirect = false,
+    ConnectCallback = OutboundUrlPolicy.ConnectPublicAsync
 });
 builder.Services.AddHttpClient("apns", client =>
 {
@@ -431,6 +441,20 @@ app.Use(async (context, next) =>
     headers["X-Content-Type-Options"] = "nosniff";
     headers["X-Frame-Options"] = "DENY";
     headers["Referrer-Policy"] = "no-referrer";
+    headers["Content-Security-Policy"] =
+        "default-src 'self'; "
+        + "script-src 'self'; "
+        + "style-src 'self' 'unsafe-inline'; "
+        + "img-src 'self' data: blob: https:; "
+        + "media-src 'self' blob: http: https:; "
+        + "connect-src 'self'; "
+        + "font-src 'self' data:; "
+        + "worker-src 'self' blob:; "
+        + "manifest-src 'self'; "
+        + "frame-ancestors 'none'; "
+        + "base-uri 'self'; "
+        + "form-action 'self'; "
+        + "object-src 'none'";
     if (context.Request.Path.StartsWithSegments("/api")
         && !context.Request.Path.Value!.EndsWith("/stream", StringComparison.Ordinal))
     {
@@ -830,10 +854,9 @@ app.MapPost("/api/sync/peers", async (
     CancellationToken cancellationToken) =>
 {
     var raw = (request.Url ?? string.Empty).Trim().TrimEnd('/');
-    if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)
-        || uri.Scheme is not ("http" or "https"))
+    if (!OutboundUrlPolicy.TryParsePeerUrl(raw, out var uri) || uri is null)
     {
-        return Results.BadRequest(new { error = "Enter the other server's address, for example https://music.example.com." });
+        return Results.BadRequest(new { error = "Enter another server's public address, for example https://music.example.com." });
     }
 
     var key = (request.Key ?? string.Empty).Trim();
@@ -999,11 +1022,12 @@ app.MapGet("/api/sync/playlists/{id:guid}/cover", async (
             && playlist.CoverContentType != null)
         .Select(playlist => new { playlist.CoverContentType, playlist.CoverData })
         .SingleOrDefaultAsync(cancellationToken);
-    return cover is null
+    var coverType = ServerSyncService.NormalizePlaylistCoverContentType(cover?.CoverContentType);
+    return cover is null || coverType is null
         ? Results.NotFound()
         : Results.File(
             cover.CoverData!,
-            cover.CoverContentType!,
+            coverType,
             enableRangeProcessing: false);
 }).AllowAnonymous();
 
@@ -1864,9 +1888,11 @@ static IResult CachedImage(byte[] data, string contentType, HttpContext context)
     context.Response.Headers["Cache-Control"] = "private, no-cache";
     context.Response.Headers["Vary"] = "Authorization";
     var hash = Convert.ToHexString(SHA256.HashData(data));
+    var safeType = ServerSyncService.NormalizePlaylistCoverContentType(contentType)
+        ?? "application/octet-stream";
     return Results.File(
         data,
-        contentType,
+        safeType,
         entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{hash}\""));
 }
 
@@ -3665,9 +3691,9 @@ app.MapPost("/api/notifications/devices", async (
     }
 
     var token = request.Token?.Trim();
-    if (string.IsNullOrEmpty(token) || token.Length > 200)
+    if (token is null || !ApnsPushSender.IsValidDeviceToken(token))
     {
-        return Results.BadRequest(new { error = "A device token is required." });
+        return Results.BadRequest(new { error = "A valid APNs device token is required." });
     }
 
     var platform = string.IsNullOrWhiteSpace(request.Platform)
@@ -3693,9 +3719,17 @@ app.MapPost("/api/notifications/devices", async (
             UpdatedAt = now
         });
     }
+    else if (device.UserId != userId.Value)
+    {
+        // A token alone is not proof of ownership: an account that learned another
+        // phone's token must not be able to redirect its notifications.
+        return Results.Conflict(new
+        {
+            error = "This device is already registered to another account."
+        });
+    }
     else
     {
-        device.UserId = userId.Value;
         device.Platform = platform;
         device.UpdatedAt = now;
     }
@@ -3839,8 +3873,8 @@ static async Task<string?> EnsureConnectInviteAsync(
     var now = DateTimeOffset.UtcNow;
     var existing = await database.InviteCodes
         .Where(invite => invite.Note == "Phone connect"
-            && (invite.ExpiresAt == null || invite.ExpiresAt > now)
-            && (invite.MaxUses == null || invite.UseCount < invite.MaxUses))
+            && invite.ExpiresAt != null && invite.ExpiresAt > now
+            && invite.MaxUses != null && invite.UseCount < invite.MaxUses)
         .OrderByDescending(invite => invite.CreatedAt)
         .FirstOrDefaultAsync(cancellationToken);
     if (existing is not null)
@@ -3868,7 +3902,9 @@ static async Task<string?> EnsureConnectInviteAsync(
         Code = code,
         Note = "Phone connect",
         CreatedByUserId = createdByUserId,
-        CreatedAt = now
+        CreatedAt = now,
+        ExpiresAt = now.AddHours(24),
+        MaxUses = 20
     });
     await database.SaveChangesAsync(cancellationToken);
     return code;

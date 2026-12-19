@@ -98,9 +98,12 @@ public sealed class GenreLookupService(
 
     private async Task RunAsync(Job job)
     {
+        await LibrarySync.Gate.WaitAsync();
         try
         {
-            using var scope = scopeFactory.CreateScope();
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
             var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
             var allSongs = await database.Songs.ToListAsync();
 
@@ -525,6 +528,11 @@ public sealed class GenreLookupService(
             {
                 _ = Task.Run(() => RunAsync(next));
             }
+            }
+        }
+        finally
+        {
+            LibrarySync.Gate.Release();
         }
     }
 
@@ -819,7 +827,7 @@ public sealed class GenreLookupService(
         // The URL comes from Deezer, but only Deezer's own image CDN is a valid
         // cover host; refuse anything else so a bad payload can't hit the network.
         if (!Uri.TryCreate(url, UriKind.Absolute, out var coverUri)
-            || coverUri.Scheme is not ("http" or "https")
+            || coverUri.Scheme is not "https"
             || !IsDeezerImageHost(coverUri))
         {
             return null;

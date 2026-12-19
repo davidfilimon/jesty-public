@@ -8,8 +8,10 @@ self-hosted box, including LAN, public IPv4, Cloudflare and Tailscale setups.
 
 ## Docker all-in-one
 
-From the repository root, `docker compose up -d` starts this server together
-with PostgreSQL and MongoDB, with the Web UI built in and served at
+From the repository root, `scripts/docker-setup.sh` starts this server together
+with PostgreSQL and MongoDB (or create `.env` with `POSTGRES_PASSWORD`,
+`JWT_SIGNING_KEY` and `WATCHTOWER_TOKEN` first and run `docker compose up -d`),
+with the Web UI built in and served at
 `http://localhost:5080` (admin panel at `/admin/`). Put audio in `./music`, then
 open the page and create the first account. The image is published as
 `ghcr.io/davidfilimon/jesty-public` by
@@ -24,8 +26,8 @@ for `:main`) and, when you press update, calls the internal `watchtower`
 service from `docker-compose.yml` over the Compose network. Watchtower pulls
 the same image tag and recreates only the labelled app container; Postgres,
 MongoDB, volumes and music are untouched, and the app container never sees
-`docker.sock`. Set `WATCHTOWER_TOKEN` in `.env` to replace the default internal
-token on shared hosts. On the `main` channel the new commit can appear on
+`docker.sock`. `WATCHTOWER_TOKEN` (and `POSTGRES_PASSWORD`) are required in
+`.env`; `scripts/docker-setup.sh` generates random values for both. On the `main` channel the new commit can appear on
 GitHub a couple of minutes before the Docker image finishes building; if you
 click update during that window, retry once the image workflow completes.
 

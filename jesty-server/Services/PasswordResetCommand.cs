@@ -141,11 +141,15 @@ public static class PasswordResetCommand
 
         var now = DateTimeOffset.UtcNow;
         var activeTokens = await database.RefreshTokens
-            .Where(token => token.UserId == user.Id && token.RevokedAt == null)
+            .Where(token => token.UserId == user.Id
+                && (token.RevokedAt == null || token.GraceUsedAt == null))
             .ToArrayAsync(cancellationToken);
         foreach (var token in activeTokens)
         {
-            token.RevokedAt = now;
+            // A password reset must also close the 60s reuse grace of tokens
+            // rotated just before the operator ran it.
+            token.RevokedAt ??= now;
+            token.GraceUsedAt ??= now;
         }
 
         await database.SaveChangesAsync(cancellationToken);

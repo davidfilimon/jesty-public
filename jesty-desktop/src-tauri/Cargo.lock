@@ -1759,6 +1759,7 @@ name = "jesty-desktop"
 version = "1.0.0"
 dependencies = [
  "block",
+ "getrandom 0.3.4",
  "gio",
  "include_dir",
  "objc",

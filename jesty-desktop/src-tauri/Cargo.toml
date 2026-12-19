@@ -18,6 +18,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 tiny_http = "0.12"
+getrandom = "0.3"
 
 # Only the two media commands the webview cannot expose on macOS. Only built on
 # macOS; other platforms keep the webview Media Session API.

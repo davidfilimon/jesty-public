@@ -23,4 +23,8 @@ final class ShareCoordinator: ObservableObject {
     func share(_ content: ShareRequest.Content) {
         pending = ShareRequest(content: content)
     }
+
+    func reset() {
+        pending = nil
+    }
 }

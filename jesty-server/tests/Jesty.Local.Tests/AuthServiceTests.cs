@@ -279,6 +279,41 @@ public sealed class AuthServiceTests
         Assert.Null(await service.RefreshAsync(new RefreshRequest(session.RefreshToken)));
     }
 
+    [Fact]
+    public async Task PasswordChangeBlocksGraceReplayOfARecentlyRotatedToken()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var session = await service.RegisterAsync(
+            new RegisterRequest("listener", "listener@example.com", "correct-horse-battery"));
+        var rotated = await service.RefreshAsync(new RefreshRequest(session!.RefreshToken));
+        Assert.NotNull(rotated);
+
+        var changed = await service.ChangePasswordAsync(
+            session.UserId,
+            new ChangePasswordRequest("correct-horse-battery", "another-secure-password"));
+        var replay = await service.RefreshAsync(new RefreshRequest(session.RefreshToken));
+
+        Assert.NotNull(changed);
+        Assert.Null(replay);
+    }
+
+    [Fact]
+    public async Task LogoutBlocksGraceReplayOfARecentlyRotatedToken()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var session = await service.RegisterAsync(
+            new RegisterRequest("listener", "listener@example.com", "correct-horse-battery"));
+        var rotated = await service.RefreshAsync(new RefreshRequest(session!.RefreshToken));
+        Assert.NotNull(rotated);
+
+        await service.RevokeRefreshTokenAsync(new LogoutRequest(rotated.RefreshToken));
+        var replay = await service.RefreshAsync(new RefreshRequest(session.RefreshToken));
+
+        Assert.Null(replay);
+    }
+
     [Theory]
     [InlineData("ab", "password-is-long-enough")]
     [InlineData("valid-user", "short")]

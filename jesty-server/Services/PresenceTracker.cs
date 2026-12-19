@@ -39,6 +39,8 @@ public sealed class PresenceTracker(TimeProvider clock)
     private const int MaxSessionsPerUser = 12;
     private const int MaxDeviceNameLength = 60;
     private const int MaxClientIdLength = 64;
+    private const int MaxRadioNameLength = 200;
+    private const int MaxRadioDetailLength = 300;
 
     private readonly ConcurrentDictionary<string, PresenceSession> sessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, ActiveClient> activeClients = new();
@@ -68,8 +70,8 @@ public sealed class PresenceTracker(TimeProvider clock)
             NormalizeDeviceName(deviceName),
             canTransfer,
             songId,
-            radioName,
-            radioDetail,
+            NormalizeRadioName(radioName),
+            NormalizeRadioDetail(radioDetail),
             isPlaying,
             now);
 
@@ -235,15 +237,24 @@ public sealed class PresenceTracker(TimeProvider clock)
         return normalized.Length > MaxClientIdLength ? normalized[..MaxClientIdLength] : normalized;
     }
 
-    private static string? NormalizeDeviceName(string? deviceName)
+    private static string? NormalizeDeviceName(string? deviceName) =>
+        NormalizeOptionalText(deviceName, MaxDeviceNameLength);
+
+    private static string? NormalizeRadioName(string? radioName) =>
+        NormalizeOptionalText(radioName, MaxRadioNameLength);
+
+    private static string? NormalizeRadioDetail(string? radioDetail) =>
+        NormalizeOptionalText(radioDetail, MaxRadioDetailLength);
+
+    private static string? NormalizeOptionalText(string? value, int maxLength)
     {
-        var trimmed = deviceName?.Trim();
+        var trimmed = value?.Trim();
         if (string.IsNullOrEmpty(trimmed))
         {
             return null;
         }
 
-        return trimmed.Length > MaxDeviceNameLength ? trimmed[..MaxDeviceNameLength] : trimmed;
+        return trimmed.Length > maxLength ? trimmed[..maxLength] : trimmed;
     }
 
     private static UserPresence Aggregate(

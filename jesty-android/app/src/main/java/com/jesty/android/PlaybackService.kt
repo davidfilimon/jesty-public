@@ -57,8 +57,15 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
-        mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        // The service is exported so system media controls can reach it, but an
+        // arbitrary installed app must not be able to control playback.
+        val trusted = controllerInfo.isTrusted
+            || controllerInfo.packageName == packageName
+            || controllerInfo.packageName == "com.android.systemui"
+            || controllerInfo.packageName == "com.android.bluetooth"
+        return if (trusted) mediaSession else null
+    }
 
     /// Swiping the app away stops the service unless music is still playing.
     override fun onTaskRemoved(rootIntent: Intent?) {

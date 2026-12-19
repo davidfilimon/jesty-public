@@ -512,12 +512,16 @@ function MessageCard({
         : <span className="message-card__tile"><Icon name="music" size={22} /></span>
 
     // A remote album opens its Deezer page; a local one opens the album dialog
-    // and still offers the Deezer link when the artist page knew it.
-    if (!message.song && message.albumUrl) {
+    // and still offers the Deezer link when the artist page knew it. Only http(s)
+    // links are rendered, so a crafted server cannot inject a javascript: URL.
+    const safeAlbumUrl = message.albumUrl && /^https?:\/\//i.test(message.albumUrl)
+      ? message.albumUrl
+      : null
+    if (!message.song && safeAlbumUrl) {
       return (
         <a
           className="message-card message-card--album"
-          href={message.albumUrl}
+          href={safeAlbumUrl}
           target="_blank"
           rel="noreferrer"
         >
@@ -547,10 +551,10 @@ function MessageCard({
             Open
           </button>
         )}
-        {message.albumUrl && (
+        {safeAlbumUrl && (
           <a
             className="message-card__action message-card__action--quiet"
-            href={message.albumUrl}
+            href={safeAlbumUrl}
             target="_blank"
             rel="noreferrer"
           >

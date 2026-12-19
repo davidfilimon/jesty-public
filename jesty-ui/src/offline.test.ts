@@ -12,6 +12,7 @@ import {
   offlineSongUrl,
   removeOfflinePlaylist,
   saveOfflinePlaylist,
+  setOfflineAccount,
   updateOfflinePlaylist,
 } from './offline'
 
@@ -45,6 +46,7 @@ function makePlaylist(id: string, name: string, songs: Song[]): PlaylistDetails 
 describe('offline playlist store', () => {
   beforeEach(() => {
     localStorage.clear()
+    setOfflineAccount('user-1')
     setServerUrl('http://127.0.0.1:5080')
   })
 
@@ -79,6 +81,16 @@ describe('offline playlist store', () => {
     setServerUrl('https://music.example.com')
     expect(getOfflinePlaylists()).toHaveLength(0)
     expect(isSongDownloaded('song-1')).toBe(false)
+  })
+
+  it('keeps downloads separate for each account on the same server', () => {
+    saveOfflinePlaylist(makePlaylist('playlist-1', 'Private', [makeSong('song-1')]), [makeSong('song-1')])
+    setOfflineAccount('user-2')
+    expect(getOfflinePlaylists()).toHaveLength(0)
+    expect(getOfflinePlaylist('playlist-1')).toBeNull()
+    expect(isSongDownloaded('song-1')).toBe(false)
+    setOfflineAccount('user-1')
+    expect(getOfflinePlaylist('playlist-1')?.name).toBe('Private')
   })
 
   it('removes a playlist and forgets its songs', async () => {

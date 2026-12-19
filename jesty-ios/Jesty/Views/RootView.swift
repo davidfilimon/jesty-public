@@ -14,6 +14,7 @@ struct RootView: View {
     @StateObject private var party = AppEnvironment.shared.party
     @StateObject private var similar = AppEnvironment.shared.similar
     @StateObject private var messages = AppEnvironment.shared.messages
+    @StateObject private var friends = AppEnvironment.shared.friends
     @StateObject private var share = AppEnvironment.shared.share
 
     /// A cold start opens on the mark (like Spotify) instead of a half-built screen.
@@ -46,6 +47,7 @@ struct RootView: View {
         .environmentObject(party)
         .environmentObject(similar)
         .environmentObject(messages)
+        .environmentObject(friends)
         .environmentObject(share)
         .preferredColorScheme(.dark)
         .tint(Theme.accent)
@@ -82,6 +84,10 @@ struct RootView: View {
                 metadata.reset()
                 party.reset()
                 similar.close()
+                messages.reset()
+                friends.reset()
+                share.reset()
+                ArtworkStore.shared.reset()
             }
         }
         .onOpenURL { url in

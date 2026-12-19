@@ -9,14 +9,20 @@ struct ServerConnectionLink: Equatable {
 
     static func parse(_ raw: String) -> ServerConnectionLink? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased() else {
             return nil
         }
 
-        if url.scheme == "jesty" {
+        if scheme == "jesty" {
+            guard url.host?.lowercased() == "connect" else {
+                return nil
+            }
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            guard let server = items.first(where: { $0.name == "url" })?.value,
-                  !server.isEmpty else {
+            guard let server = items.first(where: { $0.name == "url" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  isValidServerURL(server) else {
                 return nil
             }
 
@@ -27,10 +33,21 @@ struct ServerConnectionLink: Equatable {
             )
         }
 
-        if url.scheme == "http" || url.scheme == "https", url.host != nil {
+        if let host = url.host, !host.isEmpty, isValidServerURL(trimmed) {
             return ServerConnectionLink(serverURL: trimmed, inviteCode: nil)
         }
 
         return nil
+    }
+
+    private static func isValidServerURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
     }
 }

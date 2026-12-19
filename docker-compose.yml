@@ -26,7 +26,7 @@ services:
       mongo:
         condition: service_healthy
     environment:
-      ConnectionStrings__Default: Host=db;Port=5432;Database=jesty;Username=jesty;Password=${POSTGRES_PASSWORD:-jesty}
+      ConnectionStrings__Default: Host=db;Port=5432;Database=jesty;Username=jesty;Password=${POSTGRES_PASSWORD:?Run scripts/docker-setup.sh or set POSTGRES_PASSWORD in .env}
       Mongo__Enabled: "true"
       Mongo__ConnectionString: mongodb://mongo:27017
       Mongo__Database: jesty
@@ -34,11 +34,11 @@ services:
       Analysis__Python: python3
       Analysis__Script: /app/analyze-audio.py
       Setup__FilePath: /data/setup.json
-      # Docker's bridge does not make the host browser look like loopback, so
-      # the first administrator can be created from http://localhost:5080.
-      # Set JESTY_ALLOW_REMOTE_FIRST_ADMIN=false before exposing the port on an
-      # untrusted network and create the first account from inside the container.
-      Setup__AllowRemoteFirstAdmin: ${JESTY_ALLOW_REMOTE_FIRST_ADMIN:-true}
+      # Docker's bridge does not make the host browser look like loopback. The
+      # port binds to localhost by default; scripts/docker-setup.sh enables this
+      # only for that loopback-only first run. Keep it false when exposing the
+      # port on an untrusted network and create the first account locally.
+      Setup__AllowRemoteFirstAdmin: ${JESTY_ALLOW_REMOTE_FIRST_ADMIN:-false}
       Jwt__SigningKey: ${JWT_SIGNING_KEY:-}
       # Push notifications (APNs). Disabled by default; set PUSH_ENABLED=true
       # and the key values in .env and place the .p8 file in the app data volume
@@ -58,14 +58,14 @@ services:
       # the same image tag and recreate this container. No Docker socket is
       # mounted into the app container.
       Update__WatchtowerUrl: http://watchtower:8080
-      Update__WatchtowerToken: ${WATCHTOWER_TOKEN:-jesty-local-watchtower}
+      Update__WatchtowerToken: ${WATCHTOWER_TOKEN:?Run scripts/docker-setup.sh or set WATCHTOWER_TOKEN in .env}
     labels:
       # Only labelled containers are updated; Postgres/Mongo are untouched.
       com.centurylinklabs.watchtower.enable: "true"
     ports:
-      # Set JESTY_BIND=127.0.0.1 in .env when serving through a host reverse
-      # proxy (Caddy/Nginx) so port 5080 is only reachable from localhost.
-      - "${JESTY_BIND:-0.0.0.0}:${JESTY_PORT:-5080}:5080"
+      # Loopback by default; set JESTY_BIND=0.0.0.0 in .env only when the
+      # server should be reachable directly from other devices on the network.
+      - "${JESTY_BIND:-127.0.0.1}:${JESTY_PORT:-5080}:5080"
     volumes:
       - ./music:/music
       - jesty-app-data:/data
@@ -82,7 +82,7 @@ services:
     environment:
       POSTGRES_DB: jesty
       POSTGRES_USER: jesty
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jesty}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/docker-setup.sh or set POSTGRES_PASSWORD in .env}
     volumes:
       - jesty-postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -113,7 +113,7 @@ services:
     restart: unless-stopped
     environment:
       WATCHTOWER_HTTP_API_UPDATE: "true"
-      WATCHTOWER_HTTP_API_TOKEN: ${WATCHTOWER_TOKEN:-jesty-local-watchtower}
+      WATCHTOWER_HTTP_API_TOKEN: ${WATCHTOWER_TOKEN:?Run scripts/docker-setup.sh or set WATCHTOWER_TOKEN in .env}
       WATCHTOWER_HTTP_API_PERIODIC_POLLS: "false"
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_CLEANUP: "true"

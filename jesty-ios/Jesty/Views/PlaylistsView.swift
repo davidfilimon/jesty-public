@@ -117,6 +117,11 @@ struct PlaylistsView: View {
                 await shared.load(session: session)
                 await loadSmartPlaylists()
             }
+            .onChange(of: session.tokens == nil) { _, signedOut in
+                if signedOut {
+                    shared.reset()
+                }
+            }
             .fileImporter(
                 isPresented: $showImporter,
                 allowedContentTypes: Self.importTypes

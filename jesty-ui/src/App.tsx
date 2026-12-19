@@ -159,6 +159,7 @@ import {
   offlinePlaylistDetails,
   offlineSongUrl,
   removeOfflinePlaylist,
+  setOfflineAccount,
 } from './offline'
 import {
   forgetPendingPlays,
@@ -6502,6 +6503,17 @@ function App() {
   // before the parent's effects).
   const tokensRef = useRef(tokens)
   tokensRef.current = tokens
+  setOfflineAccount(tokens?.userId ?? null)
+  const storeRefreshedTokens = useCallback(
+    (refreshed: AuthTokens, expectedRefreshToken: string): boolean => {
+      // A refresh that started before sign-out must not resurrect the session.
+      if (tokensRef.current?.refreshToken !== expectedRefreshToken) return false
+      tokensRef.current = refreshed
+      setTokens(refreshed)
+      return true
+    },
+    [],
+  )
   const [booting, setBooting] = useState(true)
   const [songs, setSongs] = useState<Song[]>([])
   const [likedSongs, setLikedSongs] = useState<Song[]>([])
@@ -6519,7 +6531,7 @@ function App() {
     if (!isPlaylistCollection(activeCollection)) return null
     const saved = getOfflinePlaylist(activeCollection)
     return saved ? offlinePlaylistDetails(saved) : null
-  }, [activeCollection])
+  }, [activeCollection, tokens?.userId])
   const shownPlaylist = selectedPlaylist?.id === activeCollection
     ? selectedPlaylist
     : downloadedPlaylist
@@ -6628,19 +6640,22 @@ function App() {
     clearCovers()
     clearAudioCache()
     clearAvatarCache()
+    setOfflineAccount(null)
   }, [])
 
   // The Messages badge is shared by every tab: poll the unread count while the
   // session is open, and let Messages clear it as soon as a chat is read.
   useEffect(() => {
-    if (!tokens) {
+    if (!tokens?.userId) {
       return
     }
 
     let active = true
     const load = async () => {
+      const current = tokensRef.current
+      if (!current) return
       try {
-        const result = await getUnreadMessageCount(tokens.accessToken)
+        const result = await getUnreadMessageCount(current.accessToken)
         if (active) setMessageUnread(result.count)
       } catch {
         // The next tick retries; a transient server restart must not hide the badge.
@@ -6652,7 +6667,7 @@ function App() {
       active = false
       window.clearInterval(timer)
     }
-  }, [tokens])
+  }, [tokens?.userId])
 
   // Jobs (imports, analysis, genre lookup) change the shelves and the facets
   // without touching the filters, so bump a version to make the Home effect run.
@@ -6786,12 +6801,13 @@ function App() {
   }, [theme])
 
   useEffect(() => {
-    if (!tokens || !roleRefreshNeeded.current) return
+    const current = tokensRef.current
+    if (!current || !roleRefreshNeeded.current) return
     roleRefreshNeeded.current = false
-    refreshTokens(tokens.refreshToken)
-      .then(setTokens)
+    refreshTokens(current.refreshToken)
+      .then((refreshed) => storeRefreshedTokens(refreshed, current.refreshToken))
       .catch(() => undefined)
-  }, [tokens])
+  }, [tokens?.userId, storeRefreshedTokens])
 
   useEffect(() => {
     const area = sessionArea()
@@ -6813,6 +6829,7 @@ function App() {
       if (event.key !== sessionKey) return
       if (!event.newValue) {
         rememberAuthTokens(null)
+        tokensRef.current = null
         setTokens(null)
         resetSessionState()
         return
@@ -6844,7 +6861,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [booting, tokens])
+  }, [booting, tokens?.userId])
 
   const dismissWhatsNew = useCallback(() => {
     setWhatsNewVersion((current) => {
@@ -6864,7 +6881,7 @@ function App() {
 
     const timer = window.setTimeout(() => setBooting(false), wait)
     return () => window.clearTimeout(timer)
-  }, [booting, loading, tokens])
+  }, [booting, loading, tokens?.userId])
 
   // Refresh a minute before the access token expires so a long idle session never
   // gets signed out by the first request after waking up.
@@ -6878,17 +6895,23 @@ function App() {
     if (refreshIn <= 0) return
 
     const timer = window.setTimeout(() => {
-      refreshTokens(tokens.refreshToken).then(setTokens).catch(() => undefined)
+      const current = tokensRef.current
+      if (!current || current.refreshToken !== tokens.refreshToken) return
+      refreshTokens(tokens.refreshToken)
+        .then((refreshed) => storeRefreshedTokens(refreshed, tokens.refreshToken))
+        .catch(() => undefined)
     }, Math.min(refreshIn, 2_000_000_000))
     return () => window.clearTimeout(timer)
-  }, [tokens])
+  }, [tokens, storeRefreshedTokens])
 
   useEffect(() => {
-    if (!tokens) return
+    if (!tokens?.userId) return
+    const session = tokensRef.current
+    if (!session) return
 
     let active = true
 
-    scanLibraryForSession(tokens)
+    scanLibraryForSession(session)
       .then(loadLibraryForSession)
       .then((result) => {
         if (!active) return
@@ -6898,13 +6921,16 @@ function App() {
         setRatings(result.ratings)
         setSmartPlaylists(result.smartPlaylists)
         setOfflineMode(false)
-        if (result.tokens.accessToken !== tokens.accessToken) setTokens(result.tokens)
+        if (result.tokens.accessToken !== session.accessToken) {
+          storeRefreshedTokens(result.tokens, session.refreshToken)
+        }
       })
       .catch(async (error: unknown) => {
         if (!active) return
 
         if (error instanceof ApiError && error.status === 401) {
           rememberAuthTokens(null)
+          tokensRef.current = null
           setTokens(null)
           resetSessionState()
           setAuthError('Your session expired. Please sign in again.')
@@ -6937,24 +6963,25 @@ function App() {
     return () => {
       active = false
     }
-  }, [resetSessionState, tokens])
+  }, [resetSessionState, tokens?.userId, storeRefreshedTokens])
 
   useEffect(() => {
-    if (!tokens || !isPlaylistCollection(activeCollection)) {
+    if (!tokens?.userId || !isPlaylistCollection(activeCollection)) {
       return
     }
 
     let active = true
     const loadPlaylist = async () => {
+      const session = tokensRef.current
+      if (!session) return
       try {
         let playlist: PlaylistDetails
         try {
-          playlist = await getPlaylist(tokens.accessToken, activeCollection)
+          playlist = await getPlaylist(session.accessToken, activeCollection)
         } catch (error) {
           if (!(error instanceof ApiError) || error.status !== 401) throw error
-          const refreshed = await refreshTokens(tokens.refreshToken)
-          if (!active) return
-          setTokens(refreshed)
+          const refreshed = await refreshTokens(session.refreshToken)
+          if (!active || !storeRefreshedTokens(refreshed, session.refreshToken)) return
           playlist = await getPlaylist(refreshed.accessToken, activeCollection)
         }
         if (active) setSelectedPlaylist(playlist)
@@ -6970,10 +6997,10 @@ function App() {
     return () => {
       active = false
     }
-  }, [activeCollection, tokens])
+  }, [activeCollection, tokens?.userId, storeRefreshedTokens])
 
   useEffect(() => {
-    if (!tokens || !isSmartCollection(activeCollection)) {
+    if (!tokens?.userId || !isSmartCollection(activeCollection)) {
       setSelectedSmart(null)
       return
     }
@@ -6981,15 +7008,16 @@ function App() {
     const smartId = activeCollection.slice(smartCollectionPrefix.length)
     let active = true
     const loadSmart = async () => {
+      const session = tokensRef.current
+      if (!session) return
       try {
         let detail: SmartPlaylistDetails
         try {
-          detail = await getSmartPlaylist(tokens.accessToken, smartId)
+          detail = await getSmartPlaylist(session.accessToken, smartId)
         } catch (error) {
           if (!(error instanceof ApiError) || error.status !== 401) throw error
-          const refreshed = await refreshTokens(tokens.refreshToken)
-          if (!active) return
-          setTokens(refreshed)
+          const refreshed = await refreshTokens(session.refreshToken)
+          if (!active || !storeRefreshedTokens(refreshed, session.refreshToken)) return
           detail = await getSmartPlaylist(refreshed.accessToken, smartId)
         }
         if (active) setSelectedSmart(detail)
@@ -7004,13 +7032,15 @@ function App() {
     return () => {
       active = false
     }
-  }, [activeCollection, tokens])
+  }, [activeCollection, tokens?.userId, storeRefreshedTokens])
 
   useEffect(() => {
-    if (!tokens || activeCollection !== 'home' || !homeStale.current) return
+    if (!tokens?.userId || activeCollection !== 'home' || !homeStale.current) return
 
     let active = true
     const loadHome = async () => {
+      const session = tokensRef.current
+      if (!session) return
       setHomeLoading(true)
       setHomeError('')
       // Only the Refresh picks button adds the nonce, so a normal load keeps the
@@ -7021,12 +7051,11 @@ function App() {
       try {
         let home: HomeData
         try {
-          home = await fetchHome(tokens.accessToken)
+          home = await fetchHome(session.accessToken)
         } catch (error) {
           if (!(error instanceof ApiError) || error.status !== 401) throw error
-          const refreshed = await refreshTokens(tokens.refreshToken)
-          if (!active) return
-          setTokens(refreshed)
+          const refreshed = await refreshTokens(session.refreshToken)
+          if (!active || !storeRefreshedTokens(refreshed, session.refreshToken)) return
           home = await fetchHome(refreshed.accessToken)
         }
         if (!active) return
@@ -7048,7 +7077,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [activeCollection, homeFilters, homeRefresh, homeVersion, tokens])
+  }, [activeCollection, homeFilters, homeRefresh, homeVersion, tokens?.userId, storeRefreshedTokens])
 
   function changeHomeFilters(patch: Partial<HomeFilters>) {
     setHomeFilters((current) => ({ ...current, ...patch }))
@@ -7433,6 +7462,7 @@ function App() {
   async function handleLogout(revoke = true) {
     const refreshToken = tokens?.refreshToken
     rememberAuthTokens(null)
+    tokensRef.current = null
     setTokens(null)
     resetSessionState()
     if (!refreshToken || !revoke) return
@@ -7445,11 +7475,12 @@ function App() {
   }
 
   const reloadSongs = useCallback(async () => {
-    if (!tokens) return
+    const session = tokensRef.current
+    if (!session) return
     setLoading(true)
     setLibraryError('')
     try {
-      const scannedTokens = await scanLibraryForSession(tokens)
+      const scannedTokens = await scanLibraryForSession(session)
       const result = await loadLibraryForSession(scannedTokens)
       setSongs(result.songs)
       setLikedSongs(result.likedSongs)
@@ -7457,7 +7488,9 @@ function App() {
       setRatings(result.ratings)
       setSmartPlaylists(result.smartPlaylists)
       setOfflineMode(false)
-      if (result.tokens.accessToken !== tokens.accessToken) setTokens(result.tokens)
+      if (result.tokens.accessToken !== session.accessToken) {
+        storeRefreshedTokens(result.tokens, session.refreshToken)
+      }
       if (isPlaylistCollection(activeCollection)) {
         const detail = await getPlaylist(result.tokens.accessToken, activeCollection)
         setSelectedPlaylist(detail)
@@ -7468,6 +7501,7 @@ function App() {
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         rememberAuthTokens(null)
+        tokensRef.current = null
         setTokens(null)
         resetSessionState()
         setAuthError('Your session expired. Please sign in again.')
@@ -7477,10 +7511,10 @@ function App() {
     } finally {
       setLoading(false)
     }
-  }, [activeCollection, markHomeStale, resetSessionState, tokens])
+  }, [activeCollection, markHomeStale, resetSessionState, storeRefreshedTokens])
 
   useEffect(() => {
-    if (!tokens) return
+    if (!tokens?.userId) return
 
     let wasVisible = document.visibilityState === 'visible'
     function refreshWhenVisible() {
@@ -7491,7 +7525,7 @@ function App() {
 
     document.addEventListener('visibilitychange', refreshWhenVisible)
     return () => document.removeEventListener('visibilitychange', refreshWhenVisible)
-  }, [reloadSongs, tokens])
+  }, [reloadSongs, tokens?.userId])
 
   async function handleCreatePlaylist(name: string) {
     setActionError('')
@@ -8555,9 +8589,15 @@ function App() {
         return await request(batchTokens.accessToken)
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
-        batchTokens = await refreshTokens(batchTokens.refreshToken)
-        setTokens(batchTokens)
-        return request(batchTokens.accessToken)
+        const expectedRefreshToken = batchTokens.refreshToken
+        const refreshed = await refreshTokens(expectedRefreshToken)
+        if (tokensRef.current?.refreshToken !== expectedRefreshToken) {
+          throw new ApiError('Signed out.', 401)
+        }
+        batchTokens = refreshed
+        tokensRef.current = refreshed
+        setTokens(refreshed)
+        return request(refreshed.accessToken)
       }
     }
 
@@ -8610,9 +8650,15 @@ function App() {
         return await request(activeTokens.accessToken)
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
-        activeTokens = await refreshTokens(activeTokens.refreshToken)
-        setTokens(activeTokens)
-        return request(activeTokens.accessToken)
+        const expectedRefreshToken = activeTokens.refreshToken
+        const refreshed = await refreshTokens(expectedRefreshToken)
+        if (tokensRef.current?.refreshToken !== expectedRefreshToken) {
+          throw new ApiError('Signed out.', 401)
+        }
+        activeTokens = refreshed
+        tokensRef.current = refreshed
+        setTokens(refreshed)
+        return request(refreshed.accessToken)
       }
     }
 

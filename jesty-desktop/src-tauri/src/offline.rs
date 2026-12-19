@@ -8,9 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use tiny_http::{Header, Method, Request, Response, ResponseBox, StatusCode};
@@ -38,6 +39,7 @@ pub struct OfflineState {
     settings_path: PathBuf,
     index_path: PathBuf,
     default_dir: PathBuf,
+    home_dir: PathBuf,
     settings: Mutex<Settings>,
     index: Mutex<Index>,
 }
@@ -57,16 +59,31 @@ impl OfflineState {
             .map_err(|error| io::Error::other(error.to_string()))?
             .join("Jesty");
 
+        let home_dir = app
+            .path()
+            .home_dir()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let home_dir = fs::canonicalize(&home_dir).unwrap_or(home_dir);
+
         let settings_path = config_dir.join("offline.json");
         let index_path = config_dir.join("offline-index.json");
 
-        let settings = read_json::<Settings>(&settings_path).unwrap_or_default();
+        let mut settings = read_json::<Settings>(&settings_path).unwrap_or_default();
+        // A config file left by an older build (or edited by hand) must not keep
+        // pointing outside the home directory.
+        if let Some(directory) = settings.download_dir.clone() {
+            let allowed = fs::canonicalize(&directory).ok().filter(|canonical| {
+                canonical.is_dir() && canonical != &home_dir && canonical.starts_with(&home_dir)
+            });
+            settings.download_dir = allowed;
+        }
         let index = read_json::<Index>(&index_path).unwrap_or_default();
 
         Ok(Self {
             settings_path,
             index_path,
             default_dir,
+            home_dir,
             settings: Mutex::new(settings),
             index: Mutex::new(index),
         })
@@ -82,11 +99,12 @@ impl OfflineState {
     }
 
     fn set_location(&self, path: PathBuf) -> io::Result<PathBuf> {
-        fs::create_dir_all(&path)?;
+        let validated = validate_download_dir(&path, &self.home_dir)
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
         let mut settings = self.settings.lock().expect("offline settings lock");
-        settings.download_dir = Some(path.clone());
+        settings.download_dir = Some(validated.clone());
         write_json(&self.settings_path, &*settings)?;
-        Ok(path)
+        Ok(validated)
     }
 
     fn usage(&self) -> (usize, u64) {
@@ -193,25 +211,18 @@ pub fn route(
         return None;
     }
 
+    // Every route below requires both the loopback/origin checks and the
+    // per-launch webview token.
+    if !crate::offline_request_allowed(request, raw_url) {
+        return Some(forbidden());
+    }
+
     let state = app.try_state::<OfflineState>()?;
 
     match (method, path) {
-        (Method::Get, "/__offline/config") => {
-            if !crate::media_request_allowed(request) {
-                return Some(forbidden());
-            }
-            Some(config_response(&state))
-        }
-        (Method::Put, "/__offline/config") => {
-            if !crate::media_request_allowed(request) {
-                return Some(forbidden());
-            }
-            Some(update_config(&state, request))
-        }
+        (Method::Get, "/__offline/config") => Some(config_response(&state)),
+        (Method::Put, "/__offline/config") => Some(update_config(&state, request)),
         (Method::Get, "/__offline/usage") => {
-            if !crate::media_request_allowed(request) {
-                return Some(forbidden());
-            }
             let (count, bytes) = state.usage();
             Some(json(200, serde_json::json!({ "count": count, "bytes": bytes })).boxed())
         }
@@ -224,30 +235,34 @@ pub fn route(
             }
 
             match method {
-                Method::Get | Method::Head => {
-                    if !crate::media_request_allowed(request) {
-                        return Some(forbidden());
-                    }
-                    Some(serve_song(&state, id, method, request))
-                }
+                Method::Get | Method::Head => Some(serve_song(&state, id, method, request)),
                 Method::Post | Method::Put => {
-                    if !crate::media_request_allowed(request) {
-                        return Some(forbidden());
-                    }
                     let name = query_param(raw_url, "name").unwrap_or_else(|| format!("{id}.bin"));
-                    Some(upload_song(&state, id, &name, request))
+                    let content_type = request
+                        .headers()
+                        .iter()
+                        .find(|header| header.field.equiv("Content-Type"))
+                        .map(|header| header.value.as_str().to_string());
+                    let Some(file_name) = audio_file_name(&name, id, content_type.as_deref())
+                    else {
+                        return Some(
+                            json(
+                                400,
+                                serde_json::json!({
+                                    "error": "Only audio files can be downloaded."
+                                }),
+                            )
+                            .boxed(),
+                        );
+                    };
+                    Some(upload_song(&state, id, &file_name, request))
                 }
-                Method::Delete => {
-                    if !crate::media_request_allowed(request) {
-                        return Some(forbidden());
+                Method::Delete => match state.remove(id) {
+                    Ok(()) => Some(json(200, serde_json::json!({ "removed": true })).boxed()),
+                    Err(error) => {
+                        Some(json(500, serde_json::json!({ "error": error.to_string() })).boxed())
                     }
-                    match state.remove(id) {
-                        Ok(()) => Some(json(200, serde_json::json!({ "removed": true })).boxed()),
-                        Err(error) => Some(
-                            json(500, serde_json::json!({ "error": error.to_string() })).boxed(),
-                        ),
-                    }
-                }
+                },
                 _ => Some(json(405, serde_json::json!({ "error": "method not allowed" })).boxed()),
             }
         }
@@ -364,6 +379,21 @@ fn serve_song(state: &OfflineState, id: &str, method: &Method, request: &Request
         )
         .boxed();
     };
+
+    // Never stream a legacy or hand-edited index entry that is not an audio file.
+    if !has_allowed_audio_extension(&entry.name)
+        || !entry
+            .path
+            .extension()
+            .and_then(|value| value.to_str())
+            .is_some_and(allowed_audio_extension)
+    {
+        return json(
+            404,
+            serde_json::json!({ "error": "unsupported audio format" }),
+        )
+        .boxed();
+    }
 
     let metadata = match fs::metadata(&entry.path) {
         Ok(metadata) if metadata.is_file() => metadata,
@@ -595,7 +625,7 @@ fn valid_id(id: &str) -> bool {
         })
 }
 
-fn query_param(raw_url: &str, key: &str) -> Option<String> {
+pub(crate) fn query_param(raw_url: &str, key: &str) -> Option<String> {
     let query = raw_url.split_once('?')?.1;
     for pair in query.split('&') {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -662,7 +692,131 @@ fn json(status: u16, body: serde_json::Value) -> Response<std::io::Cursor<Vec<u8
 }
 
 fn forbidden() -> ResponseBox {
-    json(403, serde_json::json!({ "error": "cross-site request" })).boxed()
+    json(403, serde_json::json!({ "error": "forbidden" })).boxed()
+}
+
+const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "m4a", "aac", "flac", "wav", "ogg", "opus"];
+
+fn allowed_audio_extension(extension: &str) -> bool {
+    AUDIO_EXTENSIONS
+        .iter()
+        .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+}
+
+fn has_allowed_audio_extension(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(allowed_audio_extension)
+}
+
+fn normalize_audio_extension(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => {
+            format!("{stem}.{}", extension.to_ascii_lowercase())
+        }
+        _ => name.to_string(),
+    }
+}
+
+fn extension_for_content_type(value: &str) -> Option<&'static str> {
+    let mime = value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("m4a"),
+        "audio/aac" | "audio/x-aac" => Some("aac"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("wav"),
+        "audio/ogg" | "audio/vorbis" => Some("ogg"),
+        "audio/opus" => Some("opus"),
+        _ => None,
+    }
+}
+
+/// Sanitizes the upload name and guarantees an allowed audio extension. When the
+/// UI sends a generic extension (for example `.audio`), the request's audio
+/// Content-Type picks a safe extension; anything else is rejected.
+fn audio_file_name(name: &str, id: &str, content_type: Option<&str>) -> Option<String> {
+    let cleaned = sanitize_file_name(name, id);
+    if has_allowed_audio_extension(&cleaned) {
+        return Some(normalize_audio_extension(&cleaned));
+    }
+
+    let extension = content_type.and_then(extension_for_content_type)?;
+    let path = Path::new(&cleaned);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "..")
+        .unwrap_or(id);
+    let candidate = sanitize_file_name(&format!("{stem}.{extension}"), id);
+    has_allowed_audio_extension(&candidate).then_some(candidate)
+}
+
+/// Ensures a user-chosen download folder is an existing or creatable directory
+/// strictly inside the home directory. Symlinks that leave home and paths with
+/// parent components are rejected before anything is created.
+fn validate_download_dir(candidate: &Path, home: &Path) -> Result<PathBuf, String> {
+    if !candidate.is_absolute() {
+        return Err("Choose an absolute folder path.".to_string());
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err("The folder path must not contain '..'.".to_string());
+    }
+
+    let home = fs::canonicalize(home)
+        .map_err(|error| format!("Could not read the home directory: {error}"))?;
+
+    let mut probe = candidate;
+    let mut tail: Vec<OsString> = Vec::new();
+    while !probe.exists() {
+        let Some(name) = probe.file_name() else {
+            return Err("Choose a folder inside your home directory.".to_string());
+        };
+        tail.push(name.to_os_string());
+        let Some(parent) = probe.parent() else {
+            return Err("Choose a folder inside your home directory.".to_string());
+        };
+        probe = parent;
+    }
+
+    let mut resolved =
+        fs::canonicalize(probe).map_err(|error| format!("That folder cannot be read: {error}"))?;
+    if !resolved.starts_with(&home) {
+        return Err("Choose a folder inside your home directory.".to_string());
+    }
+
+    for name in tail.iter().rev() {
+        resolved.push(name);
+        if let Ok(metadata) = fs::symlink_metadata(&resolved) {
+            if metadata.file_type().is_symlink() {
+                return Err("The folder must not use symbolic links.".to_string());
+            }
+        }
+    }
+
+    fs::create_dir_all(&resolved)
+        .map_err(|error| format!("Could not create the folder: {error}"))?;
+    let canonical = fs::canonicalize(&resolved)
+        .map_err(|error| format!("Could not check the folder: {error}"))?;
+    if canonical == home || !canonical.starts_with(&home) {
+        return Err("Choose a folder inside your home directory.".to_string());
+    }
+    let metadata =
+        fs::metadata(&canonical).map_err(|error| format!("Could not check the folder: {error}"))?;
+    if !metadata.is_dir() {
+        return Err("Choose a folder, not a file.".to_string());
+    }
+    Ok(canonical)
 }
 
 #[cfg(test)]
@@ -699,5 +853,86 @@ mod tests {
         assert!(!valid_id("../song"));
         assert!(!valid_id("song/other"));
         assert!(!valid_id(""));
+    }
+
+    #[test]
+    fn reads_the_offline_token_from_the_query_string() {
+        let raw = "/__offline/songs/abc?jesty_offline_token=deadbeef&name=Song.mp3";
+        assert_eq!(
+            query_param(raw, crate::OFFLINE_TOKEN_QUERY_PARAM).as_deref(),
+            Some("deadbeef")
+        );
+        assert_eq!(query_param(raw, "name").as_deref(), Some("Song.mp3"));
+        assert_eq!(query_param(raw, "missing"), None);
+    }
+
+    #[test]
+    fn allows_only_audio_uploads() {
+        assert_eq!(
+            audio_file_name("Artist - Title.mp3", "song", None).as_deref(),
+            Some("Artist - Title.mp3")
+        );
+        assert_eq!(
+            audio_file_name("Track.MP3", "song", None).as_deref(),
+            Some("Track.mp3")
+        );
+        assert_eq!(
+            audio_file_name("../../evil.flac", "song", None).as_deref(),
+            Some("evil.flac")
+        );
+        assert!(has_allowed_audio_extension("x.opus"));
+        assert!(!has_allowed_audio_extension("x.exe"));
+        for name in ["evil.sh", "evil.plist", "evil.bat", "evil", "evil.mp3.sh"] {
+            assert_eq!(audio_file_name(name, "song", None), None, "{name}");
+            assert_eq!(
+                audio_file_name(name, "song", Some("application/octet-stream")),
+                None,
+                "{name}"
+            );
+        }
+        // The web UI falls back to a generic `.audio` extension when the song
+        // has no format; map it from the request's audio MIME type.
+        assert_eq!(
+            audio_file_name("Song [12345678].audio", "song", Some("audio/mpeg")).as_deref(),
+            Some("Song [12345678].mp3")
+        );
+        assert_eq!(
+            audio_file_name("track", "song", Some("audio/flac; codecs=flac")).as_deref(),
+            Some("track.flac")
+        );
+        assert_eq!(
+            audio_file_name("evil.sh", "song", Some("audio/ogg")).as_deref(),
+            Some("evil.ogg")
+        );
+    }
+
+    #[test]
+    fn restricts_download_folders_to_home() {
+        let root = std::env::temp_dir().join(format!("jesty-offline-test-{}", unique_token()));
+        let home = root.join("home");
+        let inside = home.join("Music");
+        let outside = root.join("outside");
+        fs::create_dir_all(&home).expect("temp home");
+
+        let resolved = validate_download_dir(&inside, &home).expect("inside home allowed");
+        assert!(resolved.ends_with("Music"));
+        assert!(resolved.is_dir());
+        assert!(validate_download_dir(&home, &home).is_err());
+        assert!(validate_download_dir(Path::new("Music"), &home).is_err());
+        assert!(validate_download_dir(&home.join("..").join("outside"), &home).is_err());
+        assert!(validate_download_dir(&outside, &home).is_err());
+        assert!(!outside.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::create_dir_all(&outside).expect("outside dir");
+            let link = home.join("escape");
+            symlink(&outside, &link).expect("symlink");
+            assert!(validate_download_dir(&link.join("nested"), &home).is_err());
+            assert!(!outside.join("nested").exists());
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

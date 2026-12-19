@@ -497,8 +497,9 @@ public sealed class TunnelService : IHostedService, IDisposable
         }
         if (verification == ChecksumResult.Unavailable)
         {
-            logger.LogWarning(
-                "cloudflared checksum could not be checked; relying on TLS and the size check.");
+            File.Delete(temporary);
+            throw new InvalidOperationException(
+                "cloudflared's published checksum could not be checked, so the download was discarded.");
         }
 
         File.SetUnixFileMode(
@@ -520,8 +521,8 @@ public sealed class TunnelService : IHostedService, IDisposable
 
     /// <summary>
     /// Compares the downloaded binary against the SHA-256 GitHub publishes in the
-    /// release metadata. When the digest is not available the caller falls back to
-    /// TLS and the size check; a mismatch always discards the file.
+    /// release metadata. A missing digest or a mismatch discards the file; there
+    /// is no TLS-only fallback for an executable downloaded as root.
     /// </summary>
     private static async Task<ChecksumResult> VerifyCloudflaredChecksumAsync(
         HttpClient http,

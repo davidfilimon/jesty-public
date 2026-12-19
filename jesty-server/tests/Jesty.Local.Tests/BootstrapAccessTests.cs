@@ -18,6 +18,8 @@ public sealed class BootstrapAccessTests
 
     [Theory]
     [InlineData("POST", "/api/auth/register", true)]
+    [InlineData("POST", "/api/auth/register/", true)]
+    [InlineData("POST", "/api/auth/register///", true)]
     [InlineData("GET", "/api/auth/register", false)]
     [InlineData("PUT", "/api/setup/network", true)]
     [InlineData("POST", "/api/setup/tunnel/start", true)]

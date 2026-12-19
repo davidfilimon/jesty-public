@@ -42,6 +42,11 @@ if [ ! -f .env ]; then
 POSTGRES_PASSWORD=$(random_hex 16)
 JWT_SIGNING_KEY=$(random_hex 32)
 WATCHTOWER_TOKEN=$(random_hex 24)
+# Bind to localhost by default. Set JESTY_BIND=0.0.0.0 only on a trusted LAN.
+JESTY_BIND=127.0.0.1
+JESTY_PORT=5080
+# Docker bridge makes the host browser look remote; this stays safe while bound to loopback.
+JESTY_ALLOW_REMOTE_FIRST_ADMIN=true
 EOF
   )
   chmod 600 .env
@@ -69,3 +74,5 @@ PORT="$(sed -n 's/^JESTY_PORT=//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'\r")
 [ -n "$PORT" ] || PORT=5080
 echo
 echo "Jesty is starting at http://localhost:${PORT}"
+echo "Create the first administrator from this machine. To expose Jesty on your LAN,"
+echo "set JESTY_BIND=0.0.0.0 in .env and set JESTY_ALLOW_REMOTE_FIRST_ADMIN=false before creating the first account."

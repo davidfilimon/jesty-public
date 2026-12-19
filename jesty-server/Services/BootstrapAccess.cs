@@ -34,12 +34,16 @@ public static class BootstrapAccess
     /// </summary>
     public static bool IsBootstrapPath(string path, string method)
     {
-        if (path.Equals("/api/auth/register", StringComparison.OrdinalIgnoreCase))
+        // Minimal API routes also accept a trailing slash, so /api/auth/register/
+        // must be guarded exactly like /api/auth/register.
+        var normalized = path.Length > 1 ? path.TrimEnd('/') : path;
+        if (normalized.Equals("/api/auth/register", StringComparison.OrdinalIgnoreCase))
         {
             return method.Equals("POST", StringComparison.OrdinalIgnoreCase);
         }
 
-        return path.StartsWith("/api/setup", StringComparison.OrdinalIgnoreCase)
+        return (normalized.Equals("/api/setup", StringComparison.OrdinalIgnoreCase)
+                || normalized.StartsWith("/api/setup/", StringComparison.OrdinalIgnoreCase))
             && !method.Equals("GET", StringComparison.OrdinalIgnoreCase)
             && !method.Equals("HEAD", StringComparison.OrdinalIgnoreCase);
     }

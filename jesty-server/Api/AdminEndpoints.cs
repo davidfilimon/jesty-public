@@ -52,11 +52,16 @@ public static class AdminEndpoints
             TunnelService tunnel,
             IServer server,
             IConfiguration configuration,
+            HttpContext context,
             CancellationToken cancellationToken) =>
         {
             var needsSetup = !await database.Users.AnyAsync(cancellationToken);
             var isAdmin = !authenticationEnabled || IsAdmin(user);
-            if (!needsSetup && !isAdmin)
+            var firstRunAllowed = !needsSetup || BootstrapAccess.Allows(
+                hasUsers: false,
+                configuration.GetValue(BootstrapAccess.AllowRemoteKey, false),
+                context.Connection.RemoteIpAddress);
+            if ((!needsSetup && !isAdmin) || (needsSetup && !firstRunAllowed))
             {
                 return Results.Ok(new
                 {
@@ -102,6 +107,7 @@ public static class AdminEndpoints
             MusicDbContext database,
             IConfiguration configuration,
             IHostEnvironment environment,
+            HttpContext context,
             CancellationToken cancellationToken) =>
         {
             var hasUsers = await database.Users.AnyAsync(cancellationToken);
@@ -109,6 +115,20 @@ public static class AdminEndpoints
             {
                 return Results.Json(
                     new { error = "Only an administrator can read the library folder." },
+                    statusCode: StatusCodes.Status403Forbidden);
+            }
+
+            if (!hasUsers
+                && !BootstrapAccess.Allows(
+                    hasUsers: false,
+                    configuration.GetValue(BootstrapAccess.AllowRemoteKey, false),
+                    context.Connection.RemoteIpAddress))
+            {
+                return Results.Json(
+                    new
+                    {
+                        error = "Open first-run setup from the server itself or through an SSH tunnel to see the library folder."
+                    },
                     statusCode: StatusCodes.Status403Forbidden);
             }
 
@@ -628,8 +648,24 @@ public static class AdminEndpoints
             return true;
         }
 
+        if (parsed.IsIPv4MappedToIPv6)
+        {
+            parsed = parsed.MapToIPv4();
+        }
+
+        if (parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            var ipv6 = parsed.GetAddressBytes();
+            return parsed.IsIPv6LinkLocal
+                || parsed.IsIPv6SiteLocal
+                || parsed.IsIPv6Multicast
+                || (ipv6[0] & 0xFE) == 0xFC
+                || IPAddress.IsLoopback(parsed);
+        }
+
         var bytes = parsed.GetAddressBytes();
         return bytes[0] == 10
+            || (bytes[0] == 100 && bytes[1] is >= 64 and <= 127)
             || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
             || (bytes[0] == 192 && bytes[1] == 168)
             || (bytes[0] == 169 && bytes[1] == 254)

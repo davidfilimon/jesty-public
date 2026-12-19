@@ -76,6 +76,25 @@ public sealed class ApnsPushSender(
         }
     }
 
+    /// <summary>APNs tokens are 64+ hexadecimal characters; nothing else is a valid device token.</summary>
+    public static bool IsValidDeviceToken(string? token)
+    {
+        if (string.IsNullOrEmpty(token) || token.Length is < 64 or > 200)
+        {
+            return false;
+        }
+
+        foreach (var character in token)
+        {
+            if (!char.IsAsciiHexDigit(character))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public bool IsConfigured =>
         Enabled
         && !string.IsNullOrWhiteSpace(KeyId)
@@ -111,7 +130,7 @@ public sealed class ApnsPushSender(
         var client = httpClientFactory.CreateClient(HttpClientName);
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
-            $"https://{Host}/3/device/{deviceToken}");
+            $"https://{Host}/3/device/{Uri.EscapeDataString(deviceToken)}");
         request.Headers.Authorization = new AuthenticationHeaderValue("bearer", jwt);
         request.Headers.TryAddWithoutValidation("apns-topic", BundleId);
         request.Headers.TryAddWithoutValidation("apns-push-type", "alert");

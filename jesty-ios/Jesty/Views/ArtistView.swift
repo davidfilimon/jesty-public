@@ -499,14 +499,16 @@ struct ArtistView: View {
     }
 
     private func loadProfile() async {
-        guard let api = session.api, let token = session.tokens?.accessToken else {
+        guard session.api != nil, session.tokens != nil else {
             loading = false
             return
         }
 
         loading = true
         do {
-            profile = try await api.artist(name: artist, token: token)
+            profile = try await session.authorized { api, token in
+                try await api.artist(name: artist, token: token)
+            }
             errorMessage = nil
         } catch {
             errorMessage = "Deezer could not be reached, so only your library is shown."

@@ -98,29 +98,29 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             blocked,
             cancellationToken);
 
-    private async Task<Domain.Song[]> RecentlyPlayedAsync(
+    private Task<Domain.Song[]> RecentlyPlayedAsync(
         Guid userId,
         HashSet<string>? blocked,
         CancellationToken cancellationToken)
     {
-        var ordered = await database.PlayEvents
+        var ordered = database.PlayEvents
             .AsNoTracking()
             .Where(play => play.UserId == userId)
             .GroupBy(play => play.SongId)
             .Select(group => new { SongId = group.Key, LastPlayedAt = group.Max(play => play.PlayedAt) })
             .OrderByDescending(item => item.LastPlayedAt)
-            .ToListAsync(cancellationToken);
-        return await LoadInOrderAsync(ordered.Select(item => item.SongId), blocked, cancellationToken);
+            .Select(item => item.SongId);
+        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
     }
 
-    private async Task<Domain.Song[]> OnRepeatAsync(
+    private Task<Domain.Song[]> OnRepeatAsync(
         Guid userId,
         DateTimeOffset now,
         HashSet<string>? blocked,
         CancellationToken cancellationToken)
     {
         var since = now.AddDays(-30);
-        var ordered = await database.PlayEvents
+        var ordered = database.PlayEvents
             .AsNoTracking()
             .Where(play => play.UserId == userId && play.PlayedAt >= since)
             .GroupBy(play => play.SongId)
@@ -132,80 +132,66 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             })
             .OrderByDescending(item => item.Plays)
             .ThenByDescending(item => item.LastPlayedAt)
-            .ToListAsync(cancellationToken);
-        return await LoadInOrderAsync(ordered.Select(item => item.SongId), blocked, cancellationToken);
+            .Select(item => item.SongId);
+        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
     }
 
-    private async Task<Domain.Song[]> ForgottenFavouritesAsync(
+    private Task<Domain.Song[]> ForgottenFavouritesAsync(
         Guid userId,
         DateTimeOffset now,
         HashSet<string>? blocked,
         CancellationToken cancellationToken)
     {
-        var liked = await database.LikedSongs
-            .AsNoTracking()
-            .Where(like => like.UserId == userId)
-            .Select(like => new { like.SongId, At = like.LikedAt })
-            .ToListAsync(cancellationToken);
-        var rated = await database.SongRatings
-            .AsNoTracking()
-            .Where(rating => rating.UserId == userId && rating.Rating >= 4)
-            .Select(rating => new { rating.SongId, At = rating.RatedAt })
-            .ToListAsync(cancellationToken);
         var cutoff = now.AddDays(-60);
-        var recent = await database.PlayEvents
+        var recent = database.PlayEvents
             .AsNoTracking()
             .Where(play => play.UserId == userId && play.PlayedAt >= cutoff)
-            .Select(play => play.SongId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-        var recentIds = recent.ToHashSet();
+            .Select(play => play.SongId);
+        var liked = database.LikedSongs
+            .AsNoTracking()
+            .Where(like => like.UserId == userId)
+            .Select(like => new { like.SongId, At = like.LikedAt });
+        var rated = database.SongRatings
+            .AsNoTracking()
+            .Where(rating => rating.UserId == userId && rating.Rating >= 4)
+            .Select(rating => new { rating.SongId, At = rating.RatedAt });
         var ordered = liked
             .Concat(rated)
-            .Where(item => !recentIds.Contains(item.SongId))
+            .Where(item => !recent.Contains(item.SongId))
             .GroupBy(item => item.SongId)
             .Select(group => new { SongId = group.Key, At = group.Max(item => item.At) })
             .OrderByDescending(item => item.At)
             .Select(item => item.SongId);
-        return await LoadInOrderAsync(ordered, blocked, cancellationToken);
+        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
     }
 
-    private async Task<Domain.Song[]> TopRatedAsync(
+    private Task<Domain.Song[]> TopRatedAsync(
         Guid userId,
         HashSet<string>? blocked,
         CancellationToken cancellationToken)
     {
-        var ordered = await database.SongRatings
+        var ordered = database.SongRatings
             .AsNoTracking()
             .Where(rating => rating.UserId == userId && rating.Rating >= 4)
             .OrderByDescending(rating => rating.Rating)
             .ThenByDescending(rating => rating.RatedAt)
-            .Select(rating => rating.SongId)
-            .ToListAsync(cancellationToken);
-        return await LoadInOrderAsync(ordered, blocked, cancellationToken);
+            .Select(rating => rating.SongId);
+        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
     }
 
-    private async Task<Domain.Song[]> NeverPlayedAsync(
+    private Task<Domain.Song[]> NeverPlayedAsync(
         Guid userId,
         HashSet<string>? blocked,
-        CancellationToken cancellationToken)
-    {
-        var played = await database.PlayEvents
-            .AsNoTracking()
-            .Where(play => play.UserId == userId)
-            .Select(play => play.SongId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-        var playedIds = played.ToHashSet();
-        return await TakeUnblockedAsync(
+        CancellationToken cancellationToken) =>
+        TakeUnblockedAsync(
             database.Songs
                 .AsNoTracking()
-                .Where(song => !playedIds.Contains(song.Id))
+                .Where(song => !database.PlayEvents.Any(play =>
+                    play.UserId == userId && play.SongId == song.Id))
                 .OrderByDescending(song => song.IndexedAt)
                 .ThenBy(song => song.Title),
             blocked,
             cancellationToken);
-    }
 
     /// <summary>
     /// Takes up to <see cref="Limit"/> songs from an ordered query, skipping tracks
@@ -258,19 +244,21 @@ public sealed class SmartPlaylistService(MusicDbContext database)
         return result.ToArray();
     }
 
-    private async Task<Domain.Song[]> LoadInOrderAsync(
-        IEnumerable<Guid> orderedIds,
+    private async Task<Domain.Song[]> LoadOrderedSongsAsync(
+        IQueryable<Guid> orderedIds,
         HashSet<string>? blocked,
         CancellationToken cancellationToken)
     {
-        var ids = orderedIds.ToList();
-        if (ids.Count == 0)
+        const int pageSize = 100;
+        var hasBlocked = blocked is { Count: > 0 };
+        if (!hasBlocked)
         {
-            return [];
-        }
+            var ids = await orderedIds.Take(Limit).ToListAsync(cancellationToken);
+            if (ids.Count == 0)
+            {
+                return [];
+            }
 
-        if (blocked is null || blocked.Count == 0)
-        {
             var songs = await database.Songs
                 .AsNoTracking()
                 .Where(song => ids.Contains(song.Id))
@@ -278,20 +266,24 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             return ids
                 .Where(id => songs.ContainsKey(id))
                 .Select(id => songs[id])
-                .Take(Limit)
                 .ToArray();
         }
 
-        const int batchSize = 100;
         var result = new List<Domain.Song>(Limit);
-        for (var offset = 0; offset < ids.Count && result.Count < Limit; offset += batchSize)
+        var skip = 0;
+        while (result.Count < Limit)
         {
-            var batch = ids.Skip(offset).Take(batchSize).ToList();
+            var page = await orderedIds.Skip(skip).Take(pageSize).ToListAsync(cancellationToken);
+            if (page.Count == 0)
+            {
+                break;
+            }
+
             var songs = await database.Songs
                 .AsNoTracking()
-                .Where(song => batch.Contains(song.Id))
+                .Where(song => page.Contains(song.Id))
                 .ToDictionaryAsync(song => song.Id, cancellationToken);
-            foreach (var id in batch)
+            foreach (var id in page)
             {
                 if (!songs.TryGetValue(id, out var song)
                     || BlockedArtistFilter.IsBlocked(song.Artist, blocked))
@@ -305,6 +297,13 @@ public sealed class SmartPlaylistService(MusicDbContext database)
                     break;
                 }
             }
+
+            if (page.Count < pageSize)
+            {
+                break;
+            }
+
+            skip += pageSize;
         }
 
         return result.ToArray();

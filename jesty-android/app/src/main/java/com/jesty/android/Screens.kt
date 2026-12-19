@@ -208,6 +208,11 @@ private fun ScanQrButton(onClick: () -> Unit) {
     }
 }
 
+private fun isHttpServerUrl(raw: String): Boolean {
+    val uri = Uri.parse(raw.trim())
+    return (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+}
+
 @Composable
 fun LoginScreen(viewModel: JestyViewModel) {
     var server by remember { mutableStateOf("") }
@@ -231,20 +236,19 @@ fun LoginScreen(viewModel: JestyViewModel) {
     var addServerError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val setupRequired = viewModel.savedServers.isEmpty()
+    var pendingConnectPrompt by remember { mutableStateOf<String?>(null) }
+    var pendingConnectPromptInvite by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(viewModel.pendingConnectUrl, viewModel.pendingConnectInvite) {
         val url = viewModel.pendingConnectUrl
         if (!url.isNullOrBlank()) {
             val cleaned = url.trim().trimEnd('/')
-            server = cleaned
-            viewModel.rememberServer(cleaned)
-            viewModel.updateServerUrl(cleaned)
-            val inviteCode = viewModel.pendingConnectInvite
-            if (!inviteCode.isNullOrBlank()) {
-                invite = inviteCode
-                creating = true
+            if (isHttpServerUrl(cleaned)) {
+                pendingConnectPrompt = cleaned
+                pendingConnectPromptInvite = viewModel.pendingConnectInvite
+            } else {
+                viewModel.consumeConnectUrl()
             }
-            viewModel.consumeConnectUrl()
         }
     }
 
@@ -267,21 +271,23 @@ fun LoginScreen(viewModel: JestyViewModel) {
                 }
                 if (!scannedUrl.isNullOrBlank()) {
                     val cleaned = scannedUrl.trim().trimEnd('/')
-                    if (scanForAdd) {
-                        addServerAddress = cleaned
-                        addingServer = true
-                        showServers = true
-                    } else {
-                        server = cleaned
-                    }
-                    val inviteCode = if (uri.scheme == "jesty" && uri.host == "connect") {
-                        uri.getQueryParameter("invite")
-                    } else {
-                        null
-                    }
-                    if (!inviteCode.isNullOrBlank()) {
-                        invite = inviteCode
-                        creating = true
+                    if (isHttpServerUrl(cleaned)) {
+                        if (scanForAdd) {
+                            addServerAddress = cleaned
+                            addingServer = true
+                            showServers = true
+                        } else {
+                            server = cleaned
+                        }
+                        val inviteCode = if (uri.scheme == "jesty" && uri.host == "connect") {
+                            uri.getQueryParameter("invite")
+                        } else {
+                            null
+                        }
+                        if (!inviteCode.isNullOrBlank()) {
+                            invite = inviteCode
+                            creating = true
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -310,6 +316,53 @@ fun LoginScreen(viewModel: JestyViewModel) {
         unfocusedTextColor = JestyColors.Text,
         cursorColor = JestyColors.Accent,
     )
+
+    pendingConnectPrompt?.let { targetUrl ->
+        AlertDialog(
+            onDismissRequest = {
+                pendingConnectPrompt = null
+                pendingConnectPromptInvite = null
+                viewModel.consumeConnectUrl()
+            },
+            title = { Text("Connect to this server?") },
+            text = {
+                Column {
+                    Text("Jesty will use and remember this server:", fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(targetUrl, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    pendingConnectPromptInvite?.takeIf { it.isNotBlank() }?.let { code ->
+                        Spacer(Modifier.height(8.dp))
+                        Text("Invite code: $code", fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    server = targetUrl
+                    viewModel.rememberServer(targetUrl)
+                    viewModel.updateServerUrl(targetUrl)
+                    pendingConnectPromptInvite?.takeIf { it.isNotBlank() }?.let { code ->
+                        invite = code
+                        creating = true
+                    }
+                    pendingConnectPrompt = null
+                    pendingConnectPromptInvite = null
+                    viewModel.consumeConnectUrl()
+                }) {
+                    Text("Connect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingConnectPrompt = null
+                    pendingConnectPromptInvite = null
+                    viewModel.consumeConnectUrl()
+                }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     Box(
         modifier = Modifier

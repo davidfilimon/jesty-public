@@ -2,8 +2,8 @@
 # Root-owned helper behind the "Server update" card.
 #
 # install.sh copies this file to /usr/local/libexec/jesty-update (root:root,
-# 0755) and writes /usr/local/libexec/jesty-update.conf with the checkout and
-# owner it should use. Hand edits to the installed copy are overwritten.
+# 0755) and writes /usr/local/libexec/jesty-update.conf with the root-owned
+# mirror checkout it should use. Hand edits to the installed copy are overwritten.
 #
 # It exists so the API never gets a sudo rule for git or for the installer
 # itself: the service account can only ask for a fixed set of read-only git
@@ -27,16 +27,42 @@ die() {
   exit 1
 }
 
-# The checkout belongs to the person who installed Jesty, not to the service
-# account, so git runs as that user with their HOME and credentials.
-git_owner() {
-  if ! command -v runuser >/dev/null 2>&1; then
-    die "runuser is not installed (util-linux)"
+# The update source must live in a root-owned, non-writable tree. Otherwise the
+# login user could replace install.sh or a git hook and the root service would
+# execute arbitrary code on the next update.
+ensure_root_owned_source() {
+  if [[ "$OWNER" != "root" ]]; then
+    die "the update source must be owned by root; re-run scripts/install.sh"
   fi
-  runuser -u "$OWNER" -- env HOME="$OWNER_HOME" GIT_TERMINAL_PROMPT=0 "$GIT" \
+
+  local path mode owner
+  for path in "$CHECKOUT" "$SOURCE_DIR" "$SOURCE_DIR/scripts/install.sh"; do
+    [[ -e "$path" ]] || die "$path is missing"
+    owner="$(stat -c '%U' "$path" 2>/dev/null || true)"
+    [[ "$owner" == "root" ]] || die "$path must be owned by root, not '$owner'"
+    mode="$(stat -c '%a' "$path" 2>/dev/null || true)"
+    [[ -n "$mode" ]] || die "could not read the mode of $path"
+    if (( (8#${mode} & 8#022) != 0 )); then
+      die "$path must not be writable by group or others"
+    fi
+  done
+
+  local bad
+  bad="$(find "$CHECKOUT" -xdev \( ! -user root -o -perm /022 \) -print -quit 2>/dev/null || true)"
+  if [[ -n "$bad" ]]; then
+    die "the update source contains a non-root or writable entry: $bad"
+  fi
+}
+
+# Git runs as root on the root-owned mirror; the operator's checkout is never
+# touched or executed by this service.
+git_root() {
+  env HOME="$OWNER_HOME" GIT_TERMINAL_PROMPT=0 "$GIT" \
     -c safe.directory="$CHECKOUT" -c safe.directory="$SOURCE_DIR" \
     -C "$SOURCE_DIR" "$@"
 }
+
+ensure_root_owned_source
 
 case "${1:-}" in
   git)
@@ -55,7 +81,7 @@ case "${1:-}" in
         "rev-parse --short @{u}" | "fetch --quiet --prune") ;;
       *) die "refused an unsupported git operation" ;;
     esac
-    git_owner "$@"
+    git_root "$@"
     ;;
 
   update)
@@ -66,18 +92,22 @@ case "${1:-}" in
       die "$CHECKOUT is no longer a git checkout"
     fi
 
-    git_owner pull --quiet --ff-only
+    git_root pull --quiet --ff-only
 
-    status="$(git_owner status --porcelain --untracked-files=no)"
+    status="$(git_root status --porcelain --untracked-files=no)"
     if [[ -n "$status" ]]; then
       die "the checkout has uncommitted changes; commit or restore them first"
     fi
 
-    current="$(git_owner rev-parse HEAD)"
-    upstream="$(git_owner rev-parse "origin/$BRANCH")"
+    current="$(git_root rev-parse HEAD)"
+    upstream="$(git_root rev-parse "origin/$BRANCH")"
     if [[ "$current" != "$upstream" ]]; then
       die "the checkout is not at origin/$BRANCH; refusing to run the installer"
     fi
+
+    # Re-check after the pull: the fetched files must still be root-owned and
+    # read-only before the installer runs as root.
+    ensure_root_owned_source
 
     # Pass the layout the install was created with. Without these flags an update
     # reset a custom --dir/--data/--music/--user install to the defaults.

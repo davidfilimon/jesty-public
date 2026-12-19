@@ -14,84 +14,107 @@ public sealed class RecapService(MusicDbContext database)
     {
         var start = new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var end = start.AddYears(1);
-        var plays = await database.PlayEvents
+        var plays = database.PlayEvents
             .AsNoTracking()
-            .Where(play => play.UserId == userId && play.PlayedAt >= start && play.PlayedAt < end)
-            .Include(play => play.Song)
-            .ToListAsync(cancellationToken);
+            .Where(play => play.UserId == userId && play.PlayedAt >= start && play.PlayedAt < end);
 
         var monthly = new int[12];
-        foreach (var play in plays)
+        for (var month = 0; month < 12; month++)
         {
-            monthly[play.PlayedAt.UtcDateTime.Month - 1]++;
+            var monthStart = start.AddMonths(month);
+            var monthEnd = monthStart.AddMonths(1);
+            monthly[month] = await plays.CountAsync(
+                play => play.PlayedAt >= monthStart && play.PlayedAt < monthEnd,
+                cancellationToken);
         }
 
-        var totalListening = plays.Sum(playedSeconds);
-        var topSongs = plays
+        var totalPlays = monthly.Sum();
+        var completedPlays = await plays.CountAsync(
+            play => play.Completed == true,
+            cancellationToken);
+        var totalListening = await plays.SumAsync(
+            play => play.ListenedSeconds == null
+                ? (play.Completed == true ? (play.DurationSeconds ?? 0) : 0)
+                : (play.ListenedSeconds > 0 ? play.ListenedSeconds.Value : 0),
+            cancellationToken);
+        var uniqueSongs = await plays
+            .Select(play => play.SongId)
+            .Distinct()
+            .CountAsync(cancellationToken);
+        var uniqueArtists = await plays
+            .Select(play => play.Song.Artist)
+            .Where(artist => artist != null && artist.Trim() != "")
+            .Select(artist => artist!.Trim().ToLower())
+            .Distinct()
+            .CountAsync(cancellationToken);
+
+        var topSongRows = await plays
             .GroupBy(play => play.SongId)
             .Select(group => new
             {
-                Song = group.First().Song,
+                SongId = group.Key,
                 PlayCount = group.Count(),
-                ListeningSeconds = group.Sum(playedSeconds)
+                ListeningSeconds = group.Sum(play => play.ListenedSeconds == null
+                    ? (play.Completed == true ? (play.DurationSeconds ?? 0) : 0)
+                    : (play.ListenedSeconds > 0 ? play.ListenedSeconds.Value : 0))
             })
             .OrderByDescending(item => item.PlayCount)
             .ThenByDescending(item => item.ListeningSeconds)
-            .ThenBy(item => item.Song.Title, StringComparer.OrdinalIgnoreCase)
             .Take(5)
-            .Select(item => new RecapSong(item.Song, item.PlayCount, item.ListeningSeconds))
+            .ToArrayAsync(cancellationToken);
+        var topSongIds = topSongRows.Select(item => item.SongId).ToArray();
+        var topSongMap = await database.Songs
+            .AsNoTracking()
+            .Where(song => topSongIds.Contains(song.Id))
+            .ToDictionaryAsync(song => song.Id, cancellationToken);
+        var topSongs = topSongRows
+            .Where(item => topSongMap.ContainsKey(item.SongId))
+            .Select(item => new RecapSong(
+                topSongMap[item.SongId],
+                item.PlayCount,
+                item.ListeningSeconds))
             .ToArray();
 
-        var topArtists = plays
-            .Where(play => !string.IsNullOrWhiteSpace(play.Song.Artist))
-            .GroupBy(play => play.Song.Artist!.Trim(), StringComparer.OrdinalIgnoreCase)
+        var topArtists = await plays
+            .Where(play => play.Song.Artist != null && play.Song.Artist.Trim() != "")
+            .GroupBy(play => play.Song.Artist!.Trim().ToLower())
             .Select(group => new
             {
-                Name = group.First().Song.Artist!.Trim(),
+                Name = group.Max(play => play.Song.Artist!.Trim()) ?? string.Empty,
                 PlayCount = group.Count(),
-                ListeningSeconds = group.Sum(playedSeconds)
+                ListeningSeconds = group.Sum(play => play.ListenedSeconds == null
+                    ? (play.Completed == true ? (play.DurationSeconds ?? 0) : 0)
+                    : (play.ListenedSeconds > 0 ? play.ListenedSeconds.Value : 0))
             })
             .OrderByDescending(item => item.PlayCount)
             .ThenByDescending(item => item.ListeningSeconds)
             .Take(5)
             .Select(item => new RecapArtist(item.Name, item.PlayCount, item.ListeningSeconds))
-            .ToArray();
+            .ToArrayAsync(cancellationToken);
 
-        var topGenres = plays
-            .Where(play => !string.IsNullOrWhiteSpace(play.Song.Genre))
-            .GroupBy(play => play.Song.Genre!.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Select(group => new { Name = group.First().Song.Genre!.Trim(), PlayCount = group.Count() })
+        var topGenres = await plays
+            .Where(play => play.Song.Genre != null && play.Song.Genre.Trim() != "")
+            .GroupBy(play => play.Song.Genre!.Trim().ToLower())
+            .Select(group => new
+            {
+                Name = group.Max(play => play.Song.Genre!.Trim()) ?? string.Empty,
+                PlayCount = group.Count()
+            })
             .OrderByDescending(item => item.PlayCount)
             .Take(5)
             .Select(item => new RecapGenre(item.Name, item.PlayCount))
-            .ToArray();
-
-        var uniqueArtists = plays
-            .Select(play => play.Song.Artist?.Trim())
-            .Where(artist => !string.IsNullOrWhiteSpace(artist))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
+            .ToArrayAsync(cancellationToken);
 
         return new YearRecap(
             year,
-            plays.Count,
-            plays.Count(play => play.Completed == true),
+            totalPlays,
+            completedPlays,
             totalListening,
-            plays.Select(play => play.SongId).Distinct().Count(),
+            uniqueSongs,
             uniqueArtists,
             monthly,
             topSongs,
             topArtists,
             topGenres);
-    }
-
-    private static int playedSeconds(Domain.PlayEvent play)
-    {
-        if (play.ListenedSeconds is { } listened)
-        {
-            return Math.Max(0, listened);
-        }
-
-        return play.Completed == true ? Math.Max(0, play.DurationSeconds ?? 0) : 0;
     }
 }

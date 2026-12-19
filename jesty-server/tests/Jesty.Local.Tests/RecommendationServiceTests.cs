@@ -120,7 +120,7 @@ public sealed class RecommendationServiceTests
     }
 
     [Fact]
-    public async Task RecordPlayCountsTheSameSongInANewSession()
+    public async Task RecordPlayCountsAReplayWithANewSessionIdOnce()
     {
         await using var database = CreateDatabase();
         var userId = Guid.NewGuid();
@@ -130,7 +130,7 @@ public sealed class RecommendationServiceTests
         await service.RecordPlayAsync(userId, song.Id, new PlayStartRequest(SessionId: Guid.NewGuid()));
         await service.RecordPlayAsync(userId, song.Id, new PlayStartRequest(SessionId: Guid.NewGuid()));
 
-        Assert.Equal(2, database.PlayEvents.Count());
+        Assert.Single(database.PlayEvents);
     }
 
     [Fact]

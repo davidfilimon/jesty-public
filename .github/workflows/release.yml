@@ -54,9 +54,11 @@ jobs:
       - name: Resolve the tag and version
         id: resolve
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${{ github.event.inputs.tag || github.ref_name }}"
+          tag="$RELEASE_TAG"
           if [ -z "$tag" ]; then
             echo "::error::No tag to release. Push a v* tag or set the workflow input."
             exit 1

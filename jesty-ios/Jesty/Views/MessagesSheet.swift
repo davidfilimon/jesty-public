@@ -402,7 +402,9 @@ private struct MessageBubble: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 6)
-            if let urlString = message.albumUrl, let url = URL(string: urlString) {
+            if let urlString = message.albumUrl,
+               let url = URL(string: urlString),
+               isWebURL(url) {
                 Link(destination: url) {
                     Text("Deezer")
                         .font(.caption.weight(.semibold))
@@ -412,9 +414,16 @@ private struct MessageBubble: View {
         }
     }
 
+    private func isWebURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == "http" || scheme == "https"
+    }
+
     @ViewBuilder
     private var albumArt: some View {
-        if let urlString = message.albumCoverUrl, let url = URL(string: urlString) {
+        if let urlString = message.albumCoverUrl,
+           let url = URL(string: urlString),
+           isWebURL(url) {
             AsyncImage(url: url) { phase in
                 if let image = phase.image {
                     image

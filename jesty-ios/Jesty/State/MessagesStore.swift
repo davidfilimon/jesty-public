@@ -11,11 +11,24 @@ final class MessagesStore: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
 
+    private var generation = 0
+
+    /// Clears account-scoped threads and unread counts, used on sign-out.
+    func reset() {
+        generation &+= 1
+        threads = []
+        unreadByUser = [:]
+        unreadTotal = 0
+        isLoading = false
+        errorMessage = nil
+    }
+
     func load(session: Session) async {
         guard session.tokens != nil else {
             return
         }
 
+        let current = generation
         if threads.isEmpty {
             isLoading = true
         }
@@ -23,6 +36,7 @@ final class MessagesStore: ObservableObject {
             let rows = try await session.authorized { api, token in
                 try await api.messageThreads(token: token)
             }
+            guard current == generation else { return }
             threads = rows
             var unread: [UUID: Int] = [:]
             for row in rows where row.unreadCount > 0 {
@@ -32,11 +46,14 @@ final class MessagesStore: ObservableObject {
             unreadTotal = unread.values.reduce(0, +)
             errorMessage = nil
         } catch {
+            guard current == generation else { return }
             if threads.isEmpty {
                 errorMessage = error.localizedDescription
             }
         }
-        isLoading = false
+        if current == generation {
+            isLoading = false
+        }
     }
 
     func unreadCount(for userId: UUID) -> Int {

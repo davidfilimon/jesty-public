@@ -1,6 +1,7 @@
 package com.jesty.android
 
 import android.app.Application
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.getValue
@@ -8,6 +9,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import coil.Coil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -16,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -29,8 +34,51 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 
+private fun createSecurePreferences(application: Application): SharedPreferences {
+    val legacy = application.getSharedPreferences("jesty", Application.MODE_PRIVATE)
+    val secure = try {
+        val masterKey = MasterKey.Builder(application)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        EncryptedSharedPreferences.create(
+            application,
+            "jesty_secure",
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        )
+    } catch (_: Exception) {
+        // Older devices without a usable keystore keep the old store instead of crashing.
+        legacy
+    }
+
+    if (secure !== legacy) {
+        if (legacy.all.isNotEmpty()) {
+            val editor = secure.edit()
+            for ((key, value) in legacy.all) {
+                if (secure.contains(key)) continue
+                when (value) {
+                    is String -> editor.putString(key, value)
+                    is Boolean -> editor.putBoolean(key, value)
+                    is Int -> editor.putInt(key, value)
+                    is Long -> editor.putLong(key, value)
+                    is Float -> editor.putFloat(key, value)
+                    is Set<*> -> {
+                        @Suppress("UNCHECKED_CAST")
+                        editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    }
+                }
+            }
+            editor.commit()
+            legacy.edit().clear().commit()
+        }
+    }
+
+    return secure
+}
+
 class JestyViewModel(application: Application) : AndroidViewModel(application) {
-    private val prefs = application.getSharedPreferences("jesty", Application.MODE_PRIVATE)
+    private val prefs = createSecurePreferences(application)
     private val api = ApiClient { serverUrl }
 
     var serverUrl by mutableStateOf(
@@ -291,8 +339,11 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyConnectUrl(url: String, invite: String?) {
-        pendingConnectUrl = url
-        pendingConnectInvite = invite
+        val cleaned = url.trim().trimEnd('/')
+        val uri = Uri.parse(cleaned)
+        if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrBlank()) return
+        pendingConnectUrl = cleaned
+        pendingConnectInvite = invite?.trim()?.takeIf { it.isNotBlank() }
     }
 
     fun consumeConnectUrl() {
@@ -378,6 +429,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             sessions = emptyList()
             accountProfile = null
             lyricsCache.clear()
+            clearImageCaches()
         }
     }
 
@@ -479,19 +531,23 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOut() {
         val current = tokens
-        viewModelScope.launch {
-            stopBackgroundLoops()
-            party.reset()
-            player.stop()
-            if (current != null) {
+        // Clear the local session immediately; revoking the refresh token is best
+        // effort and must never hold the user on a spinner while offline.
+        stopBackgroundLoops()
+        party.reset()
+        player.stop()
+        clearLocalSession(removeDownloads = false)
+        if (current != null) {
+            viewModelScope.launch {
                 try {
-                    val body = buildJsonObject { put("refreshToken", current.refreshToken) }.toString()
-                    api.send("POST", "/api/auth/logout", body = body)
+                    withTimeoutOrNull(2_000) {
+                        val body = buildJsonObject { put("refreshToken", current.refreshToken) }.toString()
+                        api.send("POST", "/api/auth/logout", body = body)
+                    }
                 } catch (_: Exception) {
                     // Signing out locally must succeed even if the server is unreachable.
                 }
             }
-            clearLocalSession(removeDownloads = false)
         }
     }
 
@@ -556,6 +612,17 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         socialError = null
         socialNotice = null
         lyricsCache.clear()
+        clearImageCaches()
+    }
+
+    private fun clearImageCaches() {
+        try {
+            val loader = Coil.imageLoader(getApplication())
+            loader.memoryCache?.clear()
+            viewModelScope.launch(Dispatchers.IO) { loader.diskCache?.clear() }
+        } catch (_: Exception) {
+            // Coil is optional to clear; signing out must still finish.
+        }
     }
 
     fun loadAll() {

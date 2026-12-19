@@ -39,6 +39,25 @@ public sealed class ServerSyncService(
     private const long RequiredHeadroomBytes = 512L * 1024 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private static readonly HashSet<string> AllowedPlaylistCoverTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif"
+    };
+
+    public static string? NormalizePlaylistCoverContentType(string? contentType)
+    {
+        var normalized = contentType?.Trim().ToLowerInvariant();
+        return normalized is not null
+            && normalized.Length <= 64
+            && AllowedPlaylistCoverTypes.Contains(normalized)
+                ? normalized
+                : null;
+    }
+
     /// <summary>Extensions the scanner imports; a peer may only land these.</summary>
     private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -199,9 +218,12 @@ public sealed class ServerSyncService(
                 .SingleOrDefaultAsync(playlist => playlist.Id == imported.LocalPlaylistId, cancellationToken);
             if (existing is not null)
             {
-                if (existing.CoverData is null && shared.CoverData is not null)
+                var coverType = NormalizePlaylistCoverContentType(shared.CoverContentType);
+                if (existing.CoverData is null
+                    && shared.CoverData is not null
+                    && coverType is not null)
                 {
-                    existing.CoverContentType = shared.CoverContentType;
+                    existing.CoverContentType = coverType;
                     existing.CoverData = shared.CoverData;
                     await database.SaveChangesAsync(cancellationToken);
                 }
@@ -219,6 +241,7 @@ public sealed class ServerSyncService(
             name = "Shared playlist";
         }
 
+        var importedCoverType = NormalizePlaylistCoverContentType(shared.CoverContentType);
         var playlist = new Playlist
         {
             Id = Guid.NewGuid(),
@@ -226,8 +249,8 @@ public sealed class ServerSyncService(
             Name = name.Length > 100 ? name[..100] : name,
             CreatedAt = now,
             UpdatedAt = now,
-            CoverContentType = shared.CoverContentType,
-            CoverData = shared.CoverData,
+            CoverContentType = importedCoverType,
+            CoverData = importedCoverType is null ? null : shared.CoverData,
             IsPublic = true
         };
         database.Playlists.Add(playlist);
@@ -373,12 +396,11 @@ public sealed class ServerSyncService(
 
     private async Task RunAsync(Job job, CancellationToken cancellationToken)
     {
+        using var scope = scopeFactory.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+        var scanner = scope.ServiceProvider.GetRequiredService<LocalMusicScanner>();
         try
         {
-            using var scope = scopeFactory.CreateScope();
-            var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
-            var scanner = scope.ServiceProvider.GetRequiredService<LocalMusicScanner>();
-
             var peer = await database.ServerPeers
                 .SingleOrDefaultAsync(item => item.Id == job.PeerId, cancellationToken);
             if (peer is null)
@@ -445,6 +467,7 @@ public sealed class ServerSyncService(
             var available = diskSpace.AvailableBytes(root);
             if (withHeadroom > available)
             {
+                await PersistMappingsAsync(database);
                 Finish(
                     job,
                     $"Not enough free space: this sync needs {FormatSize(withHeadroom)} but only {FormatSize(available)} is available.");
@@ -456,6 +479,9 @@ public sealed class ServerSyncService(
                 cancellationToken.ThrowIfCancellationRequested();
                 if (diskSpace.AvailableBytes(root) < RequiredHeadroomBytes)
                 {
+                    // Keep the mappings of the files already copied so the next pass
+                    // recognises them instead of leaving orphaned audio files behind.
+                    await PersistMappingsAsync(database);
                     Finish(
                         job,
                         "The disk filled up before the sync finished. Free some space and try again.");
@@ -576,12 +602,26 @@ public sealed class ServerSyncService(
         }
         catch (OperationCanceledException)
         {
+            await PersistMappingsAsync(database);
             Finish(job, "The sync was cancelled.");
         }
         catch (Exception exception)
         {
+            await PersistMappingsAsync(database);
             logger.LogWarning(exception, "Sync with the peer failed.");
             Finish(job, "The sync failed. Check the server log for the reason.");
+        }
+    }
+
+    private async Task PersistMappingsAsync(MusicDbContext database)
+    {
+        try
+        {
+            await database.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "Could not persist sync mappings after the sync stopped.");
         }
     }
 
@@ -942,7 +982,13 @@ public sealed class ServerSyncService(
                 continue;
             }
 
-            copy.CoverContentType = shared.CoverContentType;
+            var coverType = NormalizePlaylistCoverContentType(shared.CoverContentType);
+            if (coverType is null)
+            {
+                continue;
+            }
+
+            copy.CoverContentType = coverType;
             copy.CoverData = shared.CoverData;
             copy.UpdatedAt = now;
         }
@@ -967,7 +1013,16 @@ public sealed class ServerSyncService(
             return null;
         }
 
-        var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
+        var contentType = NormalizePlaylistCoverContentType(
+            response.Content.Headers.ContentType?.MediaType);
+        if (contentType is null)
+        {
+            logger.LogWarning(
+                "Ignored a playlist cover with an unsupported content type from {Peer}.",
+                peer.BaseUrl);
+            return null;
+        }
+
         var data = await ReadBoundedAsync(response.Content, MaxPlaylistCoverBytes, cancellationToken);
         return data.Length == 0 ? null : (contentType, data);
     }

@@ -86,6 +86,21 @@ private enum ArtworkDisk {
             try? FileManager.default.removeItem(at: url)
         }
     }
+
+    static func clear() {
+        guard let directory else {
+            return
+        }
+        ioQueue.async {
+            let contents = (try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil
+            )) ?? []
+            for url in contents {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
 }
 
 @MainActor
@@ -105,6 +120,7 @@ final class ArtworkStore: ObservableObject {
     private var avatarFetchedAt: [UUID: Date] = [:]
     private var avatarMissAt: [UUID: Date] = [:]
     private var playlistFetchedAt: [UUID: Date] = [:]
+    private var generation = 0
     private let cacheTTL: TimeInterval = 300
     // A user without a photo is normal; avoid re-requesting the 404 on every
     // activity refresh.
@@ -119,11 +135,37 @@ final class ArtworkStore: ObservableObject {
         nowPlayingCache.totalCostLimit = 24 * 1024 * 1024
     }
 
+    /// Clears every cached image, in-flight fetch and disk entry, used on
+    /// sign-out so one account's artwork never leaks into the next one.
+    func reset() {
+        generation &+= 1
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        songTasks.values.forEach { $0.cancel() }
+        fullImageTasks.values.forEach { $0.cancel() }
+        playlistTasks.values.forEach { $0.cancel() }
+        avatarTasks.values.forEach { $0.cancel() }
+        songTasks.removeAll()
+        fullImageTasks.removeAll()
+        playlistTasks.removeAll()
+        playlistTaskRevision.removeAll()
+        avatarTasks.removeAll()
+        songCache.removeAllObjects()
+        playlistCache.removeAllObjects()
+        avatarCache.removeAllObjects()
+        nowPlayingCache.removeAllObjects()
+        avatarFetchedAt.removeAll()
+        avatarMissAt.removeAll()
+        playlistFetchedAt.removeAll()
+        ArtworkDisk.clear()
+    }
+
     /// Loads already-cached thumbnails from disk into memory in parallel without
     /// hitting the network, used to make cold launch instant.
     func warmFromDisk(songIds: [UUID]) async {
         let missing = songIds.filter { cachedSong($0) == nil }
         guard !missing.isEmpty else { return }
+        let current = generation
         await withTaskGroup(of: (UUID, UncheckedSendable<UIImage?>).self) { group in
             for id in missing {
                 group.addTask {
@@ -132,6 +174,7 @@ final class ArtworkStore: ObservableObject {
                 }
             }
             for await (id, wrapped) in group {
+                guard current == generation else { return }
                 if let image = wrapped.value {
                     songCache.setObject(image, forKey: id.uuidString as NSString)
                 }
@@ -164,9 +207,11 @@ final class ArtworkStore: ObservableObject {
         if let cached = cachedSong(id) {
             return cached
         }
+        let current = generation
         guard let image = await Self.readDiskAsync("song", id) else {
             return nil
         }
+        guard current == generation else { return nil }
         songCache.setObject(image, forKey: id.uuidString as NSString)
         return image
     }
@@ -179,23 +224,29 @@ final class ArtworkStore: ObservableObject {
             return await task.value
         }
 
+        let current = generation
         let task = Task<UIImage?, Never> { [weak self] in
             guard let self else { return nil }
             if let disk = await Self.readDiskAsync("song", id) {
+                guard current == self.generation else { return nil }
                 self.songCache.setObject(disk, forKey: id.uuidString as NSString)
                 return disk
             }
+            guard current == self.generation else { return nil }
             guard let source = await self.coverImage(for: id, session: session) else {
                 return nil
             }
+            guard current == self.generation else { return nil }
             guard let image = await Self.thumbnail(from: source) else {
                 return nil
             }
+            guard current == self.generation else { return nil }
             Self.writeDisk("song", id, image: image)
             return image
         }
         songTasks[id] = task
         let image = await task.value
+        guard current == generation else { return nil }
         songTasks[id] = nil
         if let image {
             songCache.setObject(image, forKey: id.uuidString as NSString)
@@ -234,9 +285,11 @@ final class ArtworkStore: ObservableObject {
         if let cached = cachedAvatar(id) {
             return cached
         }
+        let current = generation
         guard let image = await Self.readDiskAsync("avatar", id) else {
             return nil
         }
+        guard current == generation else { return nil }
         // Paint the disk copy straight away, but do not mark it fresh: the caller
         // still revalidates it, otherwise an expired photo would never refresh.
         avatarCache.setObject(image, forKey: id.uuidString as NSString)
@@ -264,13 +317,15 @@ final class ArtworkStore: ObservableObject {
             return await task.value
         }
 
-        let task = Task<UIImage?, Never> {
+        let current = generation
+        let task = Task<UIImage?, Never> { [weak self] in
             do {
                 let data = try await session.authorized { api, token in
                     try await api.avatar(userId: id, token: token)
                 }
                 let image = await Self.decodeThumbnail(data, size: CGSize(width: 128, height: 128))
                 if let image {
+                    guard let self, current == self.generation else { return nil }
                     Self.writeDisk("avatar", id, image: image)
                 }
                 return image
@@ -280,6 +335,7 @@ final class ArtworkStore: ObservableObject {
         }
         avatarTasks[id] = task
         let image = await task.value
+        guard current == generation else { return nil }
         avatarTasks[id] = nil
         if let image {
             avatarCache.setObject(image, forKey: id.uuidString as NSString)
@@ -312,9 +368,11 @@ final class ArtworkStore: ObservableObject {
         if let cached = cachedPlaylist(id) {
             return cached
         }
+        let current = generation
         guard let image = await Self.readDiskAsync("playlist", id) else {
             return nil
         }
+        guard current == generation else { return nil }
         playlistCache.setObject(image, forKey: id.uuidString as NSString)
         return image
     }
@@ -344,15 +402,19 @@ final class ArtworkStore: ObservableObject {
         if let cached = nowPlayingCache.object(forKey: key) {
             return cached
         }
+        let current = generation
         guard let source = await coverImage(for: id, session: session) else {
             return nil
         }
+        guard current == generation else { return nil }
         let composed = await Self.lockScreenCopy(source)
+        guard current == generation else { return nil }
         nowPlayingCache.setObject(composed, forKey: key, cost: Self.byteCost(composed))
         // The full cover also seeds the small cache, so the player bar and the
         // lists paint the coming track without a second request.
         if cachedSong(id) == nil,
            let thumbnail = await Self.thumbnail(from: source) {
+            guard current == generation else { return composed }
             Self.writeDisk("song", id, image: thumbnail)
             songCache.setObject(thumbnail, forKey: key)
         }
@@ -366,11 +428,13 @@ final class ArtworkStore: ObservableObject {
         if let task = fullImageTasks[id] {
             return await task.value
         }
-        let task = Task<UIImage?, Never> {
+        let current = generation
+        let task = Task<UIImage?, Never> { [weak self] in
             do {
                 let data = try await session.authorized { api, token in
                     try await api.cover(songId: id, token: token)
                 }
+                guard let self, current == self.generation else { return nil }
                 return await Self.decodeImage(data)
             } catch {
                 return nil
@@ -378,6 +442,7 @@ final class ArtworkStore: ObservableObject {
         }
         fullImageTasks[id] = task
         let image = await task.value
+        guard current == generation else { return nil }
         fullImageTasks[id] = nil
         return image
     }
@@ -400,6 +465,7 @@ final class ArtworkStore: ObservableObject {
             playlistTasks[id] = nil
         }
 
+        let current = generation
         let task = Task<UIImage?, Never> { [weak self] in
             do {
                 let data = try await session.authorized { api, token in
@@ -409,11 +475,11 @@ final class ArtworkStore: ObservableObject {
                         revision: forceRefresh ? revision : nil
                     )
                 }
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, current == self?.generation else {
                     return nil
                 }
                 let image = await Self.decodeThumbnail(data, size: CGSize(width: 512, height: 512))
-                guard !Task.isCancelled else {
+                guard !Task.isCancelled, current == self?.generation else {
                     return nil
                 }
                 // Do not let a slow old request overwrite the newer cover on disk.
@@ -428,6 +494,7 @@ final class ArtworkStore: ObservableObject {
         playlistTasks[id] = task
         playlistTaskRevision[id] = revision
         let image = await task.value
+        guard current == generation else { return nil }
         if playlistTaskRevision[id] == revision {
             playlistTasks[id] = nil
             playlistTaskRevision[id] = nil

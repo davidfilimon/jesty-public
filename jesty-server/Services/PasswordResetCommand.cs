@@ -110,6 +110,25 @@ public static class PasswordResetCommand
         string? password,
         CancellationToken cancellationToken = default)
     {
+        // A reset must not interleave with a refresh that has revoked its old
+        // token but not yet inserted the replacement.
+        await SessionMutationGate.WaitAsync(cancellationToken);
+        try
+        {
+            return await ResetUnlockedAsync(database, identifier, password, cancellationToken);
+        }
+        finally
+        {
+            SessionMutationGate.Release();
+        }
+    }
+
+    private static async Task<PasswordResetResult> ResetUnlockedAsync(
+        MusicDbContext database,
+        string identifier,
+        string? password,
+        CancellationToken cancellationToken)
+    {
         var normalized = (identifier ?? string.Empty).Trim().ToLowerInvariant();
         var user = normalized.Length == 0
             ? null

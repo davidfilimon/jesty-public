@@ -22,3 +22,36 @@ final class AppEnvironment {
 
     private init() {}
 }
+
+/// Excludes a cache folder from iCloud backups: library/Home/player state can be
+/// rebuilt from the server and must not inflate the user's device backup.
+func excludeFromBackup(_ url: URL) {
+    var target = url
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? target.setResourceValues(values)
+}
+
+/// Resolves a server stream address and only accepts http(s) with a host.
+func resolvedStreamURL(_ raw: String?, base: URL) -> URL? {
+    guard let raw,
+          let resolved = URL(
+              string: raw.trimmingCharacters(in: .whitespacesAndNewlines),
+              relativeTo: base
+          )?.absoluteURL,
+          let scheme = resolved.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          resolved.host != nil else {
+        return nil
+    }
+    return resolved
+}
+
+/// Only http(s) URLs may be opened from album/artist/release links.
+func validatedWebURL(_ raw: String?) -> URL? {
+    guard let raw, let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https" else {
+        return nil
+    }
+    return url
+}

@@ -43,6 +43,12 @@ interface OfflineDocument {
 const memoryUrls = new Map<string, string>()
 let offlineAccountId: string | null = readStoredAccountId()
 
+/** Explicit account/server scope for a download or its rollback. */
+export interface OfflineScope {
+  account: string | null
+  server: string
+}
+
 /** Keeps downloaded playlists private to the signed-in account on this browser. */
 export function setOfflineAccount(userId: string | null): void {
   offlineAccountId = userId?.trim() || null
@@ -77,14 +83,19 @@ function offlineToken(): string | null {
 }
 
 /** Adds the per-launch desktop token to `/__offline/*` requests. */
-function offlineUrl(path: string, params?: Record<string, string>): string {
-  const account = currentAccountId()
+function offlineUrl(
+  path: string,
+  params?: Record<string, string>,
+  scope?: OfflineScope,
+): string {
+  const account = scope ? scope.account : currentAccountId()
+  const server = scope ? scope.server : currentServerKey()
   const search = new URLSearchParams(params)
   if (account) {
     // The desktop index and files are scoped per account and server so one
     // listener cannot see or delete another listener's downloads.
     search.set('account', account)
-    search.set('server', currentServerKey())
+    search.set('server', server)
   }
   const token = offlineToken()
   if (token) search.set('jesty_offline_token', token)
@@ -330,9 +341,12 @@ export async function clearOfflineDownloads(): Promise<void> {
   await deleteOfflineSongs(removable)
 }
 
-function audioKey(songId: string): string {
-  const account = currentAccountId() ?? ''
-  return `song:${account}|${currentServerKey()}|${songId}`
+function audioKey(
+  songId: string,
+  accountId: string | null = currentAccountId(),
+  server: string = currentServerKey(),
+): string {
+  return `song:${accountId ?? ''}|${server}|${songId}`
 }
 
 async function bridgeError(response: Response): Promise<Error> {
@@ -346,11 +360,15 @@ async function bridgeError(response: Response): Promise<Error> {
 }
 
 /** Stores one track. `name` is only a hint for the folder on desktop. */
-export async function saveOfflineSong(song: Song, blob: Blob): Promise<void> {
+export async function saveOfflineSong(
+  song: Song,
+  blob: Blob,
+  scope?: OfflineScope,
+): Promise<void> {
   if (usesDiskStorage()) {
     const name = fileNameFor(song)
     const response = await fetch(
-      offlineUrl(`/__offline/songs/${encodeURIComponent(song.id)}`, { name }),
+      offlineUrl(`/__offline/songs/${encodeURIComponent(song.id)}`, { name }, scope),
       {
         method: 'POST',
         headers: offlineHeaders({ 'Content-Type': blob.type || 'application/octet-stream' }),
@@ -363,7 +381,7 @@ export async function saveOfflineSong(song: Song, blob: Blob): Promise<void> {
 
   // Browsers without a secure context have no Cache Storage at all. Throwing
   // here aborts the download instead of marking an empty playlist as saved.
-  const cacheKey = audioKey(song.id)
+  const cacheKey = audioKey(song.id, scope?.account, scope?.server)
   await writeBlobToDisk(
     audioCacheName,
     cacheKey,
@@ -401,8 +419,8 @@ export async function offlineSongUrl(songId: string): Promise<string | null> {
   return url
 }
 
-export async function deleteOfflineSong(songId: string): Promise<void> {
-  const cacheKey = audioKey(songId)
+export async function deleteOfflineSong(songId: string, scope?: OfflineScope): Promise<void> {
+  const cacheKey = audioKey(songId, scope?.account, scope?.server)
   const cached = memoryUrls.get(cacheKey)
   if (cached) {
     URL.revokeObjectURL(cached)
@@ -411,7 +429,7 @@ export async function deleteOfflineSong(songId: string): Promise<void> {
 
   if (usesDiskStorage()) {
     try {
-      await fetch(offlineUrl(`/__offline/songs/${encodeURIComponent(songId)}`), {
+      await fetch(offlineUrl(`/__offline/songs/${encodeURIComponent(songId)}`, undefined, scope), {
         method: 'DELETE',
         headers: offlineHeaders(),
       })
@@ -423,8 +441,19 @@ export async function deleteOfflineSong(songId: string): Promise<void> {
   await removeImageFromDisk(audioCacheName, cacheKey)
 }
 
-export async function deleteOfflineSongs(songIds: Iterable<string>): Promise<void> {
-  await Promise.all([...songIds].map((id) => deleteOfflineSong(id)))
+export async function deleteOfflineSongs(
+  songIds: Iterable<string>,
+  scope?: OfflineScope,
+): Promise<void> {
+  await Promise.all([...songIds].map((id) => deleteOfflineSong(id, scope)))
+}
+
+/** Revokes the blob URLs cached for browser offline playback on sign-out. */
+export function clearOfflineMemoryUrls(): void {
+  for (const url of memoryUrls.values()) {
+    URL.revokeObjectURL(url)
+  }
+  memoryUrls.clear()
 }
 
 export async function getOfflineStorage(): Promise<OfflineStorageInfo> {

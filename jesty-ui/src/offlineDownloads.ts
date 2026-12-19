@@ -9,6 +9,7 @@ import {
   type WithAccessToken,
 } from './api'
 import {
+  currentServerKey,
   deleteOfflineSong,
   deleteOfflineSongs,
   getOfflinePlaylist,
@@ -21,6 +22,7 @@ import {
   saveOfflineSong,
   updateOfflinePlaylist,
   type OfflinePlaylist,
+  type OfflineScope,
 } from './offline'
 
 /** Do not ask the server about every downloaded playlist more often than this. */
@@ -53,6 +55,9 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
   const busyRef = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
   const lastSyncRef = useRef(0)
+  const tokensRef = useRef(tokens)
+  tokensRef.current = tokens
+  const accountRef = useRef(tokens?.userId ?? null)
 
   const refresh = useCallback(() => {
     setPlaylistIds(getOfflinePlaylistIds())
@@ -62,6 +67,12 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
 
   useEffect(() => {
     setOfflineAccount(tokens?.userId ?? null)
+    if (accountRef.current !== (tokens?.userId ?? null)) {
+      // Another account signed in while a download was running: stop it so it
+      // cannot write into the new account's offline store.
+      accountRef.current = tokens?.userId ?? null
+      abortRef.current?.abort()
+    }
     refresh()
   }, [tokens?.userId, refresh])
 
@@ -70,6 +81,7 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
     playlistId: string,
     songs: Song[],
     controller: AbortController,
+    scope: OfflineScope,
   ): Promise<SongDownloadResult> => {
     // A playlist may repeat a track; downloading it twice would race on the
     // same file, so each song is fetched once.
@@ -102,7 +114,7 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
           if (!response.ok) throw new Error(`Could not download “${song.title}”.`)
           const blob = await response.blob()
           if (blob.size === 0) throw new Error(`“${song.title}” came back empty.`)
-          await saveOfflineSong(song, blob)
+          await saveOfflineSong(song, blob, scope)
           saved.push(song)
         } catch (cause) {
           failure ??= controller.signal.aborted
@@ -136,11 +148,16 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
     setError('')
     const controller = new AbortController()
     abortRef.current = controller
+    const scope: OfflineScope = { account: tokens.userId, server: currentServerKey() }
 
-    const { saved, failure } = await downloadSongs(playlist.id, playlist.songs, controller)
+    const { saved, failure } = await downloadSongs(playlist.id, playlist.songs, controller, scope)
+    const stillSameAccount = tokensRef.current?.userId === scope.account
+      && currentServerKey() === scope.server
 
-    if (failure) {
-      await Promise.all(saved.map((song) => deleteOfflineSong(song.id)))
+    if (failure || !stillSameAccount) {
+      // Roll back with the scope the download started under: the signed-in
+      // account may already be someone else by now.
+      await Promise.all(saved.map((song) => deleteOfflineSong(song.id, scope)))
     } else {
       saveOfflinePlaylist(playlist, playlist.songs)
     }
@@ -157,6 +174,9 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
    * not be saved, so the caller can report it without dropping the old copy.
    */
   const syncRecord = useCallback(async (record: OfflinePlaylist): Promise<boolean> => {
+    const active = tokensRef.current
+    if (!active) return false
+    const scope: OfflineScope = { account: active.userId, server: currentServerKey() }
     let details: PlaylistDetails
     try {
       details = await withAccessToken((accessToken) => getPlaylist(accessToken, record.id))
@@ -165,6 +185,9 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
       return true
     }
     if (details.songs.length === 0) return true
+    if (tokensRef.current?.userId !== scope.account || currentServerKey() !== scope.server) {
+      return false
+    }
 
     const localIds = new Set(record.songs.map((song) => song.id))
     const serverIds = new Set(details.songs.map((song) => song.id))
@@ -176,18 +199,24 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
       if (missing.length > 0) {
         const controller = new AbortController()
         abortRef.current = controller
-        const { saved, failure } = await downloadSongs(details.id, missing, controller)
+        const { saved, failure } = await downloadSongs(details.id, missing, controller, scope)
         abortRef.current = null
-        if (failure) {
-          await Promise.all(saved.map((song) => deleteOfflineSong(song.id)))
-          setError(failure)
+        const stillSameAccount = tokensRef.current?.userId === scope.account
+          && currentServerKey() === scope.server
+        if (failure || !stillSameAccount) {
+          await Promise.all(saved.map((song) => deleteOfflineSong(song.id, scope)))
+          if (failure) setError(failure)
           return false
         }
       }
     }
 
+    if (tokensRef.current?.userId !== scope.account || currentServerKey() !== scope.server) {
+      return false
+    }
+
     const orphaned = updateOfflinePlaylist(details, details.songs)
-    await deleteOfflineSongs(orphaned)
+    await deleteOfflineSongs(orphaned, scope)
     return true
   }, [withAccessToken, downloadSongs])
 

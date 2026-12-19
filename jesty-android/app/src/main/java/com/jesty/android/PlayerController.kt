@@ -563,7 +563,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     PreparedNext(nextSong.id, Uri.fromFile(local).toString(), null, null)
                 } else {
                     val ticket = vm.playbackTicket(nextSong.id)
-                    PreparedNext(nextSong.id, vm.streamUrl(ticket), ticket, ticket.gainDb)
+                    PreparedNext(nextSong.id, vm.streamUrl(ticket, nextSong.id), ticket, ticket.gainDb)
                 }
                 if (generation == playGeneration &&
                     queueIndex + 1 == nextIndex &&
@@ -729,7 +729,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val url = when {
                     local != null -> Uri.fromFile(local).toString()
                     prepared != null -> prepared.url
-                    else -> vm.streamUrl(ticket!!)
+                    else -> vm.streamUrl(ticket!!, song.id)
                 }
                 lastGainDb = prepared?.gainDb ?: ticket?.gainDb
                 baseVolume = gainToVolume(lastGainDb)
@@ -961,6 +961,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         }
         if (loadingTail || queue.isEmpty()) return
         loadingTail = true
+        val generation = playGeneration
         val seed = currentSong?.id ?: queue.lastOrNull()?.id
         val exclude = queue.takeLast(50).map { it.id }
         val tuner = upNextTuner
@@ -978,6 +979,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 } else {
                     vm.fetchRecommendations(exclude, seed, 10, filters).map { it.song }
                 }
+                // Stopped, signed out or replaced while the recommendations loaded.
+                if (generation != playGeneration) return@launch
                 val fresh = fetched
                     .filter { candidate -> queue.none { it.id == candidate.id } }
                     .take(10)

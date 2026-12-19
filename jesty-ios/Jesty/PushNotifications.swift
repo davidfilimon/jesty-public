@@ -57,6 +57,16 @@ final class PushRegistration: ObservableObject {
         return chat
     }
 
+    /// Drops a pending chat/releases target on sign-out so the next account
+    /// never inherits what the previous listener tapped.
+    func clearPendingState() {
+        pendingChat = nil
+        opensReleasesAfterLaunch = false
+        UserDefaults.standard.removeObject(forKey: openChatUserIdKey)
+        UserDefaults.standard.removeObject(forKey: openChatUsernameKey)
+        UserDefaults.standard.removeObject(forKey: opensReleasesKey)
+    }
+
     /// Called from the app delegate once APNs issues the token.
     func store(_ token: String) {
         guard token != deviceToken else { return }

@@ -34,6 +34,7 @@ final class PendingPlayStore: ObservableObject {
     /// The account whose queue is loaded, so a replay never writes into another
     /// user's file.
     private var accountKey: String?
+    private var accountUserId: UUID?
     private var entries: [Entry] = []
     private var isFlushing = false
     /// Bumped on every account switch so a replay started for the previous
@@ -65,6 +66,7 @@ final class PendingPlayStore: ObservableObject {
         guard accountKey != key else { return }
 
         accountKey = key
+        accountUserId = accountId
         let directory = supportRoot.appendingPathComponent(key, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var resourceURL = directory
@@ -96,6 +98,7 @@ final class PendingPlayStore: ObservableObject {
         loadTask?.cancel()
         loadTask = nil
         accountKey = nil
+        accountUserId = nil
         entries = []
         fileURL = supportRoot.appendingPathComponent("pending.json")
     }
@@ -104,32 +107,48 @@ final class PendingPlayStore: ObservableObject {
         entries.count
     }
 
+    var currentGeneration: Int {
+        accountGeneration
+    }
+
     /// Keeps a play the server did not accept.
-    func queuePlay(songId: UUID, sessionId: UUID) {
-        append(Entry(
-            id: UUID(),
-            kind: .play,
-            songId: songId,
-            sessionId: sessionId,
-            listenedSeconds: nil,
-            completed: nil,
-            skipped: nil,
-            queuedAt: Date()
-        ))
+    func queuePlay(songId: UUID, sessionId: UUID, generation: Int? = nil) {
+        append(
+            Entry(
+                id: UUID(),
+                kind: .play,
+                songId: songId,
+                sessionId: sessionId,
+                listenedSeconds: nil,
+                completed: nil,
+                skipped: nil,
+                queuedAt: Date()
+            ),
+            generation: generation
+        )
     }
 
     /// Keeps the result of a play the server did not accept.
-    func queueResult(songId: UUID, sessionId: UUID, listenedSeconds: Int, completed: Bool) {
-        append(Entry(
-            id: UUID(),
-            kind: .listened,
-            songId: songId,
-            sessionId: sessionId,
-            listenedSeconds: listenedSeconds,
-            completed: completed,
-            skipped: !completed,
-            queuedAt: Date()
-        ))
+    func queueResult(
+        songId: UUID,
+        sessionId: UUID,
+        listenedSeconds: Int,
+        completed: Bool,
+        generation: Int? = nil
+    ) {
+        append(
+            Entry(
+                id: UUID(),
+                kind: .listened,
+                songId: songId,
+                sessionId: sessionId,
+                listenedSeconds: listenedSeconds,
+                completed: completed,
+                skipped: !completed,
+                queuedAt: Date()
+            ),
+            generation: generation
+        )
     }
 
     /// Replays the queue in order. Stops at the first write the server could not
@@ -137,14 +156,15 @@ final class PendingPlayStore: ObservableObject {
     /// the next attempt.
     func flush(session: Session) async {
         await loadTask?.value
-        guard !isFlushing, accountKey != nil, !entries.isEmpty else { return }
+        guard !isFlushing, accountKey != nil, let userId = accountUserId, !entries.isEmpty else { return }
         isFlushing = true
         defer { isFlushing = false }
         let generation = accountGeneration
 
         while let entry = entries.first, generation == accountGeneration {
+            guard session.tokens?.userId == userId else { return }
             do {
-                try await session.authorized { api, token in
+                try await session.authorized(for: userId) { api, token in
                     switch entry.kind {
                     case .play:
                         try await api.recordPlay(
@@ -188,8 +208,11 @@ final class PendingPlayStore: ObservableObject {
 
     // MARK: - Storage
 
-    private func append(_ entry: Entry) {
+    private func append(_ entry: Entry, generation: Int?) {
         guard accountKey != nil else { return }
+        // The request that failed may belong to the account that just signed
+        // out; never append it to whoever is signed in now.
+        if let generation, generation != accountGeneration { return }
         entries.append(entry)
         if entries.count > Self.maxEntries {
             entries.removeFirst(entries.count - Self.maxEntries)

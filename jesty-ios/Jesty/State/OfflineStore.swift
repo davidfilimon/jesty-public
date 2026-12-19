@@ -228,6 +228,10 @@ final class OfflineStore: ObservableObject {
             errorMessage = "This playlist is empty."
             return
         }
+        // The files map may still be loading from disk; without waiting for it
+        // a track already downloaded would be fetched again.
+        await loadTask?.value
+        guard let ownerId = session.tokens?.userId else { return }
 
         downloadingPlaylistId = playlist.id
         errorMessage = nil
@@ -242,7 +246,7 @@ final class OfflineStore: ObservableObject {
         let generation = accountGeneration
 
         for (index, song) in playlist.songs.enumerated() {
-            if generation != accountGeneration {
+            if generation != accountGeneration || session.tokens?.userId != ownerId {
                 failure = "The download was cancelled."
                 break
             }
@@ -274,7 +278,7 @@ final class OfflineStore: ObservableObject {
             )
         }
 
-        guard generation == accountGeneration else {
+        guard generation == accountGeneration, session.tokens?.userId == ownerId else {
             // The account changed mid-download: leave the partial files to the
             // previous account's folder instead of touching the new one.
             downloadingPlaylistId = nil
@@ -336,9 +340,12 @@ final class OfflineStore: ObservableObject {
         isSyncing = true
         lastSyncAt = Date()
         defer { isSyncing = false }
+        let generation = accountGeneration
+        let ownerId = session.tokens?.userId
 
         for record in records {
             if Task.isCancelled || downloadingPlaylistId != nil { break }
+            if generation != accountGeneration || session.tokens?.userId != ownerId { break }
             await sync(record: record, session: session)
         }
     }
@@ -358,15 +365,18 @@ final class OfflineStore: ObservableObject {
     }
 
     private func sync(record: OfflinePlaylistRecord, session: Session) async {
+        let generation = accountGeneration
+        guard let ownerId = session.tokens?.userId else { return }
         let details: PlaylistDetails
         do {
-            details = try await session.authorized { api, token in
+            details = try await session.authorized(for: ownerId) { api, token in
                 try await api.playlist(id: record.id, token: token)
             }
         } catch {
             // Removed on the server or unreachable: keep the offline copy.
             return
         }
+        guard generation == accountGeneration, session.tokens?.userId == ownerId else { return }
         guard !details.songs.isEmpty else { return }
 
         let localIds = Set(record.songs.map(\.id))
@@ -432,13 +442,17 @@ final class OfflineStore: ObservableObject {
         }
 
         let generation = accountGeneration
+        let ownerId = session.tokens?.userId
         let target = fileURL(for: song)
 
-        let ticket = try await session.authorized { api, token in
+        let ticket = try await session.authorized(for: ownerId) { api, token in
             try await api.playbackTicket(songId: song.id, token: token)
         }
+        guard generation == accountGeneration, session.tokens?.userId == ownerId else {
+            throw CancellationError()
+        }
         guard let baseURL = session.api?.baseURL,
-              let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+              let resolved = resolvedStreamURL(ticket.streamUrl, base: baseURL),
               var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
               components.host != nil else {
             throw OfflineError.invalidStream
@@ -460,7 +474,7 @@ final class OfflineStore: ObservableObject {
             throw OfflineError.http(http.statusCode)
         }
 
-        guard generation == accountGeneration else {
+        guard generation == accountGeneration, session.tokens?.userId == ownerId else {
             // The account was switched while this file was downloading.
             try? FileManager.default.removeItem(at: temporary)
             throw CancellationError()

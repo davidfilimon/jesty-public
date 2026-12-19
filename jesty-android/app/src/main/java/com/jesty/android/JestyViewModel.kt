@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import coil.Coil
+import coil.ImageLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -34,12 +35,12 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 
-private data class AppPreferences(
+internal data class AppPreferences(
     val prefs: SharedPreferences,
     val tokenPrefs: SharedPreferences?,
 )
 
-private fun openAppPreferences(application: Application): AppPreferences {
+internal fun openAppPreferences(application: Application): AppPreferences {
     val legacy = application.getSharedPreferences("jesty", Application.MODE_PRIVATE)
     val secure = try {
         val masterKey = MasterKey.Builder(application)
@@ -354,14 +355,20 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun isServerReachable(rawUrl: String): Boolean {
         val url = rawUrl.trim().trimEnd('/')
         if (url.isEmpty()) return false
-        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val uri = Uri.parse(url)
+        val scheme = uri.scheme?.lowercase()
+        if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) return false
         return ApiClient { url }.health()
     }
 
     fun applyConnectUrl(url: String, invite: String?) {
+        // A pairing link belongs to the login screen; never persist it across an
+        // active session where it would apply silently after sign-out.
+        if (tokens != null) return
         val cleaned = url.trim().trimEnd('/')
         val uri = Uri.parse(cleaned)
-        if ((uri.scheme != "http" && uri.scheme != "https") || uri.host.isNullOrBlank()) return
+        val scheme = uri.scheme?.lowercase()
+        if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) return
         pendingConnectUrl = cleaned
         pendingConnectInvite = invite?.trim()?.takeIf { it.isNotBlank() }
     }
@@ -384,10 +391,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             if (error.status != 401 || current.refreshToken.isBlank()) throw error
             val accessToken = tokenRefreshMutex.withLock {
                 val latest = tokens
-                if (latest != null && latest.accessToken != current.accessToken) {
+                // Sign-out or a different sign-in happened since the 401: never
+                // run this account's operation with the new account's token.
+                if (latest == null || latest.userId != current.userId) {
+                    throw ApiException(401, "Sign in again.")
+                }
+                if (latest.accessToken != current.accessToken) {
                     latest.accessToken
                 } else {
-                    val refreshToken = latest?.refreshToken?.takeIf { it.isNotBlank() }
+                    val refreshToken = latest.refreshToken.takeIf { it.isNotBlank() }
                         ?: throw ApiException(401, "Sign in again.")
                     val refreshed = try {
                         val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
@@ -398,13 +410,19 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                         // Only drop the session if it is still the one whose refresh
                         // token the server rejected; a sign-out or a new sign-in that
                         // happened meanwhile must win.
-                        if (refreshError.status == 401 && tokens?.refreshToken == refreshToken) {
+                        val currentTokens = tokens
+                        if (refreshError.status == 401
+                            && currentTokens?.userId == current.userId
+                            && currentTokens.refreshToken == refreshToken
+                        ) {
                             expireSession()
                         }
                         throw refreshError
                     }
                     val latestAfter = tokens
-                    if (latestAfter == null) throw ApiException(401, "Sign in again.")
+                    if (latestAfter == null || latestAfter.userId != current.userId) {
+                        throw ApiException(401, "Sign in again.")
+                    }
                     if (latestAfter.refreshToken != refreshToken) {
                         // A different sign-in happened while this refresh was in
                         // flight; use its fresh access token instead of reviving the
@@ -631,15 +649,29 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         settingsLoaded = false
         socialError = null
         socialNotice = null
+        pendingConnectUrl = null
+        pendingConnectInvite = null
         lyricsCache.clear()
         clearImageCaches()
     }
 
     private fun clearImageCaches() {
         try {
-            val loader = Coil.imageLoader(getApplication())
-            loader.memoryCache?.clear()
-            viewModelScope.launch(Dispatchers.IO) { loader.diskCache?.clear() }
+            val app = getApplication<Application>()
+            val previous = Coil.imageLoader(app)
+            // Swap the singleton first so in-flight requests from the previous
+            // account are cancelled when the old loader shuts down.
+            Coil.setImageLoader(ImageLoader.Builder(app).build())
+            previous.memoryCache?.clear()
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    previous.diskCache?.clear()
+                } catch (_: Exception) {
+                    // Best effort; the old cache is discarded with the loader.
+                } finally {
+                    previous.shutdown()
+                }
+            }
         } catch (_: Exception) {
             // Coil is optional to clear; signing out must still finish.
         }
@@ -799,12 +831,17 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun playbackTicket(songId: String): PlaybackTicket =
         authorized { token -> api.post<PlaybackTicket>("/api/songs/$songId/playback", token) }
 
-    fun streamUrl(ticket: PlaybackTicket): String {
-        val base = api.baseUrl()
-        val path = if (ticket.streamUrl.startsWith("http://") || ticket.streamUrl.startsWith("https://")) {
-            ticket.streamUrl
-        } else {
-            base + ticket.streamUrl
+    fun streamUrl(ticket: PlaybackTicket, songId: String? = null): String {
+        val base = api.baseUrl().trimEnd('/')
+        val raw = ticket.streamUrl.trim()
+        val lower = raw.lowercase()
+        // Only http(s) or a same-server absolute path; anything else falls back
+        // to this song's own stream endpoint.
+        val path = when {
+            lower.startsWith("http://") || lower.startsWith("https://") -> raw
+            raw.startsWith("/") && !raw.startsWith("//") -> base + raw
+            songId != null -> "$base/api/songs/$songId/stream"
+            else -> "$base/"
         }
         val value = ticket.ticket
         if (value.isNullOrBlank()) return path
@@ -922,6 +959,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun recordPlay(songId: String, sessionId: String, reason: String?) {
+        val generation = pendingPlays.currentGeneration
         try {
             authorized { token ->
                 val body = buildJsonObject {
@@ -933,7 +971,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (error: Exception) {
             if (error is ApiException && error.status == 0) {
-                pendingPlays.queuePlay(songId, sessionId)
+                pendingPlays.queuePlay(songId, sessionId, generation)
             }
         }
     }
@@ -944,6 +982,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         listenedSeconds: Int,
         completed: Boolean,
     ) {
+        val generation = pendingPlays.currentGeneration
         try {
             authorized { token ->
                 val body = buildJsonObject {
@@ -956,14 +995,18 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             }
         } catch (error: Exception) {
             if (error is ApiException && error.status == 0) {
-                pendingPlays.queueResult(songId, sessionId, listenedSeconds, completed)
+                pendingPlays.queueResult(songId, sessionId, listenedSeconds, completed, generation)
             }
         }
     }
 
     private suspend fun flushPendingPlays() {
-        if (tokens == null || pendingPlays.entries.isEmpty()) return
-        while (pendingPlays.entries.isNotEmpty()) {
+        val current = tokens ?: return
+        if (pendingPlays.entries.isEmpty()) return
+        val generation = pendingPlays.currentGeneration
+        val ownerId = current.userId
+        while (pendingPlays.entries.isNotEmpty() && pendingPlays.currentGeneration == generation) {
+            if (tokens?.userId != ownerId) return
             val entry = pendingPlays.entries.first()
             try {
                 authorized { token ->
@@ -986,13 +1029,13 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                pendingPlays.remove(entry.id)
+                pendingPlays.remove(entry.id, generation)
             } catch (error: Exception) {
                 // Still unreachable: keep this one and the rest for the next
                 // attempt. A write the server rejected is dropped so it never
                 // blocks the queue behind it.
                 if (error is ApiException && error.status == 0) return
-                pendingPlays.remove(entry.id)
+                pendingPlays.remove(entry.id, generation)
             }
         }
     }
@@ -1440,9 +1483,13 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 val temporary = File(app.cacheDir, "offline-${song.id}.part")
                 try {
                     val ticket = playbackTicket(song.id)
-                    val url = streamUrl(ticket)
+                    val url = streamUrl(ticket, song.id)
                     if (temporary.exists()) temporary.delete()
                     api.downloadTo(url, temporary)
+                    if (generation != offline.currentGeneration()) {
+                        failure = "The download was cancelled."
+                        break
+                    }
                     val target = withContext(Dispatchers.IO) {
                         val destination = offline.targetFile(song.id)
                         if (destination.exists()) destination.delete()
@@ -1450,6 +1497,11 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                             temporary.copyTo(destination, overwrite = true)
                         }
                         destination
+                    }
+                    if (generation != offline.currentGeneration()) {
+                        withContext(Dispatchers.IO) { target.delete() }
+                        failure = "The download was cancelled."
+                        break
                     }
                     offline.registerFile(song.id, target)
                     saved.add(song.id)

@@ -46,4 +46,33 @@ public sealed class ForwardedHeaderPolicyTests
             NetworkModes.Lan);
         Assert.Empty(lanProxies);
     }
+
+    [Fact]
+    public void Client_address_uses_the_rightmost_forwarded_entry()
+    {
+        Assert.Equal(
+            IPAddress.Parse("203.0.113.5"),
+            ForwardedHeaderPolicy.ResolveClientAddress("1.2.3.4, 203.0.113.5"));
+        Assert.Null(ForwardedHeaderPolicy.ResolveClientAddress("not-an-ip"));
+        Assert.Null(ForwardedHeaderPolicy.ResolveClientAddress(""));
+    }
+
+    [Fact]
+    public void Scheme_only_accepts_http_and_https()
+    {
+        Assert.Equal("https", ForwardedHeaderPolicy.ResolveScheme("http, https"));
+        Assert.Equal("http", ForwardedHeaderPolicy.ResolveScheme(" HTTP "));
+        Assert.Null(ForwardedHeaderPolicy.ResolveScheme("ftp"));
+        Assert.Null(ForwardedHeaderPolicy.ResolveScheme(""));
+    }
+
+    [Fact]
+    public void Explicit_proxies_are_the_only_trusted_ones()
+    {
+        var proxies = ForwardedHeaderPolicy.ResolveKnownProxies(["10.0.0.2"], NetworkModes.Tunnel);
+
+        Assert.True(ForwardedHeaderPolicy.IsTrustedProxy(IPAddress.Parse("10.0.0.2"), proxies));
+        Assert.False(ForwardedHeaderPolicy.IsTrustedProxy(IPAddress.Loopback, proxies));
+        Assert.False(ForwardedHeaderPolicy.IsTrustedProxy(null, proxies));
+    }
 }

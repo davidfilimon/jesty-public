@@ -39,4 +39,57 @@ public static class ForwardedHeaderPolicy
 
         return addresses;
     }
+
+    public static bool IsTrustedProxy(IPAddress? remote, IReadOnlyList<IPAddress> knownProxies) =>
+        remote is not null
+        && knownProxies.Any(proxy => SameAddress(proxy, remote));
+
+    /// <summary>
+    /// The client address from an <c>X-Forwarded-For</c> header. The right-most
+    /// entry is the one the trusted proxy saw; earlier entries are client-supplied
+    /// and must not be trusted.
+    /// </summary>
+    public static IPAddress? ResolveClientAddress(string? forwardedFor)
+    {
+        if (string.IsNullOrWhiteSpace(forwardedFor))
+        {
+            return null;
+        }
+
+        var values = forwardedFor.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (values.Length == 0)
+        {
+            return null;
+        }
+
+        return IPAddress.TryParse(values[^1], out var client) ? Normalize(client) : null;
+    }
+
+    /// <summary>The scheme from an <c>X-Forwarded-Proto</c> header, or null when unknown.</summary>
+    public static string? ResolveScheme(string? forwardedProto)
+    {
+        if (string.IsNullOrWhiteSpace(forwardedProto))
+        {
+            return null;
+        }
+
+        var values = forwardedProto.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var value = values.Length > 0 ? values[^1] : null;
+        if (string.Equals(value, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            return "https";
+        }
+
+        return string.Equals(value, "http", StringComparison.OrdinalIgnoreCase) ? "http" : null;
+    }
+
+    private static bool SameAddress(IPAddress left, IPAddress right) =>
+        Normalize(left).Equals(Normalize(right));
+
+    private static IPAddress Normalize(IPAddress address) =>
+        address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 }

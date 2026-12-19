@@ -1162,7 +1162,7 @@ private struct ReleasesSheet: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            if let raw = release.url, let url = URL(string: raw) {
+            if let url = validatedWebURL(release.url) {
                 Link(destination: url) {
                     Image(systemName: "arrow.up.right.square")
                         .foregroundStyle(Theme.accent)

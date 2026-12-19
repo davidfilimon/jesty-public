@@ -484,12 +484,28 @@ public static class AdminEndpoints
                     switch (parts[1].ToLowerInvariant())
                     {
                         case "start":
-                            var started = await tunnel.StartAsync(cancellationToken);
-                            lines.Add($"tunnel={started.State}");
+                            try
+                            {
+                                var started = await tunnel.StartAsync(cancellationToken);
+                                lines.Add($"tunnel={started.State}");
+                            }
+                            catch (InvalidOperationException exception)
+                            {
+                                lines.Add($"error={exception.Message}");
+                            }
+
                             break;
                         case "stop":
-                            var stopped = await tunnel.StopAsync(cancellationToken);
-                            lines.Add($"tunnel={stopped.State}");
+                            try
+                            {
+                                var stopped = await tunnel.StopAsync(cancellationToken);
+                                lines.Add($"tunnel={stopped.State}");
+                            }
+                            catch (InvalidOperationException exception)
+                            {
+                                lines.Add($"error={exception.Message}");
+                            }
+
                             break;
                         case "status":
                             var status = tunnel.GetStatus();

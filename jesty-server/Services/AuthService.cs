@@ -41,11 +41,6 @@ public sealed class AuthService(
     // interleave, or they can exceed MaxUses or both become the owner.
     private static readonly SemaphoreSlim RegistrationGate = new(1, 1);
 
-    // Rotation compares the token row and then writes the replacement. Serializing
-    // refreshes inside this process (plus a conditional database update where the
-    // provider supports it) keeps two concurrent requests from both winning.
-    private static readonly SemaphoreSlim RefreshGate = new(1, 1);
-
     // Deleting the last administrator checks the remaining count before removing
     // the row; two concurrent deletes must not both pass the check.
     private static readonly SemaphoreSlim AccountDeleteGate = new(1, 1);
@@ -418,40 +413,51 @@ public sealed class AuthService(
                 "Current password is required and the new password must contain 12-1024 characters.");
         }
 
-        var user = await database.Users.SingleOrDefaultAsync(
-            candidate => candidate.Id == userId,
-            cancellationToken);
-        if (user is null ||
-            passwordHasher.VerifyHashedPassword(
-                user,
-                user.PasswordHash,
-                request.CurrentPassword) == PasswordVerificationResult.Failed)
+        // Serialized with refreshes so a refresh already between revoking its old
+        // token and inserting its replacement cannot mint an active session after
+        // this password change.
+        await SessionMutationGate.WaitAsync(cancellationToken);
+        try
         {
-            return null;
-        }
+            var user = await database.Users.SingleOrDefaultAsync(
+                candidate => candidate.Id == userId,
+                cancellationToken);
+            if (user is null ||
+                passwordHasher.VerifyHashedPassword(
+                    user,
+                    user.PasswordHash,
+                    request.CurrentPassword) == PasswordVerificationResult.Failed)
+            {
+                return null;
+            }
 
-        user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
-        var now = DateTimeOffset.UtcNow;
-        var activeTokens = await database.RefreshTokens
-            .Where(token => token.UserId == userId
-                && (token.RevokedAt == null || token.GraceUsedAt == null))
-            .ToArrayAsync(cancellationToken);
-        foreach (var activeToken in activeTokens)
+            user.PasswordHash = passwordHasher.HashPassword(user, request.NewPassword);
+            var now = DateTimeOffset.UtcNow;
+            var activeTokens = await database.RefreshTokens
+                .Where(token => token.UserId == userId
+                    && (token.RevokedAt == null || token.GraceUsedAt == null))
+                .ToArrayAsync(cancellationToken);
+            foreach (var activeToken in activeTokens)
+            {
+                // Mark a rotated token's grace window as consumed too, otherwise a
+                // recently rotated token could still be replayed inside the 60s grace
+                // window after the password changed.
+                activeToken.RevokedAt ??= now;
+                activeToken.GraceUsedAt ??= now;
+            }
+
+            var (refreshToken, plainRefreshToken) = CreateRefreshToken(
+                userId,
+                clientId: request.ClientId,
+                deviceName: request.DeviceName);
+            database.RefreshTokens.Add(refreshToken);
+            await database.SaveChangesAsync(cancellationToken);
+            return CreateTokenResponse(user, refreshToken, plainRefreshToken);
+        }
+        finally
         {
-            // Mark a rotated token's grace window as consumed too, otherwise a
-            // recently rotated token could still be replayed inside the 60s grace
-            // window after the password changed.
-            activeToken.RevokedAt ??= now;
-            activeToken.GraceUsedAt ??= now;
+            SessionMutationGate.Release();
         }
-
-        var (refreshToken, plainRefreshToken) = CreateRefreshToken(
-            userId,
-            clientId: request.ClientId,
-            deviceName: request.DeviceName);
-        database.RefreshTokens.Add(refreshToken);
-        await database.SaveChangesAsync(cancellationToken);
-        return CreateTokenResponse(user, refreshToken, plainRefreshToken);
     }
 
     /// <summary>The active sessions for one account, one row per signed-in device.</summary>
@@ -503,23 +509,31 @@ public sealed class AuthService(
         Guid sessionId,
         CancellationToken cancellationToken = default)
     {
-        var tokens = await database.RefreshTokens
-            .Where(token => token.UserId == userId && token.SessionId == sessionId)
-            .ToArrayAsync(cancellationToken);
-        if (tokens.Length == 0)
+        await SessionMutationGate.WaitAsync(cancellationToken);
+        try
         {
-            return false;
-        }
+            var tokens = await database.RefreshTokens
+                .Where(token => token.UserId == userId && token.SessionId == sessionId)
+                .ToArrayAsync(cancellationToken);
+            if (tokens.Length == 0)
+            {
+                return false;
+            }
 
-        var now = DateTimeOffset.UtcNow;
-        foreach (var token in tokens)
+            var now = DateTimeOffset.UtcNow;
+            foreach (var token in tokens)
+            {
+                token.RevokedAt ??= now;
+                token.GraceUsedAt ??= now;
+            }
+
+            await database.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        finally
         {
-            token.RevokedAt ??= now;
-            token.GraceUsedAt ??= now;
+            SessionMutationGate.Release();
         }
-
-        await database.SaveChangesAsync(cancellationToken);
-        return true;
     }
 
     /// <summary>The account list an admin sees on the server tab.</summary>
@@ -618,14 +632,39 @@ public sealed class AuthService(
             request.Password);
         if (verification == PasswordVerificationResult.Failed)
         {
-            user.FailedLoginCount++;
-            if (user.FailedLoginCount >= MaxFailedLogins)
+            var now = DateTimeOffset.UtcNow;
+            if (database.Database.IsRelational())
             {
-                user.LockoutEnd = DateTimeOffset.UtcNow.Add(LockoutDuration);
-                user.FailedLoginCount = 0;
+                // Parallel guesses must not overwrite each other's counter: count
+                // and lock in one conditional statement so the threshold holds.
+                await database.Users
+                    .Where(candidate => candidate.Id == user.Id)
+                    .ExecuteUpdateAsync(
+                        setters => setters
+                            .SetProperty(
+                                candidate => candidate.LockoutEnd,
+                                candidate => candidate.FailedLoginCount + 1 >= MaxFailedLogins
+                                    ? now.Add(LockoutDuration)
+                                    : candidate.LockoutEnd)
+                            .SetProperty(
+                                candidate => candidate.FailedLoginCount,
+                                candidate => candidate.FailedLoginCount + 1 >= MaxFailedLogins
+                                    ? 0
+                                    : candidate.FailedLoginCount + 1),
+                        cancellationToken);
+            }
+            else
+            {
+                user.FailedLoginCount++;
+                if (user.FailedLoginCount >= MaxFailedLogins)
+                {
+                    user.LockoutEnd = now.Add(LockoutDuration);
+                    user.FailedLoginCount = 0;
+                }
+
+                await database.SaveChangesAsync(cancellationToken);
             }
 
-            await database.SaveChangesAsync(cancellationToken);
             return null;
         }
 
@@ -653,7 +692,7 @@ public sealed class AuthService(
             return null;
         }
 
-        await RefreshGate.WaitAsync(cancellationToken);
+        await SessionMutationGate.WaitAsync(cancellationToken);
         try
         {
             var hash = HashToken(request.RefreshToken);
@@ -756,7 +795,7 @@ public sealed class AuthService(
         }
         finally
         {
-            RefreshGate.Release();
+            SessionMutationGate.Release();
         }
     }
 
@@ -769,29 +808,37 @@ public sealed class AuthService(
             return;
         }
 
-        var hash = HashToken(request.RefreshToken);
-        var token = await database.RefreshTokens.SingleOrDefaultAsync(
-            item => item.TokenHash == hash,
-            cancellationToken);
-        if (token is null)
+        await SessionMutationGate.WaitAsync(cancellationToken);
+        try
         {
-            return;
-        }
+            var hash = HashToken(request.RefreshToken);
+            var token = await database.RefreshTokens.SingleOrDefaultAsync(
+                item => item.TokenHash == hash,
+                cancellationToken);
+            if (token is null)
+            {
+                return;
+            }
 
-        var now = DateTimeOffset.UtcNow;
-        var sessionTokens = await database.RefreshTokens
-            .Where(item => item.UserId == token.UserId && item.SessionId == token.SessionId)
-            .ToArrayAsync(cancellationToken);
-        foreach (var sessionToken in sessionTokens)
+            var now = DateTimeOffset.UtcNow;
+            var sessionTokens = await database.RefreshTokens
+                .Where(item => item.UserId == token.UserId && item.SessionId == token.SessionId)
+                .ToArrayAsync(cancellationToken);
+            foreach (var sessionToken in sessionTokens)
+            {
+                // Block the reuse grace window and revoke every token of the session;
+                // logging out with a just-rotated token must also kill its active
+                // replacement instead of leaving that session signed in.
+                sessionToken.GraceUsedAt ??= now;
+                sessionToken.RevokedAt ??= now;
+            }
+
+            await database.SaveChangesAsync(cancellationToken);
+        }
+        finally
         {
-            // Block the reuse grace window and revoke every token of the session;
-            // logging out with a just-rotated token must also kill its active
-            // replacement instead of leaving that session signed in.
-            sessionToken.GraceUsedAt ??= now;
-            sessionToken.RevokedAt ??= now;
+            SessionMutationGate.Release();
         }
-
-        await database.SaveChangesAsync(cancellationToken);
     }
 
     public async Task RecordPresenceAsync(

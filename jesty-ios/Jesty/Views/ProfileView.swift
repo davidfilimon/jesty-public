@@ -650,7 +650,6 @@ struct ProfileView: View {
         errorMessage = nil
         do {
             try await session.deleteAccount()
-            offline.removeAll()
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

@@ -1,5 +1,6 @@
 package com.jesty.android
 
+import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
@@ -23,8 +24,10 @@ import java.util.UUID
 /// seconds and applies the transport commands members ask for; guests poll and
 /// follow the host's queue and position.
 class PartyController(private val vm: JestyViewModel, context: Context) {
+    // Use the same (encrypted where available) preferences as the rest of the
+    // app; the legacy plain store is cleared on every launch after migration.
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences("jesty", Context.MODE_PRIVATE)
+        openAppPreferences(context.applicationContext as Application).prefs
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     var state by mutableStateOf<PartyState?>(null)
@@ -39,12 +42,19 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
     private val handledCommands = mutableSetOf<String>()
     private var lastPublishAt = 0L
 
+    private var cachedClientId: String? = null
+
     val clientId: String
         get() {
+            cachedClientId?.let { return it }
             val existing = prefs.getString("partyClientId", null)
-            if (!existing.isNullOrBlank()) return existing
+            if (!existing.isNullOrBlank()) {
+                cachedClientId = existing
+                return existing
+            }
             val created = UUID.randomUUID().toString()
             prefs.edit().putString("partyClientId", created).apply()
+            cachedClientId = created
             return created
         }
 

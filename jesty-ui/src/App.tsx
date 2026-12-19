@@ -151,6 +151,7 @@ import { useParty } from './useParty'
 import { useOfflineDownloads } from './offlineDownloads'
 import { useDismissableMenus } from './menus'
 import {
+  clearOfflineMemoryUrls,
   currentServerKey,
   getOfflinePlaylist,
   getOfflinePlaylists,
@@ -6596,6 +6597,7 @@ function App() {
   // Every startPlayback bumps this so a slow ticket response from an older skip
   // can never overwrite the track the listener actually selected.
   const playbackRequestRef = useRef(0)
+  const flushPendingRef = useRef(false)
   const [playbackUrl, setPlaybackUrl] = useState('')
   const [playbackGainDb, setPlaybackGainDb] = useState<number | null>(null)
   const [playbackRevision, setPlaybackRevision] = useState(0)
@@ -6651,7 +6653,23 @@ function App() {
     preparedNextRef.current = null
     playbackRequestRef.current += 1
     playNextLaneRef.current = []
+    // The listening log and the radio queue belong to the previous account too:
+    // a late finishActivePlay must not report its song under the new session.
+    activePlayRef.current = null
+    playSessionRef.current = null
+    listenedSecondsRef.current = 0
+    lastPositionRef.current = 0
+    finishPlayRef.current = null
+    radioReasonsRef.current.clear()
+    radioAppendRef.current = null
+    radioGenerationRef.current += 1
+    radioSeedRef.current = null
+    radioStartedAtRef.current = null
+    radioAvoidRef.current = []
+    radioModeRef.current = false
+    radioTunerRef.current = 'all'
     setRadioStation(null)
+    setRadioTuner('all')
     setShuffleEnabled(false)
     setOfflineMode(false)
     clearMediaSession()
@@ -6662,6 +6680,7 @@ function App() {
     clearCovers()
     clearAudioCache()
     clearAvatarCache()
+    clearOfflineMemoryUrls()
     setOfflineAccount(null)
   }, [])
 
@@ -6860,7 +6879,16 @@ function App() {
       try {
         const next = JSON.parse(event.newValue) as AuthTokens
         rememberAuthTokens(next)
-        setTokens((current) => current?.refreshToken === next.refreshToken ? current : next)
+        const current = tokensRef.current
+        if (current && current.userId !== next.userId) {
+          // Another tab signed in as someone else: drop this tab's library so it
+          // never shows or writes the previous account's data under the new one.
+          tokensRef.current = next
+          setTokens(next)
+          resetSessionState()
+          return
+        }
+        setTokens((latest) => latest?.refreshToken === next.refreshToken ? latest : next)
       } catch {
         // Ignore a payload another build wrote in an unexpected shape.
       }
@@ -7184,20 +7212,33 @@ function App() {
   const flushPendingPlays = useCallback(async () => {
     const current = tokensRef.current
     if (!current) return
-    const server = currentServerKey()
-    for (const entry of pendingPlays(server, current.userId)) {
-      try {
-        await withFreshAccessToken((accessToken) => entry.kind === 'play'
-          ? recordPlay(accessToken, entry.songId, entry.start)
-          : recordListened(accessToken, entry.songId, entry.result))
-        forgetPendingPlays([entry.id])
-      } catch (error) {
-        // Still unreachable: keep this one and the rest for the next attempt.
-        if (error instanceof ApiError && error.status === 0) return
-        // The server rejected it, so it would fail again; drop it instead of
-        // blocking the writes behind it.
-        forgetPendingPlays([entry.id])
+    if (flushPendingRef.current) return
+    flushPendingRef.current = true
+    try {
+      const server = currentServerKey()
+      const userId = current.userId
+      for (const entry of pendingPlays(server, userId)) {
+        // Stop if the signed-in account changed while the queue was replaying.
+        if (tokensRef.current?.userId !== userId) return
+        try {
+          await withFreshAccessToken((accessToken) => entry.kind === 'play'
+            ? recordPlay(accessToken, entry.songId, entry.start)
+            : recordListened(accessToken, entry.songId, entry.result))
+          forgetPendingPlays([entry.id])
+        } catch (error) {
+          const status = error instanceof ApiError ? error.status : 0
+          // Unreachable, signed out, throttled or a server hiccup: keep this one
+          // and the rest for a later attempt instead of losing listens.
+          if (status === 0 || status === 401 || status === 403 || status === 429 || status >= 500) {
+            return
+          }
+          // The request itself is invalid (deleted song, bad payload): drop it
+          // instead of blocking the writes behind it.
+          forgetPendingPlays([entry.id])
+        }
       }
+    } finally {
+      flushPendingRef.current = false
     }
   }, [withFreshAccessToken])
 
@@ -7391,7 +7432,12 @@ function App() {
     try {
       const updatedTokens = await withFreshAccessToken((accessToken) =>
         changeAccountPassword(accessToken, currentPassword, newPassword))
-      setTokens(updatedTokens)
+      const current = tokensRef.current
+      if (!current
+        || current.userId !== updatedTokens.userId
+        || !acceptRefreshedTokens(updatedTokens, current.refreshToken)) {
+        return false
+      }
       setProfileNotice('Password updated. Your other sessions have been signed out.')
       return true
     } catch (error) {
@@ -7478,7 +7524,7 @@ function App() {
   function handleChangeServer(origin: string) {
     if (origin === getServerUrl()) return
     // Accounts and tokens belong to one server, so drop the old session first.
-    const refreshToken = tokens?.refreshToken
+    const refreshToken = tokensRef.current?.refreshToken
     if (refreshToken) void logout(refreshToken).catch(() => undefined)
     setServerUrl(origin)
     setServerUrlState(origin)
@@ -7490,7 +7536,7 @@ function App() {
   // button and by the automatic sign-out when the refresh token is rejected, so
   // neither path leaves covers, audio or a half-playing queue behind.
   async function handleLogout(revoke = true) {
-    const refreshToken = tokens?.refreshToken
+    const refreshToken = tokensRef.current?.refreshToken
     rememberAuthTokens(null)
     tokensRef.current = null
     setTokens(null)
@@ -7507,11 +7553,14 @@ function App() {
   const reloadSongs = useCallback(async () => {
     const session = tokensRef.current
     if (!session) return
+    const sessionUserId = session.userId
     setLoading(true)
     setLibraryError('')
     try {
       const scannedTokens = await scanLibraryForSession(session)
       const result = await loadLibraryForSession(scannedTokens)
+      // The account may have signed out or changed while the library loaded.
+      if (tokensRef.current?.userId !== sessionUserId) return
       setSongs(result.songs)
       setLikedSongs(result.likedSongs)
       setPlaylists(result.playlists)
@@ -7529,6 +7578,7 @@ function App() {
       // must be rebuilt instead of keeping the recommendation set from before it.
       markHomeStale()
     } catch (error) {
+      if (tokensRef.current?.userId !== sessionUserId) return
       if (error instanceof ApiError && error.status === 401) {
         rememberAuthTokens(null)
         tokensRef.current = null
@@ -8684,6 +8734,7 @@ function App() {
     }
 
     setActionError('')
+    const sessionUserId = tokens.userId
     let activeTokens = tokens
 
     async function withActiveAccessToken<T>(request: (accessToken: string) => Promise<T>): Promise<T> {
@@ -8705,10 +8756,14 @@ function App() {
     try {
       await withActiveAccessToken((accessToken) => importSongs(accessToken, files))
       const library = await loadLibraryForSession(activeTokens)
+      // The account may have signed out or switched while the files imported.
+      if (tokensRef.current?.userId !== sessionUserId) return true
       setSongs(library.songs)
       setLikedSongs(library.likedSongs)
       setPlaylists(library.playlists)
-      if (library.tokens.accessToken !== activeTokens.accessToken) setTokens(library.tokens)
+      if (library.tokens.accessToken !== activeTokens.accessToken) {
+        acceptRefreshedTokens(library.tokens, activeTokens.refreshToken)
+      }
       return true
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Could not import these audio files.')

@@ -6,6 +6,7 @@
 use include_dir::{include_dir, Dir};
 use serde_json::json;
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::thread;
 use tauri::menu::{Menu, MenuItem};
@@ -150,6 +151,14 @@ fn main() {
                     target.scheme() == allowed_origin.0
                         && target.host_str().unwrap_or("") == allowed_origin.1
                         && target.port_or_known_default() == allowed_origin.2
+                })
+                // Links with target="_blank" (Deezer, releases, message links) open
+                // in the system browser instead of being silently blocked. The
+                // webview window is denied so a popup can never reuse this webview
+                // configuration and its injected bridge token.
+                .on_new_window(|url, _features| {
+                    open_external_url(url.as_str());
+                    tauri::webview::NewWindowResponse::Deny
                 });
 
             // Let the traffic lights float over the app's own sidebar instead of
@@ -466,7 +475,57 @@ fn check_updates(app: &tauri::AppHandle) -> serde_json::Value {
     }
 }
 
+static UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
+
+fn open_external_url(url: &str) {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://"))
+        || url.contains('"')
+        || url
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .raw_arg(format!("\"{url}\""))
+            .spawn();
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 fn install_update(app: &tauri::AppHandle) -> serde_json::Value {
+    // Two quick clicks must not start two downloads/installs at once.
+    if UPDATE_INSTALLING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return json!({
+            "installed": false,
+            "error": "An update is already being installed."
+        });
+    }
+
+    let result = install_update_once(app);
+    if !result
+        .get("installed")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    {
+        UPDATE_INSTALLING.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+fn install_update_once(app: &tauri::AppHandle) -> serde_json::Value {
     if tauri::is_dev() {
         return json!({
             "installed": false,

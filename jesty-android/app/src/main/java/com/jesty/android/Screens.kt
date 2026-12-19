@@ -210,7 +210,8 @@ private fun ScanQrButton(onClick: () -> Unit) {
 
 private fun isHttpServerUrl(raw: String): Boolean {
     val uri = Uri.parse(raw.trim())
-    return (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+    val scheme = uri.scheme?.lowercase()
+    return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
 }
 
 @Composable
@@ -264,9 +265,10 @@ fun LoginScreen(viewModel: JestyViewModel) {
         if (!contents.isNullOrBlank()) {
             try {
                 val uri = Uri.parse(contents)
+                val scheme = uri.scheme?.lowercase()
                 val scannedUrl = when {
-                    uri.scheme == "jesty" && uri.host == "connect" -> uri.getQueryParameter("url")
-                    uri.scheme == "http" || uri.scheme == "https" -> contents.trim()
+                    scheme == "jesty" && uri.host?.lowercase() == "connect" -> uri.getQueryParameter("url")
+                    scheme == "http" || scheme == "https" -> contents.trim()
                     else -> null
                 }
                 if (!scannedUrl.isNullOrBlank()) {

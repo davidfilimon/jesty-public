@@ -16,7 +16,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.HttpOverrides;
+
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -204,18 +204,13 @@ builder.Services.AddHttpClient<RadioService>(client =>
     client.Timeout = TimeSpan.FromSeconds(12);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
-var knownProxies = ForwardedHeaderPolicy.ResolveKnownProxies(
-    builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>(),
-    storedSetup?.Mode);
-builder.Services.Configure<ForwardedHeadersOptions>(options =>
-{
-    // Only trust X-Forwarded-* from proxies you list, otherwise clients could fake their IP.
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    foreach (var proxy in knownProxies)
-    {
-        options.KnownProxies.Add(proxy);
-    }
-});
+// Proxies are resolved from configuration and the current setup mode on every
+// request, so enabling a tunnel from the admin panel takes effect immediately
+// instead of waiting for a restart. Only listed proxies are trusted, otherwise
+// clients could fake their IP.
+var configuredForwardedProxies = builder.Configuration
+    .GetSection("ForwardedHeaders:KnownProxies")
+    .Get<string[]>() ?? [];
 builder.Services.AddSingleton<PlaybackTokenService>();
 builder.Services.AddScoped<IPasswordHasher<UserAccount>, PasswordHasher<UserAccount>>();
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
@@ -403,12 +398,34 @@ builder.Services.AddAuthorization(options =>
 });
 
 var app = builder.Build();
-if (knownProxies.Count > 0)
+// Must run before the first-run guard, rate limiting, authentication and cookie
+// handling so they see the client's real address and the proxy's HTTPS scheme.
+app.Use(async (context, next) =>
 {
-    // Must run before rate limiting, authentication and cookie handling so they
-    // see the client's real address and the proxy's HTTPS scheme.
-    app.UseForwardedHeaders();
-}
+    var setup = context.RequestServices.GetRequiredService<SetupService>();
+    var knownProxies = ForwardedHeaderPolicy.ResolveKnownProxies(
+        configuredForwardedProxies,
+        setup.CurrentMode);
+    if (knownProxies.Count > 0
+        && ForwardedHeaderPolicy.IsTrustedProxy(context.Connection.RemoteIpAddress, knownProxies))
+    {
+        var client = ForwardedHeaderPolicy.ResolveClientAddress(
+            context.Request.Headers["X-Forwarded-For"].ToString());
+        if (client is not null)
+        {
+            context.Connection.RemoteIpAddress = client;
+        }
+
+        var scheme = ForwardedHeaderPolicy.ResolveScheme(
+            context.Request.Headers["X-Forwarded-Proto"].ToString());
+        if (scheme is not null)
+        {
+            context.Request.Scheme = scheme;
+        }
+    }
+
+    await next(context);
+});
 
 if (!app.Environment.IsDevelopment())
 {
@@ -1470,10 +1487,27 @@ app.MapPost("/api/devices/transfer", (
         return Results.BadRequest(new { error = "Choose a device." });
     }
 
-    if (!presence.GetDevices(userId.Value).Any(device =>
-            string.Equals(device.ClientId, target, StringComparison.Ordinal)))
+    var device = presence.GetDevices(userId.Value).FirstOrDefault(item =>
+        string.Equals(item.ClientId, target, StringComparison.Ordinal));
+    if (device is null)
     {
         return Results.NotFound(new { error = "That device is no longer online." });
+    }
+
+    if (!device.CanTransfer)
+    {
+        return Results.BadRequest(new { error = "That device cannot receive playback." });
+    }
+
+    double? position = null;
+    if (request.PositionSeconds is { } requestedPosition)
+    {
+        if (!double.IsFinite(requestedPosition))
+        {
+            return Results.BadRequest(new { error = "The playback position is invalid." });
+        }
+
+        position = Math.Clamp(requestedPosition, 0, 86_400);
     }
 
     presence.QueueCommand(
@@ -1482,7 +1516,7 @@ app.MapPost("/api/devices/transfer", (
         new DeviceCommand(
             request.IsPlaying ? "play" : "pause",
             request.SongId,
-            request.PositionSeconds));
+            position));
     return Results.NoContent();
 }).RequireAuthorization("UserAccess");
 
@@ -1573,6 +1607,11 @@ app.MapPut("/api/account/scrobbling", async (
     if (token is { Length: > 200 })
     {
         return Results.BadRequest(new { error = "That ListenBrainz token is too long." });
+    }
+
+    if (token is { Length: > 0 } && token.Any(character => character < 0x21 || character > 0x7E))
+    {
+        return Results.BadRequest(new { error = "That ListenBrainz token contains unsupported characters." });
     }
 
     account.ListenBrainzToken = string.IsNullOrEmpty(token) ? null : token;

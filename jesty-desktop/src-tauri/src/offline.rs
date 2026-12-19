@@ -16,6 +16,10 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use tiny_http::{Header, Method, Request, Response, ResponseBox, StatusCode};
 
+/// Serializes choosing a file name and publishing the completed upload, so two
+/// concurrent downloads with the same sanitized name cannot overwrite each other.
+static STORE_GATE: Mutex<()> = Mutex::new(());
+
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     #[serde(default, rename = "downloadDir")]
@@ -144,13 +148,11 @@ impl OfflineState {
         let directory = validate_download_dir(&self.location(), &self.home_dir)
             .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
 
-        let file_name = unique_file_name(&directory, scope, id, name, &self.index);
-        let target = directory.join(&file_name);
         // A per-upload temporary name so two concurrent uploads of the same song
         // cannot clobber each other's half-written file.
         let temporary = directory.join(format!(".{id}.{}.part", unique_token()));
 
-        let result = (|| -> io::Result<u64> {
+        let result = (|| -> io::Result<(u64, PathBuf, String)> {
             let mut file = File::create(&temporary)?;
             // Read one byte past the limit so an oversized chunked upload is
             // rejected instead of silently stored truncated.
@@ -180,12 +182,20 @@ impl OfflineState {
                     "the download folder changed while saving",
                 ));
             }
+            // Pick the name and publish under one lock so two parallel downloads
+            // with the same sanitized name cannot both claim it and overwrite
+            // each other.
+            let _publish = STORE_GATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let file_name = unique_file_name(&directory, scope, id, name, &self.index);
+            let target = directory.join(&file_name);
             fs::rename(&temporary, &target)?;
-            Ok(written)
+            Ok((written, target, file_name))
         })();
 
-        let size = match result {
-            Ok(size) => size,
+        let (size, target, file_name) = match result {
+            Ok(published) => published,
             Err(error) => {
                 let _ = fs::remove_file(&temporary);
                 return Err(error);
@@ -448,7 +458,30 @@ fn serve_song(
         .boxed();
     }
 
-    let metadata = match fs::metadata(&entry.path) {
+    // Resolve the stored path and refuse symlinks or anything outside the home
+    // directory: a planted link or a hand-edited index entry must not expose
+    // arbitrary files on disk through the loopback server.
+    let direct = fs::symlink_metadata(&entry.path);
+    if !direct.is_ok_and(|metadata| metadata.file_type().is_file()) {
+        return json(404, serde_json::json!({ "error": "the file is missing" })).boxed();
+    }
+    let resolved = match fs::canonicalize(&entry.path) {
+        Ok(path) if path.starts_with(&state.home_dir) => path,
+        _ => return json(404, serde_json::json!({ "error": "the file is missing" })).boxed(),
+    };
+    if !resolved
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(allowed_audio_extension)
+    {
+        return json(
+            404,
+            serde_json::json!({ "error": "unsupported audio format" }),
+        )
+        .boxed();
+    }
+
+    let metadata = match fs::metadata(&resolved) {
         Ok(metadata) if metadata.is_file() => metadata,
         _ => return json(404, serde_json::json!({ "error": "the file is missing" })).boxed(),
     };
@@ -479,7 +512,7 @@ fn serve_song(
     {
         Some(Ok((start, end))) => {
             let count = end - start + 1;
-            let mut file = match File::open(&entry.path) {
+            let mut file = match File::open(&resolved) {
                 Ok(file) => file,
                 Err(error) => {
                     return json(500, serde_json::json!({ "error": error.to_string() })).boxed()
@@ -515,7 +548,7 @@ fn serve_song(
             serde_json::json!({ "error": "requested range is not available" }),
         )
         .boxed(),
-        None => match File::open(&entry.path) {
+        None => match File::open(&resolved) {
             Ok(file) => Response::new(
                 StatusCode(200),
                 vec![

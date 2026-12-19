@@ -22,6 +22,11 @@ const pending = new Map<string, Promise<string | null>>()
 const storing = new Set<string>()
 const order: string[] = []
 let playingSongId: string | null = null
+// Tracks the player currently holds loaded in a deck: the active song and the
+// neighbours (previous and prepared next). Evicting one of these would revoke a
+// blob URL an <audio> element still points at, which made a skipped track start
+// silently from a dead source.
+const protectedSongs = new Set<string>()
 let prunedDisk = false
 
 function diskKey(songId: string): string {
@@ -52,6 +57,13 @@ function remember(songId: string, url: string) {
 
     if (oldest === playingSongId) {
       // Never pull the file out from under the player; try the next one instead.
+      order.push(oldest)
+      continue
+    }
+
+    // Protected tracks include the prepared next deck, whose <audio> already
+    // has this URL loaded; revoking it left that deck silent.
+    if (protectedSongs.has(oldest)) {
       order.push(oldest)
       continue
     }
@@ -100,8 +112,27 @@ export function markPlayingSong(songId: string | null): void {
   playingSongId = songId
 }
 
+/**
+ * Tells the cache which tracks the player has loaded or prepared (the current
+ * song and its neighbours) so eviction never revokes one of their blob URLs.
+ */
+export function setProtectedAudioSongs(songIds: Array<string | null | undefined>): void {
+  protectedSongs.clear()
+  for (const songId of songIds) {
+    if (songId) protectedSongs.add(songId)
+  }
+}
+
 export function getCachedAudioUrl(songId: string): string | null {
   return memory.get(songId) ?? null
+}
+
+/** Whether a cached blob URL is still alive in memory. */
+export function isCachedAudioUrl(url: string): boolean {
+  for (const cached of memory.values()) {
+    if (cached === url) return true
+  }
+  return false
 }
 
 /** Blob URL for a song, from memory or from the disk cache. */
@@ -161,6 +192,7 @@ export function clearAudioCache(): void {
   order.length = 0
   pending.clear()
   storing.clear()
+  protectedSongs.clear()
   playingSongId = null
   prunedDisk = false
   void clearImageDisk(cacheName)

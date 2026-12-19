@@ -139,8 +139,10 @@ import {
   audioPrefetchBehind,
   clearAudioCache,
   getCachedAudioUrl,
+  isCachedAudioUrl,
   loadCachedAudioUrl,
   markPlayingSong,
+  setProtectedAudioSongs,
   storeCachedAudio,
 } from './audioCache'
 import { nativeMediaAvailable, syncNativeMediaPosition, syncNativeMediaState } from './nativeMedia'
@@ -2726,6 +2728,7 @@ function LibraryScreen({
       prepared
       && prepared.song.id === currentSong?.id
       && prepared.url === playbackUrl
+      && (!prepared.url.startsWith('blob:') || isCachedAudioUrl(prepared.url))
       && next
       && retiringDeckRef.current !== next
       && deckLoadedUrlRef.current[nextKey] === prepared.url
@@ -6590,6 +6593,9 @@ function App() {
   // a manual skip reuse that stream ticket and already-buffered deck instead of
   // fetching a second one while the listener waits.
   const preparedNextRef = useRef<PreparedCrossfadeTrack | null>(null)
+  // Every startPlayback bumps this so a slow ticket response from an older skip
+  // can never overwrite the track the listener actually selected.
+  const playbackRequestRef = useRef(0)
   const [playbackUrl, setPlaybackUrl] = useState('')
   const [playbackGainDb, setPlaybackGainDb] = useState<number | null>(null)
   const [playbackRevision, setPlaybackRevision] = useState(0)
@@ -6643,6 +6649,7 @@ function App() {
     setPlaybackQueueIndex(-1)
     setPlaybackQueueName('Your library')
     preparedNextRef.current = null
+    playbackRequestRef.current += 1
     playNextLaneRef.current = []
     setRadioStation(null)
     setShuffleEnabled(false)
@@ -7219,10 +7226,18 @@ function App() {
 
     if (!currentSong || isRadioSong(currentSong)) {
       markPlayingSong(null)
+      setProtectedAudioSongs([])
       return
     }
 
     markPlayingSong(currentSong.id)
+    // The active song, the prepared next track and the previous one all have an
+    // <audio> deck pointing at their blob URL; eviction must never revoke those.
+    setProtectedAudioSongs([
+      currentSong.id,
+      playbackQueue[playbackQueueIndex + 1]?.id,
+      playbackQueue[playbackQueueIndex - 1]?.id,
+    ])
     if (playbackQueue.length === 0 || playbackQueueIndex < 0) return
 
     const upcoming = playbackQueue.slice(
@@ -7836,9 +7851,16 @@ function App() {
 
   async function startPlayback(song: Song) {
     if (!tokens) return
+    const request = playbackRequestRef.current + 1
+    playbackRequestRef.current = request
     const preparedNext = preparedNextRef.current
     preparedNextRef.current = null
-    const preparedForSong = preparedNext?.song.id === song.id ? preparedNext : null
+    // A blob URL evicted from the audio cache is dead: fall back to a fresh
+    // ticket instead of starting the standby deck from a revoked source.
+    const preparedForSong = preparedNext?.song.id === song.id
+      && (!preparedNext.url.startsWith('blob:') || isCachedAudioUrl(preparedNext.url))
+      ? preparedNext
+      : null
     // A normal song always replaces whatever radio station was playing.
     setRadioStation(null)
     // A click that lands while a button is being disabled can leave a text
@@ -7885,6 +7907,7 @@ function App() {
       // the listening log catches up the next time the server answers.
       if (isSongDownloaded(song.id)) {
         const offlineAudio = await offlineSongUrl(song.id)
+        if (playbackRequestRef.current !== request) return
         if (offlineAudio) {
           const sessionId = currentPlaySession()
           activePlayRef.current = { songId: song.id, sessionId }
@@ -7940,6 +7963,8 @@ function App() {
         activeToken = accessToken
         return getPlaybackTicket(accessToken, song.id)
       })
+      // Another skip or a new selection started while this ticket was in flight.
+      if (playbackRequestRef.current !== request) return
       const sessionId = currentPlaySession()
       activePlayRef.current = { songId: song.id, sessionId }
       homeStale.current = true
@@ -7966,9 +7991,11 @@ function App() {
       setPlaybackGainDb(ticket.gainDb ?? null)
       setPlaybackRevision((revision) => revision + 1)
     } catch (error) {
-      setPlaybackError(error instanceof Error ? error.message : 'Could not start playback.')
+      if (playbackRequestRef.current === request) {
+        setPlaybackError(error instanceof Error ? error.message : 'Could not start playback.')
+      }
     } finally {
-      setPlaybackBusy(false)
+      if (playbackRequestRef.current === request) setPlaybackBusy(false)
     }
   }
 

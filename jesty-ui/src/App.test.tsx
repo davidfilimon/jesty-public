@@ -5099,6 +5099,61 @@ describe('Jesty UI', () => {
       .filter(([, songId]) => songId === 'song-2').length).toBe(ticketsBefore)
   })
 
+  it('fetches a fresh ticket when the prepared blob URL was evicted', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    localStorage.setItem('jesty-playback-settings', JSON.stringify({
+      normalizeLoudness: false,
+      crossfadeSeconds: 6,
+    }))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
+      streamUrl: `/api/songs/${songId}/stream`,
+      expiresAt: '2026-12-02T15:00:00Z',
+    }))
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const originalCreateObjectUrl = URL.createObjectURL
+    const originalRevokeObjectUrl = URL.revokeObjectURL
+    let counter = 0
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => `blob:cached-${++counter}`),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+    restoreUrlMethods = () => {
+      if (originalCreateObjectUrl) {
+        Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: originalCreateObjectUrl })
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL')
+      }
+      if (originalRevokeObjectUrl) {
+        Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: originalRevokeObjectUrl })
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL')
+      }
+    }
+    await storeCachedAudio('song-2', new Blob(['audio'], { type: 'audio/mpeg' }))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Audio player').getAttribute('src'))
+      .toBe('/api/songs/song-1/stream'))
+    const decks = Array.from(document.querySelectorAll('audio'))
+    await waitFor(() => expect(decks.some((deck) =>
+      (deck.getAttribute('src') ?? '').startsWith('blob:'))).toBe(true))
+
+    // Evicting the cache revokes the blob URL the standby deck still holds.
+    clearAudioCache()
+    fireEvent.click(screen.getByRole('button', { name: 'Next song' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Audio player').getAttribute('src'))
+      .toBe('/api/songs/song-2/stream'))
+    expect(vi.mocked(getPlaybackTicket).mock.calls
+      .filter(([, songId]) => songId === 'song-2').length).toBeGreaterThan(0)
+  })
+
   it('shows playlist shelves on Home and opens the chosen collection', async () => {
     const playlist: PlaylistSummary = {
       id: 'playlist-1',

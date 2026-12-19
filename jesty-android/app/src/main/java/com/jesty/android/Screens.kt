@@ -783,9 +783,11 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun MainScreen(viewModel: JestyViewModel) {
+    val context = LocalContext.current
     var tab by remember { mutableStateOf(MainTab.Home) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showRecap by remember { mutableStateOf(false) }
+    var whatsNewVersion by remember { mutableStateOf(WhatsNew.pendingVersion(context)) }
     LaunchedEffect(Unit) {
         viewModel.checkForUpdates(silent = true)
     }
@@ -926,6 +928,12 @@ fun MainScreen(viewModel: JestyViewModel) {
     }
     if (showRecap) {
         RecapDialog(viewModel) { showRecap = false }
+    }
+    whatsNewVersion?.let { version ->
+        WhatsNewDialog(version = version) {
+            WhatsNew.markSeen(context, version)
+            whatsNewVersion = null
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import Foundation
 struct SongSearchEntry {
     let song: Song
     let haystack: String
+    let broadHaystack: String
 }
 
 @MainActor
@@ -407,7 +408,11 @@ final class LibraryStore: ObservableObject {
                 songs[index] = updated
             }
             if let index = searchEntries.firstIndex(where: { $0.song.id == updated.id }) {
-                searchEntries[index] = SongSearchEntry(song: updated, haystack: Self.searchText(for: updated))
+                searchEntries[index] = SongSearchEntry(
+                    song: updated,
+                    haystack: Self.searchText(for: updated),
+                    broadHaystack: Self.broadSearchText(for: updated)
+                )
             }
             songsVersion += 1
             actionNotice = "Song updated."
@@ -484,7 +489,19 @@ final class LibraryStore: ObservableObject {
             .lowercased()
     }
 
+    private nonisolated static func broadSearchText(for song: Song) -> String {
+        [song.title, song.artist ?? "", song.album ?? "", song.genre ?? "", song.year.map(String.init) ?? ""]
+            .joined(separator: "\n")
+            .lowercased()
+    }
+
     private nonisolated static func makeSearchEntries(_ songs: [Song]) -> [SongSearchEntry] {
-        songs.map { SongSearchEntry(song: $0, haystack: searchText(for: $0)) }
+        songs.map {
+            SongSearchEntry(
+                song: $0,
+                haystack: searchText(for: $0),
+                broadHaystack: broadSearchText(for: $0)
+            )
+        }
     }
 }

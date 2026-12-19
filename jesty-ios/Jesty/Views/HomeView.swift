@@ -55,13 +55,9 @@ struct HomeView: View {
         guard !query.isEmpty else {
             return []
         }
-        return Array(library.songs.lazy.filter { song in
-            song.title.lowercased().contains(query)
-                || (song.artist?.lowercased().contains(query) ?? false)
-                || (song.album?.lowercased().contains(query) ?? false)
-                || (song.genre?.lowercased().contains(query) ?? false)
-                || (song.year.map { String($0) }?.contains(query) ?? false)
-        }.prefix(Self.searchLimit))
+        return Array(library.searchEntries.lazy.filter { entry in
+            entry.broadHaystack.contains(query)
+        }.prefix(Self.searchLimit).map(\.song))
     }
 
     var body: some View {
@@ -375,11 +371,10 @@ struct HomeView: View {
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 Task {
-                                    await player.play(
-                                        song,
-                                        in: searchResults,
-                                        session: session
-                                    )
+                                    // Search results behave like the Home shelves: only
+                                    // the chosen track is queued so the radio continues
+                                    // from it instead of replaying the other matches.
+                                    await player.play(song, in: [song], session: session)
                                 }
                             }
                             .contextMenu {

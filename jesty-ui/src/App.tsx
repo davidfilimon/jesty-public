@@ -4717,12 +4717,14 @@ function LibraryScreen({
                   )}
                   {filteredSongs.length > 0 ? (
                     <ul className="mobile-search-songs" aria-label="Songs">
-                      {filteredSongs.slice(0, 80).map((song, index) => (
+                      {filteredSongs.slice(0, 80).map((song) => (
                         <li key={song.id}>
                           <button
                             className="mobile-search-song"
                             type="button"
-                            onClick={() => partyPlaySong(song, filteredSongs, 'Search', index)}
+                            // One song only: the radio continues from it instead of
+                            // replaying the other search matches.
+                            onClick={() => partyPlaySong(song, [song], 'Search', 0)}
                           >
                             <CoverArt song={song} accessToken={tokens.accessToken} size="sm" />
                             <span className="mobile-search-song__text">

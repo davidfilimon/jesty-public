@@ -1329,12 +1329,14 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             }
             if (songResults.isNotEmpty()) {
                 SectionTitle("Songs")
-                songResults.forEachIndexed { index, song ->
+                songResults.forEach { song ->
                     SongRow(
                         song = song,
                         viewModel = viewModel,
                         isCurrent = viewModel.player.currentSong?.id == song.id,
-                        onPlay = { viewModel.player.play(song, songResults, index) },
+                        // Only the picked song is queued, so the radio continues
+                        // with recommendations instead of the other search matches.
+                        onPlay = { viewModel.player.play(song, listOf(song), 0) },
                         onPlayNext = { viewModel.player.playNext(song) },
                         onAddToQueue = { viewModel.player.addToQueue(song) },
                     )

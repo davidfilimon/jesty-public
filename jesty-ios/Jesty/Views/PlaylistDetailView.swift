@@ -46,13 +46,18 @@ struct PlaylistDetailView: View {
     }
 
     private var displayedSongs: [Song] {
-        let query = searchQuery
-        guard !query.isEmpty else {
+        let query = SongSearch.prepare(searchQuery)
+        guard !query.tokens.isEmpty else {
             return songs
         }
-        return Array(songs.lazy.filter { song in
-            SongSearch.matches(SongSearch.haystack(for: song), query: query)
-        }.prefix(Self.searchLimit))
+        let matches = songs
+            .map { (song: $0, score: SongSearch.score(song: $0, query: query)) }
+            .filter { $0.score > 0 }
+            .sorted { left, right in
+                if left.score != right.score { return left.score > right.score }
+                return left.song.title.localizedCaseInsensitiveCompare(right.song.title) == .orderedAscending
+            }
+        return Array(matches.prefix(Self.searchLimit).map { $0.song })
     }
 
     private var searchQuery: String {
@@ -603,20 +608,21 @@ private struct AddSongsSheet: View {
     }
 
     private var candidates: [Song] {
-        let query = searchQuery
-        let tokens = SongSearch.tokens(query)
-        let matches = library.songs.lazy.filter { song in
-            guard !existingIds.contains(song.id) || addedIds.contains(song.id) else {
-                return false
-            }
-            guard !query.isEmpty else {
-                return true
-            }
-            return SongSearch.matches(SongSearch.haystack(for: song), tokens: tokens)
+        let query = SongSearch.prepare(searchQuery)
+        let available = library.songs.lazy.filter { song in
+            !existingIds.contains(song.id) || addedIds.contains(song.id)
         }
-        // Browsing stays paginated at 50; a search is capped at 20 so it stays
-        // instant in a large library.
-        return query.isEmpty ? Array(matches) : Array(matches.prefix(Self.searchLimit))
+        if query.tokens.isEmpty {
+            return Array(available)
+        }
+        let matches = available
+            .map { (song: $0, score: SongSearch.score(song: $0, query: query)) }
+            .filter { $0.score > 0 }
+            .sorted { left, right in
+                if left.score != right.score { return left.score > right.score }
+                return left.song.title.localizedCaseInsensitiveCompare(right.song.title) == .orderedAscending
+            }
+        return Array(matches.prefix(Self.searchLimit).map { $0.song })
     }
 
     private var visibleCandidates: [Song] {

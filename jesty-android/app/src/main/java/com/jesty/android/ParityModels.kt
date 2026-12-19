@@ -449,6 +449,7 @@ data class HomeFilters(
             if (hideRecent) count++
             if (likedArtistsOnly) count++
             if (!genre.isNullOrBlank()) count++
+            if (!origin.isNullOrBlank()) count++
             if (yearFrom != null || yearTo != null) count++
             if (energy != null) count++
             if (valence != null) count++

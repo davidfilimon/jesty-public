@@ -637,6 +637,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             filters.genre?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 params.add("genre=${Uri.encode(it)}")
             }
+            filters.origin?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                params.add("origin=${Uri.encode(it)}")
+            }
             filters.yearFrom?.let { params.add("yearFrom=$it") }
             filters.yearTo?.let { params.add("yearTo=$it") }
             filters.energy?.let {

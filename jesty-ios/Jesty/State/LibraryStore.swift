@@ -1,11 +1,16 @@
 import Foundation
 
-/// Folds accents and punctuation so "Acasă" and "acasa" are the same word,
-/// and requires every query word to appear across the song's combined fields.
-/// That lets a query mix the artist and title, like "j balvin x".
+/// Folds accents and punctuation, treats "feat"/"ft" as the same credit
+/// marker, and requires every query word to appear across the song's combined
+/// fields. That lets a query mix the artist and title, like "j balvin x".
 enum SongSearch {
+    struct Query {
+        let normalized: String
+        let tokens: [String]
+    }
+
     static func normalize(_ value: String) -> String {
-        value
+        let tokens = value
             .folding(
                 options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
                 locale: .current
@@ -13,19 +18,34 @@ enum SongSearch {
             .lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        return tokens.flatMap { token -> [String] in
+            if token == "feat" || token == "ft" || token == "featuring" {
+                return ["feat", "ft"]
+            }
+            return [token]
+        }.joined(separator: " ")
     }
 
     static func tokens(_ query: String) -> [String] {
         normalize(query).split(separator: " ").map(String.init)
     }
 
+    static func prepare(_ query: String) -> Query {
+        let normalized = normalize(query)
+        let tokens = normalized.isEmpty ? [] : normalized.split(separator: " ").map(String.init)
+        return Query(normalized: normalized, tokens: tokens)
+    }
+
     static func matches(_ haystack: String, tokens: [String]) -> Bool {
         tokens.isEmpty || tokens.allSatisfy { haystack.contains($0) }
     }
 
+    static func matches(_ haystack: String, query: Query) -> Bool {
+        matches(haystack, tokens: query.tokens)
+    }
+
     static func matches(_ haystack: String, query: String) -> Bool {
-        matches(haystack, tokens: tokens(query))
+        matches(haystack, query: prepare(query))
     }
 
     static func haystack(for song: Song, broad: Bool = false) -> String {
@@ -35,12 +55,87 @@ enum SongSearch {
         }
         return normalize(fields.joined(separator: " "))
     }
+
+    private static func wordScore(_ field: String, _ token: String) -> Int {
+        guard !field.isEmpty else { return 0 }
+        if field == token { return 4 }
+        if field.split(separator: " ").contains(where: { $0.hasPrefix(token) }) { return 2 }
+        return field.contains(token) ? 1 : 0
+    }
+
+    private static func score(
+        title: String,
+        artist: String,
+        album: String,
+        haystack: String,
+        query: Query
+    ) -> Int {
+        if query.tokens.isEmpty { return 1 }
+        guard matches(haystack, query: query) else { return 0 }
+
+        var score = 1
+        if title == query.normalized { score += 120 }
+        else if title.hasPrefix(query.normalized) { score += 85 }
+        else if title.contains(query.normalized) { score += 60 }
+
+        if artist == query.normalized { score += 70 }
+        else if artist.hasPrefix(query.normalized) { score += 40 }
+        else if artist.contains(query.normalized) { score += 30 }
+        else if query.tokens.allSatisfy({ artist.contains($0) }) { score += 25 }
+
+        if album == query.normalized { score += 30 }
+        else if album.contains(query.normalized) { score += 15 }
+
+        for token in query.tokens {
+            score += wordScore(title, token) * 6
+            score += wordScore(artist, token) * 4
+            score += wordScore(album, token) * 2
+        }
+        return score
+    }
+
+    static func score(_ entry: SongSearchEntry, query: Query) -> Int {
+        score(
+            title: entry.titleSearch,
+            artist: entry.artistSearch,
+            album: entry.albumSearch,
+            haystack: entry.haystack,
+            query: query
+        )
+    }
+
+    static func score(song: Song, query: Query) -> Int {
+        score(
+            title: normalize(song.title),
+            artist: normalize(song.artist ?? ""),
+            album: normalize(song.album ?? ""),
+            haystack: haystack(for: song),
+            query: query
+        )
+    }
+
+    static func entry(for song: Song) -> SongSearchEntry {
+        let title = normalize(song.title)
+        let artist = normalize(song.artist ?? "")
+        let album = normalize(song.album ?? "")
+        return SongSearchEntry(
+            song: song,
+            titleSearch: title,
+            artistSearch: artist,
+            albumSearch: album,
+            haystack: [title, artist, album].filter { !$0.isEmpty }.joined(separator: " "),
+            broadHaystack: haystack(for: song, broad: true)
+        )
+    }
 }
 
 /// One song plus its folded search text, built once per library change so
 /// searching never scans thousands of raw strings on every keystroke.
 struct SongSearchEntry {
     let song: Song
+    let titleSearch: String
+    let artistSearch: String
+    let albumSearch: String
     let haystack: String
     let broadHaystack: String
 }
@@ -444,11 +539,7 @@ final class LibraryStore: ObservableObject {
                 songs[index] = updated
             }
             if let index = searchEntries.firstIndex(where: { $0.song.id == updated.id }) {
-                searchEntries[index] = SongSearchEntry(
-                    song: updated,
-                    haystack: Self.searchText(for: updated),
-                    broadHaystack: Self.broadSearchText(for: updated)
-                )
+                searchEntries[index] = SongSearch.entry(for: updated)
             }
             songsVersion += 1
             actionNotice = "Song updated."
@@ -519,21 +610,7 @@ final class LibraryStore: ObservableObject {
         return try? JSONDecoder().decode(CachedLibrary.self, from: data)
     }
 
-    private nonisolated static func searchText(for song: Song) -> String {
-        SongSearch.haystack(for: song)
-    }
-
-    private nonisolated static func broadSearchText(for song: Song) -> String {
-        SongSearch.haystack(for: song, broad: true)
-    }
-
     private nonisolated static func makeSearchEntries(_ songs: [Song]) -> [SongSearchEntry] {
-        songs.map {
-            SongSearchEntry(
-                song: $0,
-                haystack: searchText(for: $0),
-                broadHaystack: broadSearchText(for: $0)
-            )
-        }
+        songs.map { SongSearch.entry(for: $0) }
     }
 }

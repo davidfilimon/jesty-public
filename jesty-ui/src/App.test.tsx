@@ -4264,6 +4264,7 @@ describe('Jesty UI', () => {
       album: 'Weekend Synth',
       genre: null,
       year: null,
+      country: null,
     })
     expect(screen.getByText('Last Train')).toBeTruthy()
     expect(screen.queryByText('First Train')).toBeNull()

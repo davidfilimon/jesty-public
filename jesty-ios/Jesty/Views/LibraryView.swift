@@ -85,18 +85,24 @@ struct LibraryView: View {
                 matches.append(entry)
             }
         } else {
-            matches.reserveCapacity(searchLimit)
-            let tokens = SongSearch.tokens(query)
-            for entry in entries where !likedOnly || likedIds.contains(entry.song.id) {
-                if SongSearch.matches(entry.haystack, tokens: tokens) {
-                    matches.append(entry)
-                    if matches.count >= searchLimit { break }
+            let search = SongSearch.prepare(query)
+            matches = entries
+                .filter { !likedOnly || likedIds.contains($0.song.id) }
+                .map { (entry: $0, score: SongSearch.score($0, query: search)) }
+                .filter { $0.score > 0 }
+                .sorted { left, right in
+                    if left.score != right.score { return left.score > right.score }
+                    return left.entry.song.title.localizedCaseInsensitiveCompare(right.entry.song.title) == .orderedAscending
                 }
-            }
+                .prefix(searchLimit)
+                .map { $0.entry }
         }
 
         if query.isEmpty && sortField == .title && ascending {
             // LibraryStore already holds the songs sorted by title.
+            return matches.map(\.song)
+        }
+        if !query.isEmpty {
             return matches.map(\.song)
         }
 

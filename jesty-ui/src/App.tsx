@@ -93,7 +93,12 @@ import { checkDesktopUpdate, installDesktopUpdate, type DesktopUpdateCheck } fro
 import { Icon } from './Icon'
 import { JestyLogo, JestySplash } from './Logo'
 import { WhatsNewDialog } from './WhatsNewDialog'
-import { buildSongSearchText, matchesSongSearch, searchTokens } from './songSearch'
+import {
+  buildSongSearchRecord,
+  prepareSearchQuery,
+  scoreSongSearch,
+  type SongSearchRecord,
+} from './songSearch'
 import {
   markWhatsNewSeen,
   pendingWhatsNewVersion,
@@ -2453,20 +2458,24 @@ function LibraryScreen({
     [collectionSongs],
   )
   const libraryQueueSongs = useMemo(() => [...songs].sort(compareSongs), [songs])
-  const songSearchIndex = useMemo(
-    () => new Map(songs.map((song): [string, string] => [
-      song.id,
-      buildSongSearchText([
-        song.title,
-        song.artist,
-        song.album,
+  const searchRecordFor = useCallback((song: Song): SongSearchRecord =>
+    buildSongSearchRecord({
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      extra: [
         song.format,
         getFolderName(song.filePath),
         song.genre,
         song.year?.toString(),
-      ]),
+      ],
+    }), [])
+  const songSearchIndex = useMemo(
+    () => new Map(songs.map((song): [string, SongSearchRecord] => [
+      song.id,
+      searchRecordFor(song),
     ])),
-    [songs],
+    [songs, searchRecordFor],
   )
   const orderedCollectionSongs = useMemo(
     () => activeSmart ? collectionSongs : [...collectionSongs].sort(compareSongs),
@@ -2554,35 +2563,39 @@ function LibraryScreen({
       .map((entry) => entry.name)
   }, [songs, editingSong?.artist])
   const filteredSongs = useMemo(() => {
-    const queryTokens = searchTokens(deferredQuery)
-    const matches = orderedCollectionSongs.filter((song) => {
-      const haystack = songSearchIndex.get(song.id) ?? buildSongSearchText([
-        song.title,
-        song.artist,
-        song.album,
-        song.format,
-        getFolderName(song.filePath),
-        song.genre,
-        song.year?.toString(),
-      ])
-      return matchesSongSearch(haystack, queryTokens)
-    })
-    return matches.sort((left, right) => {
+    const searchQuery = prepareSearchQuery(deferredQuery)
+    const scored = orderedCollectionSongs
+      .map((song) => ({
+        song,
+        score: scoreSongSearch(songSearchIndex.get(song.id) ?? searchRecordFor(song), searchQuery),
+      }))
+      .filter((item) => item.score > 0)
+    const compareBySort = (left: Song, right: Song) => {
       const comparison = sortField === 'title'
         ? left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
         : sortField === 'album'
           ? (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
           : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
       return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
-    })
-  }, [orderedCollectionSongs, songSearchIndex, deferredQuery, sortDirection, sortField])
+    }
+    return scored
+      .sort((left, right) => searchQuery.tokens.length > 0 && left.score !== right.score
+        ? right.score - left.score
+        : compareBySort(left.song, right.song))
+      .map((item) => item.song)
+  }, [orderedCollectionSongs, songSearchIndex, searchRecordFor, deferredQuery, sortDirection, sortField])
   const addSongCandidates = useMemo(() => {
-    const queryTokens = searchTokens(deferredAddSongQuery)
-    if (queryTokens.length === 0) return libraryQueueSongs
-    return libraryQueueSongs.filter((song) =>
-      matchesSongSearch(songSearchIndex.get(song.id) ?? '', queryTokens),
-    )
-  }, [libraryQueueSongs, songSearchIndex, deferredAddSongQuery])
+    const searchQuery = prepareSearchQuery(deferredAddSongQuery)
+    if (searchQuery.tokens.length === 0) return libraryQueueSongs
+    return libraryQueueSongs
+      .map((song) => ({
+        song,
+        score: scoreSongSearch(songSearchIndex.get(song.id) ?? searchRecordFor(song), searchQuery),
+      }))
+      .filter((item) => item.score > 0)
+      .sort((left, right) => right.score - left.score || compareSongs(left.song, right.song))
+      .map((item) => item.song)
+  }, [libraryQueueSongs, songSearchIndex, searchRecordFor, deferredAddSongQuery])
   const visibleAddSongCandidates = addSongCandidates.slice(0, addSongLimit)
   const alreadyInPlaylistCount = addSongCandidates.reduce(
     (count, song) => count + Number(playlistSongIds.has(song.id)),

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildSongSearchRecord,
   buildSongSearchText,
   matchesSongSearch,
   normalizeSearchText,
+  prepareSearchQuery,
+  scoreSongSearch,
   searchTokens,
 } from './songSearch'
 
@@ -31,5 +34,18 @@ describe('song search', () => {
     const second = buildSongSearchText(['X', 'Artist B'])
     expect(matchesSongSearch(first, searchTokens('j balvin x'))).toBe(true)
     expect(matchesSongSearch(second, searchTokens('j balvin x'))).toBe(false)
+  })
+
+  it('treats feat and ft as the same credit marker', () => {
+    const song = buildSongSearchText(['Song', 'Smiley feat. Guest'])
+    expect(matchesSongSearch(song, searchTokens('smiley ft guest'))).toBe(true)
+    expect(matchesSongSearch(song, searchTokens('smiley featuring guest'))).toBe(true)
+  })
+
+  it('ranks exact title and prefix matches above partial matches', () => {
+    const exact = buildSongSearchRecord({ title: 'X', artist: 'J Balvin' })
+    const prefix = buildSongSearchRecord({ title: 'Xylophone', artist: 'J Balvin' })
+    const query = prepareSearchQuery('x')
+    expect(scoreSongSearch(exact, query)).toBeGreaterThan(scoreSongSearch(prefix, query))
   })
 })

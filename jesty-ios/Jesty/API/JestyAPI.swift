@@ -496,6 +496,13 @@ struct JestyAPI {
            ) {
             query.append("genre=\(encoded)")
         }
+        if let origin = filters.origin?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !origin.isEmpty,
+           let encoded = origin.addingPercentEncoding(
+               withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&="))
+           ) {
+            query.append("origin=\(encoded)")
+        }
         if let yearFrom = filters.yearFrom {
             query.append("yearFrom=\(yearFrom)")
         }

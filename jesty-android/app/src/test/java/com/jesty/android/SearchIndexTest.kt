@@ -20,4 +20,16 @@ class SearchIndexTest {
         assertTrue(matchesSongSearch(entries[2].haystack, searchTokens("acasa")))
         assertFalse(matchesSongSearch(entries[2].haystack, searchTokens("acasa other")))
     }
+
+    @Test
+    fun ranksExactTitleAbovePrefixAndAcceptsFeatOrFt() {
+        val exact = buildSongSearchIndex(listOf(Song(id = "1", title = "X", artist = "J Balvin"))).first()
+        val prefix = buildSongSearchIndex(listOf(Song(id = "2", title = "Xylophone", artist = "J Balvin"))).first()
+        val query = prepareSearchQuery("x")
+        assertTrue(scoreSongSearch(exact, query) > scoreSongSearch(prefix, query))
+
+        val credit = buildSongSearchIndex(listOf(Song(id = "3", title = "Song", artist = "Smiley feat. Guest"))).first()
+        assertTrue(matchesSongSearch(credit.haystack, searchTokens("smiley ft guest")))
+        assertTrue(matchesSongSearch(credit.haystack, searchTokens("smiley featuring guest")))
+    }
 }

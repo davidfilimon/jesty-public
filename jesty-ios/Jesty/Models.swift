@@ -515,6 +515,8 @@ struct HomeData: Codable {
     /// Tracks other listeners play that this listener has not heard yet.
     let community: [Recommendation]?
     let genres: [String]?
+    /// Origin groups present in the library, e.g. "romanian", "latin".
+    let origins: [String]?
     let yearMin: Int?
     let yearMax: Int?
     let analyzedSongs: Int?
@@ -536,6 +538,7 @@ struct HomeFilters: Equatable {
     var hideRecent = false
     var likedArtistsOnly = false
     var genre: String?
+    var origin: String?
     var yearFrom: Int?
     var yearTo: Int?
     var energy: Double?
@@ -627,6 +630,7 @@ struct RadioRecommendationFilters: Encodable {
     let hideRecent: Bool
     let likedArtistsOnly: Bool
     let genre: String?
+    let origin: String?
     let yearFrom: Int?
     let yearTo: Int?
     let energy: Double?
@@ -635,11 +639,13 @@ struct RadioRecommendationFilters: Encodable {
 
     init(home: HomeFilters, sameType: Bool = false) {
         let trimmedGenre = home.genre?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOrigin = home.origin?.trimmingCharacters(in: .whitespacesAndNewlines)
         preset = home.preset.rawValue
         familiarity = home.familiarity
         hideRecent = home.hideRecent
         likedArtistsOnly = home.likedArtistsOnly
         genre = trimmedGenre?.isEmpty == false ? trimmedGenre : nil
+        origin = trimmedOrigin?.isEmpty == false ? trimmedOrigin : nil
         yearFrom = home.yearFrom
         yearTo = home.yearTo
         energy = home.energy

@@ -63,7 +63,9 @@ public sealed record UpdateSongRequest(
     string? Artist,
     string? Album,
     string? Genre = null,
-    int? Year = null);
+    int? Year = null,
+    // ISO 3166-1 alpha-2 country/origin override, e.g. "RO".
+    string? Country = null);
 
 public sealed record Recommendation(Song Song, string Reason);
 

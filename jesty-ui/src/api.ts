@@ -135,6 +135,7 @@ export interface SongEdit {
   album: string | null
   genre?: string | null
   year?: number | null
+  country?: string | null
 }
 
 export interface SongLyrics {
@@ -1423,6 +1424,7 @@ export function updateSong(accessToken: string, songId: string, edit: SongEdit):
       // fields cleared the genre and year on every edit.
       genre: edit.genre,
       year: edit.year,
+      country: edit.country,
     }, accessToken),
   )
 }

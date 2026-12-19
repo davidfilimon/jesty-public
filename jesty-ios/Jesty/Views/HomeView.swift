@@ -51,14 +51,18 @@ struct HomeView: View {
     }
 
     private var searchResults: [Song] {
-        let query = searchQuery
-        guard !query.isEmpty else {
+        let query = SongSearch.prepare(searchQuery)
+        guard !query.tokens.isEmpty else {
             return []
         }
-        let tokens = SongSearch.tokens(query)
-        return Array(library.searchEntries.lazy.filter { entry in
-            SongSearch.matches(entry.broadHaystack, tokens: tokens)
-        }.prefix(Self.searchLimit).map(\.song))
+        let matches = library.searchEntries
+            .map { (entry: $0, score: SongSearch.score($0, query: query)) }
+            .filter { $0.score > 0 }
+            .sorted { left, right in
+                if left.score != right.score { return left.score > right.score }
+                return left.entry.song.title.localizedCaseInsensitiveCompare(right.entry.song.title) == .orderedAscending
+            }
+        return Array(matches.prefix(Self.searchLimit).map { $0.entry.song })
     }
 
     var body: some View {
@@ -421,6 +425,7 @@ struct HomeView: View {
         if filters.hideRecent { count += 1 }
         if filters.likedArtistsOnly { count += 1 }
         if filters.genre != nil { count += 1 }
+        if filters.origin != nil { count += 1 }
         if filters.yearFrom != nil || filters.yearTo != nil { count += 1 }
         if moodEnabled { count += 1 }
         if abs(filters.familiarity - 0.5) > 0.001 { count += 1 }
@@ -503,6 +508,26 @@ struct HomeView: View {
                             }
                         } label: {
                             filterMenuRow(filters.genre ?? "Any genre", isOn: filters.genre != nil)
+                        }
+                    }
+
+                    JestySection("Origin") {
+                        Menu {
+                            Button("Any origin") {
+                                filters.origin = nil
+                                applyFilters()
+                            }
+                            ForEach(store.data?.origins ?? [], id: \.self) { origin in
+                                Button(originLabel(origin)) {
+                                    filters.origin = origin
+                                    applyFilters()
+                                }
+                            }
+                        } label: {
+                            filterMenuRow(
+                                filters.origin.map(originLabel) ?? "Any origin",
+                                isOn: filters.origin != nil
+                            )
                         }
                     }
 
@@ -592,6 +617,12 @@ struct HomeView: View {
             .tint(Theme.accent)
             .font(.subheadline)
             .foregroundStyle(Theme.text)
+    }
+
+    private func originLabel(_ origin: String) -> String {
+        origin.count == 2
+            ? origin.uppercased()
+            : origin.prefix(1).uppercased() + origin.dropFirst()
     }
 
     private func filterMenuRow(_ title: String, isOn: Bool) -> some View {

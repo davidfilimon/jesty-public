@@ -21,6 +21,16 @@ public sealed class SongEditor(MusicDbContext database, SongFileOrganizer organi
         var artist = Clean(request.Artist, "Artist", required: false);
         var album = Clean(request.Album, "Album", required: false);
         var genre = Clean(request.Genre, "Genre", required: false, maxLength: 100);
+        var country = request.Country is null || string.IsNullOrWhiteSpace(request.Country)
+            ? null
+            : OriginFamilies.NormalizeCountry(request.Country);
+        if (request.Country is not null
+            && !string.IsNullOrWhiteSpace(request.Country)
+            && country is null)
+        {
+            throw new ArgumentException("Country must be a two-letter code such as RO.");
+        }
+
         if (request.Year is { } year && year is < 1 or > 3000)
         {
             throw new ArgumentException("Year must be between 1 and 3000.");
@@ -52,6 +62,7 @@ public sealed class SongEditor(MusicDbContext database, SongFileOrganizer organi
             song.AlbumFromTags = true;
             song.Genre = genre;
             song.GenreFromTags = true;
+            song.Country = country;
             song.Year = request.Year;
             // Keeps later library scans from overwriting what the user typed.
             song.MetadataEdited = true;

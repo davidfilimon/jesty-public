@@ -974,6 +974,7 @@ fun SimilarSongsDialog(viewModel: JestyViewModel, seed: Song, onDismiss: () -> U
 fun HomeFiltersDialog(
     filters: HomeFilters,
     genres: List<String>,
+    origins: List<String>,
     onApply: (HomeFilters) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -982,6 +983,7 @@ fun HomeFiltersDialog(
     var hideRecent by remember(filters) { mutableStateOf(filters.hideRecent) }
     var likedArtistsOnly by remember(filters) { mutableStateOf(filters.likedArtistsOnly) }
     var genre by remember(filters) { mutableStateOf(filters.genre.orEmpty()) }
+    var origin by remember(filters) { mutableStateOf(filters.origin.orEmpty()) }
     var yearFrom by remember(filters) { mutableStateOf(filters.yearFrom?.toString().orEmpty()) }
     var yearTo by remember(filters) { mutableStateOf(filters.yearTo?.toString().orEmpty()) }
     var moodEnabled by remember(filters) { mutableStateOf(filters.energy != null || filters.valence != null) }
@@ -1090,6 +1092,27 @@ fun HomeFiltersDialog(
                         singleLine = true,
                     )
                 }
+                if (origins.isNotEmpty()) {
+                    SectionTitle("Origin")
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PillButton("Any", secondary = origin.isBlank(), onClick = { origin = "" })
+                        origins.forEach { option ->
+                            val label = if (option.length == 2) {
+                                option.uppercase()
+                            } else {
+                                option.replaceFirstChar { it.uppercase() }
+                            }
+                            PillButton(
+                                text = label,
+                                secondary = !origin.equals(option, ignoreCase = true),
+                                onClick = { origin = if (origin.equals(option, ignoreCase = true)) "" else option },
+                            )
+                        }
+                    }
+                }
                 SectionTitle("Era")
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -1162,6 +1185,7 @@ fun HomeFiltersDialog(
                                     hideRecent = hideRecent,
                                     likedArtistsOnly = likedArtistsOnly,
                                     genre = genre.trim().takeIf { it.isNotEmpty() },
+                                    origin = origin.trim().takeIf { it.isNotEmpty() },
                                     yearFrom = yearFrom.toIntOrNull(),
                                     yearTo = yearTo.toIntOrNull(),
                                     energy = if (moodEnabled) energy.toDouble() else null,
@@ -1190,12 +1214,22 @@ fun AddSongsDialog(
     var busyId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    val queryTokens = remember(query) { searchTokens(query) }
-    val candidates = remember(viewModel.songs, existingIds, addedIds, queryTokens) {
-        viewModel.songs.filter { song ->
-            if (song.id in existingIds && song.id !in addedIds) return@filter false
-            if (queryTokens.isEmpty()) return@filter true
-            matchesSongSearch(searchTextForSong(song, broad = false), queryTokens)
+    val searchQuery = remember(query) { prepareSearchQuery(query) }
+    val candidates = remember(viewModel.songs, existingIds, addedIds, searchQuery) {
+        val available = viewModel.songs.filter { song ->
+            song.id !in existingIds || song.id in addedIds
+        }
+        if (searchQuery.isEmpty) {
+            available
+        } else {
+            available.asSequence()
+                .mapNotNull { song ->
+                    val score = scoreSongSearch(song, searchQuery)
+                    if (score > 0) song to score else null
+                }
+                .sortedByDescending { it.second }
+                .map { it.first }
+                .toList()
         }
     }
     Dialog(

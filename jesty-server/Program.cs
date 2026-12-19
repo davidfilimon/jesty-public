@@ -123,6 +123,7 @@ builder.Services.AddHostedService<ReleaseRefreshService>();
 builder.Services.AddHostedService<SharedPlaylistCleanupService>();
 builder.Services.AddSingleton<AudioAnalysisService>();
 builder.Services.AddSingleton<ArtistOriginLookupService>();
+builder.Services.AddHostedService<OriginBackfillService>();
 builder.Services.AddSingleton<GenreLookupService>();
 builder.Services.AddSingleton<ArtistService>();
 builder.Services.AddSingleton<SongFileOrganizer>();

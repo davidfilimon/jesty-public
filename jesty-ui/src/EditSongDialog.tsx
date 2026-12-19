@@ -21,6 +21,7 @@ export function EditSongDialog({
   const [album, setAlbum] = useState(song.album ?? '')
   const [genre, setGenre] = useState(song.genre ?? '')
   const [year, setYear] = useState(song.year?.toString() ?? '')
+  const [country, setCountry] = useState(song.country ?? '')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
@@ -38,14 +39,17 @@ export function EditSongDialog({
     album: album.trim() || null,
     genre: genre.trim() || null,
     year: year.trim() ? Number(year) : null,
+    country: country.trim() ? country.trim().toUpperCase() : null,
   }
   const unchanged = edit.title === song.title
     && edit.artist === (song.artist || null)
     && edit.album === (song.album || null)
     && edit.genre === (song.genre || null)
     && edit.year === (song.year ?? null)
+    && edit.country === (song.country?.toUpperCase() || null)
   const yearInvalid = typeof edit.year === 'number'
     && (!Number.isInteger(edit.year) || edit.year < 1 || edit.year > 3000)
+  const countryInvalid = Boolean(edit.country) && !/^[A-Z]{2}$/.test(edit.country ?? '')
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -133,12 +137,23 @@ export function EditSongDialog({
           type="number"
           value={year}
         />
+        <label htmlFor="edit-song-country">Origin country (optional)</label>
+        <input
+          id="edit-song-country"
+          maxLength={16}
+          onChange={(event) => setCountry(event.target.value)}
+          placeholder="RO, US, MD…"
+          value={country}
+        />
         {yearInvalid && <p className="dialog__error" role="alert">Year must be between 1 and 3000.</p>}
+        {countryInvalid && (
+          <p className="dialog__error" role="alert">Use a two-letter country code such as RO.</p>
+        )}
         {error && <p className="dialog__error" role="alert">{error}</p>}
         <footer className="dialog__footer">
           <button
             className="primary-button"
-            disabled={saving || unchanged || !edit.title || yearInvalid}
+            disabled={saving || unchanged || !edit.title || yearInvalid || countryInvalid}
             type="submit"
           >
             {saving ? 'Saving…' : 'Save'}

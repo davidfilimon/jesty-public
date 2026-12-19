@@ -122,7 +122,9 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
-            isPlaying = playing
+            if (crossfadeState == null && pendingHandoff == null) {
+                isPlaying = playing
+            }
             if (playing && pendingHandoff?.started == true) {
                 completeHandoff()
             }
@@ -135,7 +137,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 startHandoffPlayback(handoff)
             }
             if (playbackState == Player.STATE_ENDED) {
-                if (crossfadeState != null) finishCrossfade() else next()
+                val state = crossfadeState
+                if (state != null) completeCrossfade(state) else next()
             }
         }
 
@@ -190,6 +193,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     private fun updateProgress() {
         val connected = controller ?: return
         val handoff = pendingHandoff
+        val fadeState = crossfadeState
         if (handoff != null) {
             // The secondary deck is still audible while the main player opens and
             // prepares the same stream, so UI state and the listening clock follow
@@ -217,6 +221,42 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 completeHandoff()
             } else if (!handoff.started && connected.playbackState == Player.STATE_READY) {
                 startHandoffPlayback(handoff)
+            }
+        } else if (fadeState != null) {
+            // Once the overlap starts the incoming track is the active one; the
+            // old deck still fades out on the primary player, so progress and the
+            // listening clock must follow the secondary deck.
+            val secondary = crossfadePlayer
+            if (secondary != null) {
+                isPlaying = try {
+                    secondary.isPlaying || secondary.playWhenReady
+                } catch (_: Exception) {
+                    true
+                }
+                isBuffering = try {
+                    secondary.playbackState == Player.STATE_BUFFERING
+                } catch (_: Exception) {
+                    false
+                }
+                val secondaryPosition = try {
+                    secondary.currentPosition
+                } catch (_: Exception) {
+                    -1L
+                }
+                if (secondaryPosition >= 0) {
+                    position = secondaryPosition / 1000.0
+                }
+                val secondaryDuration = try {
+                    secondary.duration
+                } catch (_: Exception) {
+                    C.TIME_UNSET
+                }
+                if (secondaryDuration > 0 && secondaryDuration != C.TIME_UNSET) {
+                    duration = secondaryDuration / 1000.0
+                }
+            } else {
+                isPlaying = connected.isPlaying
+                isBuffering = connected.playbackState == Player.STATE_BUFFERING
             }
         } else {
             // Keep the Compose state in step with the real ExoPlayer even if a
@@ -265,7 +305,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         // deck; let it finish instead of cutting the audio off.
         if (pendingHandoff != null) return
         if (vm.crossfadeSeconds <= 0) {
-            cancelCrossfade()
+            if (crossfadeState != null) settleCrossfade(keepPlaying = isPlaying) else cancelCrossfade()
         } else if (crossfadeState == null) {
             withPlayer { player -> player.volume = baseVolume }
             prefetchNextForCrossfade()
@@ -308,10 +348,46 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         withPlayer { player -> player.volume = baseVolume }
     }
 
-    /// Queue edits only need to stop a fade that is still in progress; a handoff
-    /// already playing the incoming track must not be interrupted.
+    /// Queue edits only need to stop a fade that is still in progress; the
+    /// incoming track is already the current one, so settle it on the main
+    /// player instead of dropping it.
     private fun cancelCrossfadeIfActive() {
-        if (crossfadeState != null) cancelCrossfade()
+        if (crossfadeState != null) settleCrossfade(keepPlaying = isPlaying)
+    }
+
+    /// Transfers the already-active incoming track onto the main player at its
+    /// current position when the neighbour operation needs one deck (seek,
+    /// pause, queue edit). Releases the fading-out deck.
+    private fun settleCrossfade(keepPlaying: Boolean) {
+        val state = crossfadeState ?: return
+        val secondary = crossfadePlayer
+        val elapsedMs = secondary?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val elapsedSeconds = elapsedMs / 1000.0
+        val secondaryDuration = secondary?.duration ?: C.TIME_UNSET
+        val durationSeconds = if (secondaryDuration > 0 && secondaryDuration != C.TIME_UNSET) {
+            secondaryDuration / 1000.0
+        } else {
+            (state.nextSong.durationSeconds ?: 0).toDouble()
+        }
+        crossfadeJob?.cancel()
+        crossfadeJob = null
+        crossfadeState = null
+        pendingHandoff = null
+        withPlayer { player ->
+            player.volume = state.targetVolume
+            player.setMediaItem(state.nextItem, elapsedMs)
+            player.prepare()
+            if (keepPlaying) player.play() else player.pause()
+        }
+        releaseCrossfadePlayer()
+        position = elapsedSeconds
+        lastPosition = elapsedSeconds
+        if (durationSeconds > 0) duration = durationSeconds
+        baseVolume = state.targetVolume
+        lastGainDb = state.gainDb
+        isPlaying = keepPlaying
+        isBuffering = false
+        vm.onPlaybackChanged()
     }
 
     private fun startHandoffPlayback(handoff: PendingHandoff) {
@@ -376,6 +452,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         )
         crossfadeState = state
         preparedNext = null
+        // Switch the queue/UI to the incoming track as soon as the overlap
+        // starts. The old deck keeps fading out underneath, so the last few
+        // seconds belong to the next song and a skip moves past it instead of
+        // replaying it from the start.
+        promoteCrossfade(state)
         val steps = max(1, (fadeDuration * 20).roundToInt())
         val stepDelay = max(10L, (fadeDuration * 1000 / steps).toLong())
         crossfadeJob = scope.launch {
@@ -391,13 +472,39 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 delay(stepDelay)
             }
             if (isActive && crossfadeState === state) {
-                finishCrossfade()
+                completeCrossfade(state)
             }
         }
     }
 
-    private fun finishCrossfade() {
-        val state = crossfadeState ?: return
+    /// Makes the incoming track the active one while the overlap is still
+    /// running on both decks. The fade job keeps the old primary track audibly
+    /// fading out until [completeCrossfade] hands the stream back to it.
+    private fun promoteCrossfade(state: CrossfadeState) {
+        finishActivePlay()
+        queueIndex = state.nextIndex
+        currentSong = state.nextSong
+        isRadio = false
+        radioStation = null
+        error = null
+        position = 0.0
+        lastPosition = 0.0
+        duration = (state.nextSong.durationSeconds ?: 0).toDouble()
+        baseVolume = state.targetVolume
+        lastGainDb = state.gainDb
+        playGeneration++
+        syncMediaSession()
+        isPlaying = true
+        isBuffering = false
+        beginActivePlay(state.nextSong, null, 0.0)
+        prefetchNextForCrossfade()
+        vm.onPlaybackChanged()
+    }
+
+    /// Stops the old deck after the overlap finishes and hands the incoming
+    /// track back to the main player at the position it reached while fading.
+    private fun completeCrossfade(state: CrossfadeState) {
+        if (crossfadeState !== state) return
         crossfadeState = null
         crossfadeJob?.cancel()
         crossfadeJob = null
@@ -410,19 +517,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         } else {
             (state.nextSong.durationSeconds ?: 0).toDouble()
         }
-        finishActivePlay()
-        queueIndex = state.nextIndex
-        currentSong = state.nextSong
-        isRadio = false
-        radioStation = null
-        error = null
         position = elapsedSeconds
+        lastPosition = elapsedSeconds
         duration = durationSeconds
-        baseVolume = state.targetVolume
-        lastGainDb = state.gainDb
-        playGeneration++
         val generation = playGeneration
-        syncMediaSession()
         if (secondary != null) {
             // Keep the incoming track audible on the secondary deck while the main
             // player opens the stream and prepares the same item. The handoff
@@ -444,8 +542,6 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 player.play()
             }
         }
-        beginActivePlay(state.nextSong, null, elapsedSeconds)
-        prefetchNextForCrossfade()
         vm.onPlaybackChanged()
     }
 
@@ -744,7 +840,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun pauseForOtherDevice() {
         if (!isPlaying || vm.party.isActive) return
-        cancelCrossfade()
+        if (crossfadeState != null) settleCrossfade(keepPlaying = false) else cancelCrossfade()
         withPlayer { player -> player.pause() }
     }
 
@@ -810,6 +906,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 }
                 connected.play()
             }
+            return
+        }
+        if (crossfadeState != null) {
+            settleCrossfade(keepPlaying = !isPlaying)
             return
         }
         if (connected.playbackState == Player.STATE_IDLE || connected.playbackState == Player.STATE_ENDED) {
@@ -903,11 +1003,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         if (isRadio) return
-        cancelCrossfade()
         if (position > 5) {
             seekInternal(0.0)
             return
         }
+        cancelCrossfade()
         val previousIndex = queueIndex - 1
         if (previousIndex in queue.indices) {
             finishActivePlay()
@@ -930,7 +1030,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val limit = if (duration > 0) duration else seconds
         val clamped = seconds.coerceIn(0.0, limit)
         val wasPlaying = isPlaying
-        cancelCrossfade()
+        if (crossfadeState != null) {
+            settleCrossfade(keepPlaying = wasPlaying)
+        } else {
+            cancelCrossfade()
+        }
         withPlayer { player ->
             player.seekTo((clamped * 1000).toLong())
             player.volume = baseVolume

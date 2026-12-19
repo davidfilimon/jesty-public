@@ -143,16 +143,21 @@ final class PlayerModel: ObservableObject {
     private final class CrossfadeState {
         let nextIndex: Int
         let nextSong: Song
+        let outgoing: AVPlayer
+        let incoming: AVPlayer
         let oldItem: AVPlayerItem?
         let newItem: AVPlayerItem
         let targetVolume: Float
         let oldStartVolume: Float
+        var promoted = false
         var task: Task<Void, Never>?
         var statusObservation: NSKeyValueObservation?
 
         init(
             nextIndex: Int,
             nextSong: Song,
+            outgoing: AVPlayer,
+            incoming: AVPlayer,
             oldItem: AVPlayerItem?,
             newItem: AVPlayerItem,
             targetVolume: Float,
@@ -160,6 +165,8 @@ final class PlayerModel: ObservableObject {
         ) {
             self.nextIndex = nextIndex
             self.nextSong = nextSong
+            self.outgoing = outgoing
+            self.incoming = incoming
             self.oldItem = oldItem
             self.newItem = newItem
             self.targetVolume = targetVolume
@@ -1177,18 +1184,6 @@ final class PlayerModel: ObservableObject {
             return
         }
         let nextIndex = queueIndex + offset
-        // A skip pressed while the crossfade is already overlapping can reuse
-        // the standby deck that is playing the next track, instead of tearing
-        // it down and buffering the stream again from the start.
-        if offset == 1,
-           let state = crossfade,
-           state.nextIndex == nextIndex,
-           standbyPlayer.currentItem === state.newItem,
-           state.newItem.status != .failed {
-            finishCrossfade()
-            await topUpRadioTail()
-            return
-        }
         guard queue.indices.contains(nextIndex) else {
             if offset > 0 {
                 // The end of the queue is where the radio takes over. The tail
@@ -1687,6 +1682,8 @@ final class PlayerModel: ObservableObject {
         let state = CrossfadeState(
             nextIndex: nextIndex,
             nextSong: nextSong,
+            outgoing: outgoing,
+            incoming: incoming,
             oldItem: outgoing.currentItem,
             newItem: newItem,
             targetVolume: targetVolume,
@@ -1699,13 +1696,21 @@ final class PlayerModel: ObservableObject {
             }
         }
         crossfade = state
+        // Switch the queue/UI to the incoming track as soon as the overlap
+        // starts. The outgoing deck keeps fading underneath, so the last few
+        // seconds belong to the next song and a skip moves past it instead of
+        // replaying it from the start.
+        guard promoteCrossfade(state) else {
+            next()
+            return
+        }
         let steps = max(1, Int(duration * 20))
         let stepDuration = duration / Double(steps)
         state.task = Task { @MainActor [weak self] in
             guard let self else { return }
             for step in 1...steps {
                 if Task.isCancelled { return }
-                guard self.crossfade === state, self.player === outgoing else { return }
+                guard self.crossfade === state, self.player === incoming else { return }
                 let progress = Float(step) / Float(steps)
                 let angle = progress * .pi / 2
                 outgoing.volume = oldStart * cos(angle)
@@ -1713,31 +1718,32 @@ final class PlayerModel: ObservableObject {
                 try? await Task.sleep(for: .seconds(stepDuration))
             }
             guard !Task.isCancelled, self.crossfade === state else { return }
-            self.finishCrossfade()
+            self.completeCrossfade(state)
         }
     }
 
-    private func finishCrossfade() {
-        guard let state = crossfade else { return }
-        crossfade = nil
-        state.task?.cancel()
-        state.statusObservation?.invalidate()
-        let outgoing = player
-        let incoming = standbyPlayer
+    /// Makes the incoming deck the active track while its audio is already
+    /// fading in over the outgoing deck. The outgoing deck stays alive until
+    /// the fade finishes so the overlap remains audible.
+    @discardableResult
+    private func promoteCrossfade(_ state: CrossfadeState) -> Bool {
+        guard crossfade === state, !state.promoted else { return state.promoted }
+        let incoming = state.incoming
         guard incoming.currentItem === state.newItem, state.newItem.status != .failed else {
-            // The incoming track never became playable; let the normal advance path
-            // fetch and start it instead of leaving silence.
+            state.task?.cancel()
+            state.statusObservation?.invalidate()
+            crossfade = nil
             resetStandbyDeck()
-            next()
-            return
+            if player.currentItem === state.oldItem {
+                player.volume = baseVolume
+            }
+            return false
         }
         let position = incoming.currentTime().seconds
-        outgoing.pause()
-        outgoing.replaceCurrentItem(with: nil)
-        outgoing.volume = 0
         activeDeck = activeDeck == 0 ? 1 : 0
-        // `player` is the incoming deck now.
-        player.volume = state.targetVolume
+        // `player` is the incoming deck now; the outgoing deck keeps playing
+        // as the standby deck until the fade completes.
+        player.volume = min(max(incoming.volume, 0), state.targetVolume)
         baseVolume = state.targetVolume
         fadeTask?.cancel()
         finishActivePlay()
@@ -1746,8 +1752,6 @@ final class PlayerModel: ObservableObject {
         loadGeneration += 1
         let generation = loadGeneration
         preloadedNext = nil
-        // The incoming deck is already playing, so the lock screen does not need
-        // to wait for the next tick to start counting.
         itemStartedPlaying = player.timeControlStatus == .playing
         isPlaying = true
         clock.position = position.isFinite ? max(0, position) : 0
@@ -1769,8 +1773,28 @@ final class PlayerModel: ObservableObject {
             preloadNextTrack(after: state.nextSong, session: session, generation: generation)
         }
         beginActivePlay(for: state.nextSong, at: clock.position)
+        state.promoted = true
         Task { [weak self] in
             await self?.topUpRadioTail()
+        }
+        return true
+    }
+
+    /// Stops the old deck after the overlap finishes; the active state already
+    /// belongs to the incoming track.
+    private func completeCrossfade(_ state: CrossfadeState) {
+        guard crossfade === state else { return }
+        crossfade = nil
+        state.task?.cancel()
+        state.task = nil
+        state.statusObservation?.invalidate()
+        let outgoing = state.outgoing
+        outgoing.pause()
+        outgoing.replaceCurrentItem(with: nil)
+        outgoing.volume = 0
+        if player.currentItem === state.newItem {
+            player.volume = state.targetVolume
+            baseVolume = state.targetVolume
         }
     }
 
@@ -1779,8 +1803,11 @@ final class PlayerModel: ObservableObject {
         state.task?.cancel()
         state.statusObservation?.invalidate()
         crossfade = nil
+        let failedActive = state.promoted && player.currentItem === state.newItem
         resetStandbyDeck()
-        if player.currentItem === state.oldItem {
+        if failedActive {
+            next()
+        } else if player.currentItem === state.oldItem {
             player.volume = baseVolume
         }
     }
@@ -1798,7 +1825,11 @@ final class PlayerModel: ObservableObject {
             state.task?.cancel()
             state.statusObservation?.invalidate()
             crossfade = nil
-            if player.currentItem === state.oldItem {
+            if state.promoted {
+                if player.currentItem === state.newItem {
+                    player.volume = baseVolume
+                }
+            } else if player.currentItem === state.oldItem {
                 player.volume = baseVolume
             }
         }
@@ -2206,11 +2237,10 @@ final class PlayerModel: ObservableObject {
                 guard let self else { return }
                 // An old item from before a crossfade swap can still report its end.
                 guard self.player.currentItem === item else { return }
-                if self.crossfade != nil {
-                    // The outgoing track ended while the incoming one is already
-                    // playing: finish the handoff now instead of waiting for the ramp.
-                    self.finishCrossfade()
-                    return
+                if let state = self.crossfade {
+                    // The incoming track ended during its fade-in (a very short
+                    // track); clean up the old deck and continue normally.
+                    self.completeCrossfade(state)
                 }
                 // A guest waits for the host to move the party; sending a skip
                 // here would double-advance when everyone's track ends together.

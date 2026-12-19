@@ -314,6 +314,24 @@ public sealed class AuthServiceTests
         Assert.Null(replay);
     }
 
+    [Fact]
+    public async Task LogoutWithTheJustRotatedTokenAlsoRevokesTheActiveReplacement()
+    {
+        await using var database = CreateDatabase();
+        var service = CreateService(database);
+        var session = await service.RegisterAsync(
+            new RegisterRequest("listener", "listener@example.com", "correct-horse-battery"));
+        var rotated = await service.RefreshAsync(new RefreshRequest(session!.RefreshToken));
+        Assert.NotNull(rotated);
+
+        // The client logged out with the old token that was just rotated while the
+        // replacement in the same session was still active.
+        await service.RevokeRefreshTokenAsync(new LogoutRequest(session.RefreshToken));
+        var replay = await service.RefreshAsync(new RefreshRequest(rotated.RefreshToken));
+
+        Assert.Null(replay);
+    }
+
     [Theory]
     [InlineData("ab", "password-is-long-enough")]
     [InlineData("valid-user", "short")]

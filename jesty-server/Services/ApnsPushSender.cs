@@ -110,7 +110,7 @@ public sealed class ApnsPushSender(
         IReadOnlyDictionary<string, string>? data = null,
         CancellationToken cancellationToken = default)
     {
-        if (!IsConfigured || string.IsNullOrWhiteSpace(deviceToken))
+        if (!IsConfigured || !IsValidDeviceToken(deviceToken))
         {
             return PushSendResult.Failed;
         }

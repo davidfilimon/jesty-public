@@ -272,11 +272,13 @@ final class Session: ObservableObject {
 
     private func forgetTokens() {
         tokens = nil
+        pendingConnection = nil
         Keychain.delete(service: Self.keychainService, account: Self.keychainAccount)
     }
 
     private func store(_ newTokens: AuthTokens) {
         tokens = newTokens
+        pendingConnection = nil
         if let data = try? JestyJSON.encoder.encode(newTokens) {
             Keychain.save(data, service: Self.keychainService, account: Self.keychainAccount)
         }

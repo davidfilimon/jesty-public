@@ -25,12 +25,13 @@ public sealed class ApnsPushSenderTests
         var handler = new ApnsHandler();
         var sender = CreateSender(key.Path, handler);
 
-        var result = await sender.SendAsync("abc123", "New album", "Radiohead — A Moon Shaped Pool");
+        var token = new string('a', 64);
+        var result = await sender.SendAsync(token, "New album", "Radiohead — A Moon Shaped Pool");
 
         Assert.Equal(PushSendResult.Sent, result);
         var request = Assert.IsType<HttpRequestMessage>(handler.LastRequest);
         Assert.Equal(
-            new Uri("https://api.push.apple.com/3/device/abc123"),
+            new Uri($"https://api.push.apple.com/3/device/{token}"),
             request.RequestUri);
         Assert.Equal("bearer", request.Headers.Authorization?.Scheme);
         Assert.Equal("com.jesty.ios", Assert.Single(request.Headers.GetValues("apns-topic")));
@@ -63,9 +64,22 @@ public sealed class ApnsPushSenderTests
         };
         var sender = CreateSender(key.Path, handler);
 
-        var result = await sender.SendAsync("stale", "New album", "Body");
+        var result = await sender.SendAsync(new string('b', 64), "New album", "Body");
 
         Assert.Equal(PushSendResult.InvalidToken, result);
+    }
+
+    [Fact]
+    public async Task AnInvalidTokenIsRejectedBeforeBuildingTheApnsUrl()
+    {
+        using var key = TempKey.Create();
+        var handler = new ApnsHandler();
+        var sender = CreateSender(key.Path, handler);
+
+        var result = await sender.SendAsync("../etc/passwd", "New album", "Body");
+
+        Assert.Equal(PushSendResult.Failed, result);
+        Assert.Null(handler.LastRequest);
     }
 
     [Fact]

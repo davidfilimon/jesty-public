@@ -309,6 +309,27 @@ builder.Services.AddRateLimiter(options =>
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));
+    // Peer sync transfers can legitimately make many file requests in a burst, but
+    // still get a ceiling so a leaked key cannot hammer the server without bound.
+    options.AddPolicy("sync", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 1200,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+    // Device registration is cheap and writes a row; throttle token churn.
+    options.AddPolicy("push", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
 });
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -770,7 +791,7 @@ app.MapGet("/api/sync/config", async (
             peer.LastSyncError))
         .ToListAsync(cancellationToken);
     return Results.Ok(new SyncConfig(settings.SyncKey, peers, sync.GetCurrent()));
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/key/rotate", async (
     MusicDbContext database,
@@ -780,7 +801,7 @@ app.MapPost("/api/sync/key/rotate", async (
     settings.SyncKey = ServerSyncKeys.Create();
     await database.SaveChangesAsync(cancellationToken);
     return Results.Ok(new { syncKey = settings.SyncKey });
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 // One line that another server can paste to start pulling from this one.
 app.MapGet("/api/sync/pairing", async (
@@ -801,7 +822,7 @@ app.MapGet("/api/sync/pairing", async (
         ServerPairing.Create(url, settings.SyncKey, Environment.MachineName),
         url,
         settings.SyncKey));
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/peers/pair", async (
     PairServerRequest request,
@@ -846,7 +867,7 @@ app.MapPost("/api/sync/peers/pair", async (
         added.CreatedAt,
         added.LastSyncAt,
         added.LastSyncError));
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/peers", async (
     AddServerPeerRequest request,
@@ -893,7 +914,7 @@ app.MapPost("/api/sync/peers", async (
         added.CreatedAt,
         added.LastSyncAt,
         added.LastSyncError));
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapDelete("/api/sync/peers/{id:guid}", async (
     Guid id,
@@ -903,7 +924,7 @@ app.MapDelete("/api/sync/peers/{id:guid}", async (
     return await ServerSyncService.RemovePeerAsync(database, id, cancellationToken)
         ? Results.NoContent()
         : Results.NotFound();
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/peers/{id:guid}/plan", async (
     Guid id,
@@ -912,7 +933,7 @@ app.MapGet("/api/sync/peers/{id:guid}/plan", async (
 {
     var plan = await sync.PlanAsync(id, cancellationToken);
     return plan is null ? Results.NotFound() : Results.Ok(plan);
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/peers/{id:guid}/run", async (
     Guid id,
@@ -931,16 +952,17 @@ app.MapPost("/api/sync/peers/{id:guid}/run", async (
     }
 
     return Results.Accepted("/api/sync/status", status);
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/status", (ServerSyncService sync) => Results.Ok(sync.GetCurrent()))
-    .RequireAuthorization("Admin");
+    .RequireAuthorization("Admin")
+    .RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/cancel", (ServerSyncService sync) =>
 {
     sync.Cancel();
     return Results.Accepted("/api/sync/status", sync.GetCurrent());
-}).RequireAuthorization("Admin");
+}).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
 // Peer-facing: another server that knows the key reads the library and the
 // public playlists, then copies the files it does not have.
@@ -998,7 +1020,7 @@ app.MapGet("/api/sync/manifest", async (
             playlist.UpdatedAt,
             playlist.SongIds,
             playlist.HasCover)).ToList()));
-}).AllowAnonymous();
+}).AllowAnonymous().RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/playlists/{id:guid}/cover", async (
     Guid id,
@@ -1029,7 +1051,7 @@ app.MapGet("/api/sync/playlists/{id:guid}/cover", async (
             cover.CoverData!,
             coverType,
             enableRangeProcessing: false);
-}).AllowAnonymous();
+}).AllowAnonymous().RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/songs/{id:guid}/file", async (
     Guid id,
@@ -1058,7 +1080,7 @@ app.MapGet("/api/sync/songs/{id:guid}/file", async (
         "application/octet-stream",
         Path.GetFileName(song.FilePath),
         enableRangeProcessing: false);
-}).AllowAnonymous();
+}).AllowAnonymous().RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/shared-playlists", async (
     ClaimsPrincipal user,
@@ -1108,7 +1130,7 @@ app.MapGet("/api/sync/shared-playlists", async (
             importedByPlaylist.GetValueOrDefault(playlist.Id),
             dismissed.Contains(playlist.Id)))
         .ToList());
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/shared-playlists/{id:guid}", async (
     Guid id,
@@ -1174,7 +1196,7 @@ app.MapGet("/api/sync/shared-playlists/{id:guid}", async (
         imported?.LocalPlaylistId,
         dismissed,
         tracks));
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/shared-playlists/{id:guid}/dismiss", async (
     Guid id,
@@ -1210,7 +1232,7 @@ app.MapPost("/api/sync/shared-playlists/{id:guid}/dismiss", async (
     }
 
     return Results.NoContent();
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
 
 app.MapDelete("/api/sync/shared-playlists/{id:guid}/dismiss", async (
     Guid id,
@@ -1235,7 +1257,7 @@ app.MapDelete("/api/sync/shared-playlists/{id:guid}/dismiss", async (
     }
 
     return Results.NoContent();
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
 
 app.MapPost("/api/sync/shared-playlists/{id:guid}/import", async (
     Guid id,
@@ -1251,7 +1273,7 @@ app.MapPost("/api/sync/shared-playlists/{id:guid}/import", async (
 
     var result = await sync.ImportSharedPlaylistAsync(id, userId.Value, cancellationToken);
     return result is null ? Results.NotFound() : Results.Ok(result);
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
 
 /* -------------------------------------------------- Connect a phone --- */
 
@@ -1667,10 +1689,16 @@ app.MapPut("/api/account/avatar", async (
 
     using var buffer = new MemoryStream();
     await file.CopyToAsync(buffer, cancellationToken);
+    var data = buffer.ToArray();
+    if (!MediaSignatures.ImageMatches(contentType, data))
+    {
+        return Results.BadRequest(new { error = "The uploaded file is not a valid image." });
+    }
+
     var updated = await authentication.SetAvatarAsync(
         userId.Value,
         contentType,
-        buffer.ToArray(),
+        data,
         cancellationToken);
     return updated ? Results.NoContent() : Results.NotFound();
 })
@@ -2484,11 +2512,17 @@ app.MapPut("/api/playlists/{id:guid}/cover", async (
 
     using var buffer = new MemoryStream();
     await file.CopyToAsync(buffer, cancellationToken);
+    var data = buffer.ToArray();
+    if (!MediaSignatures.ImageMatches(contentType, data))
+    {
+        return Results.BadRequest(new { error = "The uploaded file is not a valid image." });
+    }
+
     var updated = await library.SetPlaylistCoverAsync(
         userId.Value,
         id,
         contentType,
-        buffer.ToArray(),
+        data,
         cancellationToken);
     return updated ? Results.NoContent() : Results.NotFound();
 })
@@ -2704,7 +2738,13 @@ async Task<(IResult? Error, string ContentType, byte[] Data)> ReadCollectionCove
 
     using var buffer = new MemoryStream();
     await file.CopyToAsync(buffer, cancellationToken);
-    return (null, contentType, buffer.ToArray());
+    var data = buffer.ToArray();
+    if (!MediaSignatures.ImageMatches(contentType, data))
+    {
+        return (Results.BadRequest(new { error = "The uploaded file is not a valid image." }), string.Empty, []);
+    }
+
+    return (null, contentType, data);
 }
 
 app.MapPost("/api/parties", async (
@@ -2732,7 +2772,7 @@ app.MapPost("/api/parties", async (
             account.Username,
             account.AvatarData != null,
             clientId));
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("party");
 
 app.MapGet("/api/parties/current", (ClaimsPrincipal user, PartyService parties) =>
 {
@@ -3736,7 +3776,7 @@ app.MapPost("/api/notifications/devices", async (
 
     await database.SaveChangesAsync(cancellationToken);
     return Results.NoContent();
-}).RequireAuthorization("UserAccess");
+}).RequireAuthorization("UserAccess").RequireRateLimiting("push");
 
 app.MapDelete("/api/notifications/devices/{token}", async (
     string token,

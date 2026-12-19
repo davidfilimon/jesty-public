@@ -1478,6 +1478,34 @@ describe('Jesty UI', () => {
     expect(localStorage.getItem('jesty-session')).toContain('new-refresh-token')
   })
 
+  it('accepts a rotated token when two requests refresh at the same time', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    let releaseRefresh: (tokens: AuthTokens) => void = () => undefined
+    vi.mocked(refreshTokens).mockReturnValue(
+      new Promise<AuthTokens>((resolve) => { releaseRefresh = resolve }),
+    )
+    vi.mocked(likeSong)
+      .mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+      .mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+      .mockResolvedValue(undefined)
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Like First Train' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Like Quiet Orbit' }))
+
+    // Both requests saw the expired token and share one refresh. Once it resolves,
+    // the second caller must reuse the rotated pair instead of calling it a sign-out.
+    await waitFor(() => expect(refreshTokens).toHaveBeenCalled())
+    releaseRefresh(refreshedTokens)
+
+    await waitFor(() => expect(likeSong).toHaveBeenCalledWith('new-access-token', 'song-2'))
+    expect(likeSong).toHaveBeenCalledWith('new-access-token', 'song-1')
+    expect(screen.queryByText('Signed out.')).toBeNull()
+    expect(localStorage.getItem('jesty-session')).toContain('new-refresh-token')
+  })
+
   it('loads more duplicate titles and keeps every row searchable', async () => {
     const duplicates = Array.from({ length: 100 }, (_, index): Song => ({
       ...songs[0],

@@ -227,12 +227,14 @@ object GitHubUpdates {
         }
 
         val expected = update.sha256
-        if (expected != null) {
-            val actual = digest.digest().joinToString("") { "%02x".format(it) }
-            if (!actual.equals(expected, ignoreCase = true)) {
-                temporary.delete()
-                throw ApiException(0, "The update file did not match the published checksum.")
-            }
+        if (expected == null) {
+            temporary.delete()
+            throw ApiException(0, "This update has no published checksum and cannot be installed.")
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it) }
+        if (!actual.equals(expected, ignoreCase = true)) {
+            temporary.delete()
+            throw ApiException(0, "The update file did not match the published checksum.")
         }
 
         if (target.exists()) target.delete()

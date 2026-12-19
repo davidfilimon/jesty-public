@@ -77,6 +77,7 @@ struct LoginView: View {
     @State private var form = LoginFormModel()
     @State private var showScanner = false
     @State private var showServerSheet = false
+    @State private var pendingLink: ServerConnectionLink?
     @State private var serverError: String?
     @State private var checkingServer = false
     @FocusState private var focusedField: Field?
@@ -180,11 +181,30 @@ struct LoginView: View {
             )
         }
         .sheet(isPresented: $showServerSheet) {
-            ServerBookmarkSheet(
-                form: form,
-                onApplyLink: { link in apply(link) }
-            )
-            .environmentObject(session)
+            ServerBookmarkSheet(form: form)
+                .environmentObject(session)
+        }
+        .alert(
+            "Connect to this server?",
+            isPresented: Binding(
+                get: { pendingLink != nil },
+                set: { if !$0 { pendingLink = nil } }
+            ),
+            presenting: pendingLink
+        ) { link in
+            Button("Connect") {
+                apply(link)
+                pendingLink = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingLink = nil
+            }
+        } message: { link in
+            if let invite = link.inviteCode, !invite.isEmpty {
+                Text("\(link.serverURL)\nInvite code: \(invite)")
+            } else {
+                Text(link.serverURL)
+            }
         }
     }
 
@@ -221,7 +241,7 @@ struct LoginView: View {
     private func applyPendingConnection() {
         guard let link = session.pendingConnection else { return }
         session.pendingConnection = nil
-        apply(link)
+        pendingLink = link
     }
 
     private func applyScannedCode(_ raw: String) {
@@ -229,7 +249,7 @@ struct LoginView: View {
             session.errorMessage = "That QR code is not a Jesty pairing code."
             return
         }
-        apply(link)
+        pendingLink = link
     }
 
     private func submit() {
@@ -395,7 +415,6 @@ private struct ServerBookmarkSheet: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
     let form: LoginFormModel
-    let onApplyLink: (ServerConnectionLink) -> Void
     @State private var adding = false
     @State private var addAddress = ""
     @State private var addName = ""
@@ -629,9 +648,9 @@ private struct ServerBookmarkSheet: View {
                 onCode: { raw in
                     showScanner = false
                     guard let link = ServerConnectionLink.parse(raw) else { return }
-                    addAddress = link.serverURL
-                    adding = true
-                    onApplyLink(link)
+                    // Ask for confirmation through the login screen's alert.
+                    session.pendingConnection = link
+                    dismiss()
                 },
                 onClose: { showScanner = false }
             )

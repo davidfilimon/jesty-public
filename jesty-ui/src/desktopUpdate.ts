@@ -7,6 +7,8 @@
  * button hides itself.
  */
 
+import { desktopBridgeHeaders } from './desktopBridge'
+
 export interface DesktopUpdateCheck {
   supported: boolean
   available: boolean
@@ -35,7 +37,7 @@ async function requestUpdate<T>(
     const response = await fetch(path, {
       ...init,
       signal: controller.signal,
-      headers: { Accept: 'application/json' },
+      headers: desktopBridgeHeaders({ Accept: 'application/json' }),
     })
     if (!response.ok) return null
 

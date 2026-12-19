@@ -784,18 +784,11 @@ public sealed class AuthService(
             .ToArrayAsync(cancellationToken);
         foreach (var sessionToken in sessionTokens)
         {
-            // Block the reuse grace window for the whole session; otherwise a token
-            // rotated moments before logout could still mint a new pair.
+            // Block the reuse grace window and revoke every token of the session;
+            // logging out with a just-rotated token must also kill its active
+            // replacement instead of leaving that session signed in.
             sessionToken.GraceUsedAt ??= now;
-            if (token.RevokedAt is null)
-            {
-                sessionToken.RevokedAt ??= now;
-            }
-        }
-
-        if (token.RevokedAt is null)
-        {
-            token.RevokedAt = now;
+            sessionToken.RevokedAt ??= now;
         }
 
         await database.SaveChangesAsync(cancellationToken);

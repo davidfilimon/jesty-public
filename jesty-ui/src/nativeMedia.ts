@@ -1,3 +1,5 @@
+import { desktopBridgeHeaders } from './desktopBridge'
+
 interface NativeWindow extends Window {
   __JESTY_NATIVE_MEDIA__?: boolean
   __JESTY_DESKTOP__?: boolean
@@ -42,7 +44,7 @@ export function syncNativeMediaState(state: NativeMediaState): void {
   if (!nativeMediaAvailable() && !desktopShellAvailable()) return
   void fetch('/__media/state', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: desktopBridgeHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(state),
   }).catch(() => undefined)
 }
@@ -57,7 +59,7 @@ export function syncNativeMediaPosition(position: number, duration: number): voi
   if (!nativeMediaAvailable()) return
   void fetch('/__media/state', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: desktopBridgeHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ position, duration }),
   }).catch(() => undefined)
 }

@@ -34,7 +34,12 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 
-private fun createSecurePreferences(application: Application): SharedPreferences {
+private data class AppPreferences(
+    val prefs: SharedPreferences,
+    val tokenPrefs: SharedPreferences?,
+)
+
+private fun openAppPreferences(application: Application): AppPreferences {
     val legacy = application.getSharedPreferences("jesty", Application.MODE_PRIVATE)
     val secure = try {
         val masterKey = MasterKey.Builder(application)
@@ -48,11 +53,10 @@ private fun createSecurePreferences(application: Application): SharedPreferences
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
         )
     } catch (_: Exception) {
-        // Older devices without a usable keystore keep the old store instead of crashing.
-        legacy
+        null
     }
 
-    if (secure !== legacy) {
+    if (secure != null) {
         if (legacy.all.isNotEmpty()) {
             val editor = secure.edit()
             for ((key, value) in legacy.all) {
@@ -72,13 +76,21 @@ private fun createSecurePreferences(application: Application): SharedPreferences
             editor.commit()
             legacy.edit().clear().commit()
         }
+        return AppPreferences(secure, secure)
     }
 
-    return secure
+    // Encryption unavailable or the keystore is corrupt: keep non-sensitive
+    // preferences usable, but never persist tokens in plaintext. The session will
+    // live in memory for this process only and require a fresh sign-in after restart.
+    if (legacy.contains("tokens")) legacy.edit().remove("tokens").commit()
+    return AppPreferences(legacy, null)
 }
 
 class JestyViewModel(application: Application) : AndroidViewModel(application) {
-    private val prefs = createSecurePreferences(application)
+    private val preferences = openAppPreferences(application)
+    private val prefs = preferences.prefs
+    private val tokenPrefs = preferences.tokenPrefs
+    private var memoryTokens: AuthTokens? = null
     private val api = ApiClient { serverUrl }
 
     var serverUrl by mutableStateOf(
@@ -249,17 +261,25 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun readTokens(): AuthTokens? {
-        val raw = prefs.getString("tokens", null) ?: return null
+        val store = tokenPrefs ?: return memoryTokens
+        val raw = store.getString("tokens", null) ?: return null
         return try {
             JestyJson.decodeFromString<AuthTokens>(raw)
         } catch (_: Exception) {
+            // A corrupt keystore value must not crash startup or leave a bad blob.
+            store.edit().remove("tokens").commit()
             null
         }
     }
 
     private fun updateTokens(value: AuthTokens?) {
         tokens = value
-        val editor = prefs.edit()
+        val store = tokenPrefs
+        if (store == null) {
+            memoryTokens = value
+            return
+        }
+        val editor = store.edit()
         if (value == null) {
             editor.remove("tokens")
         } else {

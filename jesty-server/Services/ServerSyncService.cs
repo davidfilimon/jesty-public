@@ -760,6 +760,36 @@ public sealed class ServerSyncService(
             throw;
         }
 
+        var header = new byte[12];
+        var headerLength = 0;
+        await using (var probe = File.OpenRead(temporary))
+        {
+            while (headerLength < header.Length)
+            {
+                var read = await probe.ReadAsync(
+                    header.AsMemory(headerLength, header.Length - headerLength),
+                    cancellationToken);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                headerLength += read;
+            }
+        }
+
+        if (headerLength == 0
+            || !MediaSignatures.AudioMatches(extension, header.AsSpan(0, headerLength)))
+        {
+            TryDelete(temporary);
+            logger.LogInformation(
+                "Ignored {Title} from {Peer}: the file does not look like {Format} audio.",
+                song.Title,
+                peer.BaseUrl,
+                extension);
+            return null;
+        }
+
         for (var suffix = 0; suffix < 1_000; suffix++)
         {
             var candidateName = suffix == 0 ? fileName : $"{name} ({suffix}){extension}";
@@ -1024,7 +1054,15 @@ public sealed class ServerSyncService(
         }
 
         var data = await ReadBoundedAsync(response.Content, MaxPlaylistCoverBytes, cancellationToken);
-        return data.Length == 0 ? null : (contentType, data);
+        if (data.Length == 0 || !MediaSignatures.ImageMatches(contentType, data))
+        {
+            logger.LogWarning(
+                "Ignored a playlist cover from {Peer} that is not a valid image.",
+                peer.BaseUrl);
+            return null;
+        }
+
+        return (contentType, data);
     }
 
     private static PeerSong AddMapping(

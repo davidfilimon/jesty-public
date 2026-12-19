@@ -78,7 +78,14 @@ function offlineToken(): string | null {
 
 /** Adds the per-launch desktop token to `/__offline/*` requests. */
 function offlineUrl(path: string, params?: Record<string, string>): string {
+  const account = currentAccountId()
   const search = new URLSearchParams(params)
+  if (account) {
+    // The desktop index and files are scoped per account and server so one
+    // listener cannot see or delete another listener's downloads.
+    search.set('account', account)
+    search.set('server', currentServerKey())
+  }
   const token = offlineToken()
   if (token) search.set('jesty_offline_token', token)
   const query = search.toString()

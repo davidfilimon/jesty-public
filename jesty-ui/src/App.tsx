@@ -4525,7 +4525,7 @@ function LibraryScreen({
                                   : ''}
                               </span>
                             </div>
-                            {release.url && (
+                            {release.url && /^https?:\/\//i.test(release.url) && (
                               <a
                                 className="releases-popover__link"
                                 href={release.url}
@@ -6504,15 +6504,30 @@ function App() {
   const tokensRef = useRef(tokens)
   tokensRef.current = tokens
   setOfflineAccount(tokens?.userId ?? null)
-  const storeRefreshedTokens = useCallback(
-    (refreshed: AuthTokens, expectedRefreshToken: string): boolean => {
-      // A refresh that started before sign-out must not resurrect the session.
-      if (tokensRef.current?.refreshToken !== expectedRefreshToken) return false
+  const acceptRefreshedTokens = useCallback(
+    (refreshed: AuthTokens, expectedRefreshToken: string): AuthTokens | null => {
+      const current = tokensRef.current
+      // A refresh that started before sign-out or an account switch must not
+      // resurrect the old session.
+      if (!current || current.userId !== refreshed.userId) return null
+      // A concurrent refresh may already have stored this exact rotated pair.
+      // Accept it instead of treating the other caller's successful rotation as
+      // a sign-out.
+      if (current.refreshToken !== expectedRefreshToken
+        && current.refreshToken !== refreshed.refreshToken) {
+        return null
+      }
+      if (current.refreshToken === refreshed.refreshToken) return refreshed
       tokensRef.current = refreshed
       setTokens(refreshed)
-      return true
+      return refreshed
     },
     [],
+  )
+  const storeRefreshedTokens = useCallback(
+    (refreshed: AuthTokens, expectedRefreshToken: string): boolean =>
+      acceptRefreshedTokens(refreshed, expectedRefreshToken) !== null,
+    [acceptRefreshedTokens],
   )
   const [booting, setBooting] = useState(true)
   const [songs, setSongs] = useState<Song[]>([])
@@ -7120,16 +7135,16 @@ function App() {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
         const refreshed = await refreshTokens(current.refreshToken)
         // The session may have been signed out or replaced while the refresh was in
-        // flight; never resurrect a session the user just left.
-        if (tokensRef.current?.refreshToken !== current.refreshToken) {
+        // flight; never resurrect a session the user just left. A concurrent refresh
+        // that already stored this same rotated pair is not a sign-out.
+        const accepted = acceptRefreshedTokens(refreshed, current.refreshToken)
+        if (!accepted) {
           throw new ApiError('Signed out.', 401)
         }
-        tokensRef.current = refreshed
-        setTokens(refreshed)
-        return action(refreshed.accessToken)
+        return action(accepted.accessToken)
       }
     },
-    [],
+    [acceptRefreshedTokens],
   )
 
   // Warm the covers around the active track (previous 2 + current + next 8) so
@@ -8591,13 +8606,12 @@ function App() {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
         const expectedRefreshToken = batchTokens.refreshToken
         const refreshed = await refreshTokens(expectedRefreshToken)
-        if (tokensRef.current?.refreshToken !== expectedRefreshToken) {
+        const accepted = acceptRefreshedTokens(refreshed, expectedRefreshToken)
+        if (!accepted) {
           throw new ApiError('Signed out.', 401)
         }
-        batchTokens = refreshed
-        tokensRef.current = refreshed
-        setTokens(refreshed)
-        return request(refreshed.accessToken)
+        batchTokens = accepted
+        return request(accepted.accessToken)
       }
     }
 
@@ -8652,13 +8666,12 @@ function App() {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
         const expectedRefreshToken = activeTokens.refreshToken
         const refreshed = await refreshTokens(expectedRefreshToken)
-        if (tokensRef.current?.refreshToken !== expectedRefreshToken) {
+        const accepted = acceptRefreshedTokens(refreshed, expectedRefreshToken)
+        if (!accepted) {
           throw new ApiError('Signed out.', 401)
         }
-        activeTokens = refreshed
-        tokensRef.current = refreshed
-        setTokens(refreshed)
-        return request(refreshed.accessToken)
+        activeTokens = accepted
+        return request(accepted.accessToken)
       }
     }
 

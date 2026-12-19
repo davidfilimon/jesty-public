@@ -1,8 +1,18 @@
 import Foundation
 
+/// One song plus its lowercased title/artist/album text, built once per library
+/// change so searching never allocates or lowercases thousands of strings on
+/// every keystroke.
+struct SongSearchEntry {
+    let song: Song
+    let haystack: String
+}
+
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published private(set) var songs: [Song] = []
+    @Published private(set) var songsVersion = 0
+    private(set) var searchEntries: [SongSearchEntry] = []
     @Published private(set) var playlists: [PlaylistSummary] = []
     @Published private(set) var likedSongIds: Set<UUID> = []
     @Published private(set) var ratings: [UUID: Int] = [:]
@@ -25,12 +35,17 @@ final class LibraryStore: ObservableObject {
         }
         hydratedFor = userId
         let restored = await Task.detached(priority: .userInitiated) {
-            Self.readCache(userId: userId)
+            Self.readCache(userId: userId).map {
+                ($0, Self.makeSearchEntries($0.songs))
+            }
         }.value
-        guard songs.isEmpty, let cached = restored else {
+        guard songs.isEmpty, let restored else {
             return
         }
+        let cached = restored.0
         songs = cached.songs
+        searchEntries = restored.1
+        songsVersion += 1
         playlists = cached.playlists
         likedSongIds = Set(cached.likedSongIds)
         ratings = cached.ratings ?? [:]
@@ -83,11 +98,13 @@ final class LibraryStore: ObservableObject {
             }
             // Sorting thousands of titles with locale-aware comparison is too
             // expensive for the main thread, especially right after sign-in.
-            let sortedSongs = await Task.detached(priority: .userInitiated) {
-                songs.sorted {
+            let prepared = await Task.detached(priority: .userInitiated) {
+                let sorted = songs.sorted {
                     $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
                 }
+                return (sorted, Self.makeSearchEntries(sorted))
             }.value
+            let sortedSongs = prepared.0
             let likedIds = await Task.detached(priority: .userInitiated) {
                 Set(liked.map(\.id))
             }.value
@@ -96,6 +113,8 @@ final class LibraryStore: ObservableObject {
                 ratingMap[item.songId] = item.rating
             }
             self.songs = sortedSongs
+            self.searchEntries = prepared.1
+            self.songsVersion += 1
             self.playlists = playlists
             self.likedSongIds = likedIds
             self.ratings = ratingMap
@@ -113,15 +132,19 @@ final class LibraryStore: ObservableObject {
             // error (or a single slow endpoint) must not label a fresh library as
             // "showing the last library on this phone".
             let offline = Self.isTransportError(error)
-            var restored: CachedLibrary?
+            var restored: (CachedLibrary, [SongSearchEntry])?
             if let userId = session.tokens?.userId {
                 // Decoding thousands of songs is too slow for the main thread; read
                 // the on-disk copy in the background before painting the library.
                 restored = await Task.detached(priority: .userInitiated) {
-                    Self.readCache(userId: userId)
+                    Self.readCache(userId: userId).map {
+                        ($0, Self.makeSearchEntries($0.songs))
+                    }
                 }.value
-                if let cached = restored {
+                if let (cached, entries) = restored {
                     songs = cached.songs
+                    searchEntries = entries
+                    songsVersion += 1
                     playlists = cached.playlists
                     likedSongIds = Set(cached.likedSongIds)
                     ratings = cached.ratings ?? [:]
@@ -150,6 +173,8 @@ final class LibraryStore: ObservableObject {
         inFlightLoad?.cancel()
         inFlightLoad = nil
         songs = []
+        searchEntries = []
+        songsVersion += 1
         playlists = []
         likedSongIds = []
         ratings = [:]
@@ -350,6 +375,8 @@ final class LibraryStore: ObservableObject {
                 try await api.deleteSong(id: song.id, token: token)
             }
             songs.removeAll { $0.id == song.id }
+            searchEntries.removeAll { $0.song.id == song.id }
+            songsVersion += 1
             likedSongIds.remove(song.id)
             actionNotice = "Song deleted."
             return true
@@ -379,6 +406,10 @@ final class LibraryStore: ObservableObject {
             if let index = songs.firstIndex(where: { $0.id == updated.id }) {
                 songs[index] = updated
             }
+            if let index = searchEntries.firstIndex(where: { $0.song.id == updated.id }) {
+                searchEntries[index] = SongSearchEntry(song: updated, haystack: Self.searchText(for: updated))
+            }
+            songsVersion += 1
             actionNotice = "Song updated."
             return updated
         } catch {
@@ -445,5 +476,15 @@ final class LibraryStore: ObservableObject {
             return nil
         }
         return try? JSONDecoder().decode(CachedLibrary.self, from: data)
+    }
+
+    private nonisolated static func searchText(for song: Song) -> String {
+        [song.title, song.artist ?? "", song.album ?? ""]
+            .joined(separator: "\n")
+            .lowercased()
+    }
+
+    private nonisolated static func makeSearchEntries(_ songs: [Song]) -> [SongSearchEntry] {
+        songs.map { SongSearchEntry(song: $0, haystack: searchText(for: $0)) }
     }
 }

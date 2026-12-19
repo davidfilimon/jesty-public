@@ -28,6 +28,11 @@ struct ArtistView: View {
     @State private var blocked = false
     @State private var blockBusy = false
     @State private var blockError: String?
+    @State private var pendingDelete: Song?
+
+    private var isAdmin: Bool {
+        session.tokens?.role == "admin"
+    }
 
     /// Everything below is computed once when the sheet opens: filtering the whole
     /// library on every render is what made the sheet feel slow.
@@ -138,6 +143,34 @@ struct ArtistView: View {
                 .environmentObject(session)
                 .environmentObject(player)
                 .environmentObject(library)
+        }
+        .alert(
+            "Delete \(pendingDelete?.title ?? "song")?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            )
+        ) {
+            Button("Delete", role: .destructive) {
+                guard let song = pendingDelete else { return }
+                pendingDelete = nil
+                Task {
+                    if await library.deleteSong(song, session: session) {
+                        artistSongs.removeAll { $0.id == song.id }
+                        let albums = groupAlbums(artistSongs)
+                        localAlbumList = albums
+                        albumCards = cards(local: albums, deezer: profile?.albums ?? [])
+                        if player.currentSong?.id == song.id {
+                            player.stop()
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            Text("This permanently deletes the song from the server. This cannot be undone.")
         }
     }
 
@@ -372,7 +405,8 @@ struct ArtistView: View {
                 queue: queue,
                 session: session,
                 library: library,
-                player: player
+                player: player,
+                onDelete: isAdmin ? { pendingDelete = song } : nil
             )
         }
     }

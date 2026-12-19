@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -464,6 +466,8 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
     var songsExpanded by remember(artist) { mutableStateOf(false) }
     var showSend by remember(artist) { mutableStateOf(false) }
     var selectedAlbum by remember(artist) { mutableStateOf<AlbumRecommendation?>(null) }
+    var pendingDelete by remember(artist) { mutableStateOf<Song?>(null) }
+    val isAdmin = viewModel.tokens?.role == "admin"
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val artistSongs = remember(artist, viewModel.songs) { songsForArtist(viewModel.songs, artist) }
@@ -697,6 +701,7 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                                 onPlay = { viewModel.player.play(song, artistSongs, index) },
                                 onPlayNext = { viewModel.player.playNext(song) },
                                 onAddToQueue = { viewModel.player.addToQueue(song) },
+                                onDelete = if (isAdmin) { { pendingDelete = song } } else null,
                             )
                         }
                         if (!songsExpanded && artistSongs.size > 20) {
@@ -724,6 +729,33 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
             artist = artist,
         ) { showSend = false }
     }
+    pendingDelete?.let { song ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = JestyColors.Surface,
+            title = { Text("Delete ${song.title}?", color = JestyColors.Text) },
+            text = {
+                Text(
+                    "This removes the file from the server library.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    viewModel.deleteSong(song.id)
+                }) {
+                    Text("Delete", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -731,6 +763,9 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
     val context = LocalContext.current
     var showArtist by remember(album.album, album.artist) { mutableStateOf(false) }
     var showSend by remember(album.album, album.artist) { mutableStateOf(false) }
+    var songs by remember(album) { mutableStateOf(album.songs) }
+    var pendingDelete by remember(album) { mutableStateOf<Song?>(null) }
+    val isAdmin = viewModel.tokens?.role == "admin"
     JestySheet(onDismiss = onDismiss, heightFraction = 0.92f) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -756,7 +791,7 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            val coverSong = album.songs.firstOrNull { it.id == album.coverSongId } ?: album.songs.firstOrNull()
+                            val coverSong = songs.firstOrNull { it.id == album.coverSongId } ?: songs.firstOrNull()
                             if (coverSong != null) {
                                 Artwork(coverSong, viewModel, 150.dp)
                             } else {
@@ -768,7 +803,7 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            Text("${album.songs.size} song${if (album.songs.size == 1) "" else "s"}", color = JestyColors.Secondary, fontSize = 12.sp)
+                            Text("${songs.size} song${if (songs.size == 1) "" else "s"}", color = JestyColors.Secondary, fontSize = 12.sp)
                             if (album.reason.isNotBlank()) {
                                 Text(album.reason, color = JestyColors.Muted, fontSize = 11.sp)
                             }
@@ -777,18 +812,18 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (album.songs.isNotEmpty()) {
+                                if (songs.isNotEmpty()) {
                                     PillButton(
                                         text = "Play",
                                         icon = Icons.Default.PlayArrow,
-                                        onClick = { viewModel.player.play(album.songs[0], album.songs, 0) },
+                                        onClick = { viewModel.player.play(songs[0], songs, 0) },
                                     )
                                     PillButton(
                                         text = "Shuffle",
                                         icon = Icons.Default.Shuffle,
                                         secondary = true,
                                         onClick = {
-                                            val shuffled = album.songs.shuffled()
+                                            val shuffled = songs.shuffled()
                                             viewModel.player.play(shuffled[0], shuffled, 0)
                                         },
                                     )
@@ -810,14 +845,15 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
                             Spacer(Modifier.height(10.dp))
                         }
                     }
-                    itemsIndexed(album.songs, key = { index, song -> "$index-${song.id}" }) { index, song ->
+                    itemsIndexed(songs, key = { index, song -> "$index-${song.id}" }) { index, song ->
                         SongRow(
                             song = song,
                             viewModel = viewModel,
                             isCurrent = viewModel.player.currentSong?.id == song.id,
-                            onPlay = { viewModel.player.play(song, album.songs, index) },
+                            onPlay = { viewModel.player.play(song, songs, index) },
                             onPlayNext = { viewModel.player.playNext(song) },
                             onAddToQueue = { viewModel.player.addToQueue(song) },
+                            onDelete = if (isAdmin) { { pendingDelete = song } } else null,
                         )
                     }
                 }
@@ -837,6 +873,37 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
             album = album.album.ifBlank { "Album" },
             albumArtist = album.artist,
         ) { showSend = false }
+    }
+    pendingDelete?.let { song ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = JestyColors.Surface,
+            title = { Text("Delete ${song.title}?", color = JestyColors.Text) },
+            text = {
+                Text(
+                    "This removes the file from the server library.",
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    viewModel.deleteSong(song.id) {
+                        val remaining = songs.filterNot { it.id == song.id }
+                        songs = remaining
+                        if (remaining.isEmpty()) onDismiss()
+                    }
+                }) {
+                    Text("Delete", color = JestyColors.Accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) {
+                    Text("Cancel", color = JestyColors.Secondary)
+                }
+            },
+        )
     }
 }
 

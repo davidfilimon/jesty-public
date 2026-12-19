@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct LibraryView: View {
-    private enum SortField: String, CaseIterable, Identifiable {
+    private enum SortField: String, CaseIterable, Identifiable, Hashable {
         case title = "Title"
         case artist = "Artist"
         case album = "Album"
@@ -28,13 +28,23 @@ struct LibraryView: View {
     @State private var avatarVersion = 0
     @State private var selectedAlbum: AlbumRecommendation?
     @State private var visibleCount = Self.pageSize
+    @State private var displayedSongs: [Song] = []
+    @State private var filteredOnce = false
+
+    private struct SearchFilterKey: Equatable {
+        let query: String
+        let likedOnly: Bool
+        let sortField: SortField
+        let ascending: Bool
+        let version: Int
+    }
 
     /// A phone renders only one chunk at a time: a 3000-song library otherwise
     /// builds thousands of rows (and artwork requests) before the first frame.
     private static let pageSize = 50
     /// A search should stay instant even in a huge library; only the first 20
     /// matches are shown and sorted.
-    private static let searchLimit = 20
+    nonisolated private static let searchLimit = 20
 
     private var isAdmin: Bool {
         session.tokens?.role == "admin"
@@ -54,44 +64,59 @@ struct LibraryView: View {
             : library.songs
     }
 
-    private var filteredSongs: [Song] {
-        var result = collectionSongs
+    private var visibleSongs: [Song] {
+        Array(displayedSongs.prefix(visibleCount))
+    }
 
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !query.isEmpty {
-            // Stop at the first 20 matches, then sort only those. Filtering and
-            // sorting the whole library on every keystroke is what made search
-            // lag on a large collection.
-            result = Array(collectionSongs.lazy.filter { song in
-                song.title.lowercased().contains(query)
-                    || (song.artist?.lowercased().contains(query) ?? false)
-                    || (song.album?.lowercased().contains(query) ?? false)
-            }.prefix(Self.searchLimit))
+    /// Filters and sorts the pre-normalised search index away from the main
+    /// thread. The view stores only the result, so a keystroke never re-scans
+    /// and re-sorts thousands of songs on the rendering thread.
+    nonisolated private static func filterLibrary(
+        entries: [SongSearchEntry],
+        likedIds: Set<UUID>,
+        likedOnly: Bool,
+        query: String,
+        sortField: SortField,
+        ascending: Bool
+    ) -> [Song] {
+        var matches: [SongSearchEntry] = []
+        if query.isEmpty {
+            for entry in entries where !likedOnly || likedIds.contains(entry.song.id) {
+                matches.append(entry)
+            }
+        } else {
+            matches.reserveCapacity(searchLimit)
+            for entry in entries where !likedOnly || likedIds.contains(entry.song.id) {
+                if entry.haystack.contains(query) {
+                    matches.append(entry)
+                    if matches.count >= searchLimit { break }
+                }
+            }
         }
 
-        result.sort { left, right in
+        if query.isEmpty && sortField == .title && ascending {
+            // LibraryStore already holds the songs sorted by title.
+            return matches.map(\.song)
+        }
+
+        matches.sort { left, right in
             let comparison: ComparisonResult
             switch sortField {
             case .title:
-                comparison = left.title.localizedCaseInsensitiveCompare(right.title)
+                comparison = left.song.title.localizedCaseInsensitiveCompare(right.song.title)
             case .artist:
-                comparison = (left.artist ?? "").localizedCaseInsensitiveCompare(right.artist ?? "")
+                comparison = (left.song.artist ?? "").localizedCaseInsensitiveCompare(right.song.artist ?? "")
             case .album:
-                comparison = (left.album ?? "").localizedCaseInsensitiveCompare(right.album ?? "")
+                comparison = (left.song.album ?? "").localizedCaseInsensitiveCompare(right.song.album ?? "")
             case .added:
-                comparison = left.indexedAt.compare(right.indexedAt)
+                comparison = left.song.indexedAt.compare(right.song.indexedAt)
             }
             let ordered = comparison == .orderedSame
-                ? left.title.localizedCaseInsensitiveCompare(right.title)
+                ? left.song.title.localizedCaseInsensitiveCompare(right.song.title)
                 : comparison
-            return sortAscending ? ordered == .orderedAscending : ordered == .orderedDescending
+            return ascending ? ordered == .orderedAscending : ordered == .orderedDescending
         }
-
-        return result
-    }
-
-    private var visibleSongs: [Song] {
-        Array(filteredSongs.prefix(visibleCount))
+        return matches.map(\.song)
     }
 
     var body: some View {
@@ -128,6 +153,37 @@ struct LibraryView: View {
                 }
 
                 content
+            }
+            .task(id: SearchFilterKey(
+                query: searchQuery,
+                likedOnly: showLikedOnly,
+                sortField: sortField,
+                ascending: sortAscending,
+                version: library.songsVersion
+            )) {
+                let query = searchQuery.lowercased()
+                let entries = library.searchEntries
+                let likedIds = library.likedSongIds
+                let likedOnly = showLikedOnly
+                let field = sortField
+                let ascending = sortAscending
+                if !query.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(70))
+                    if Task.isCancelled { return }
+                }
+                let result = await Task.detached(priority: .userInitiated) {
+                    Self.filterLibrary(
+                        entries: entries,
+                        likedIds: likedIds,
+                        likedOnly: likedOnly,
+                        query: query,
+                        sortField: field,
+                        ascending: ascending
+                    )
+                }.value
+                guard !Task.isCancelled else { return }
+                displayedSongs = result
+                filteredOnce = true
             }
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -219,7 +275,7 @@ struct LibraryView: View {
     private var header: some View {
         JestyPageHeader(
             title: "Library",
-            subtitle: "\(filteredSongs.count) \(filteredSongs.count == 1 ? "song" : "songs")"
+            subtitle: "\(displayedSongs.count) \(displayedSongs.count == 1 ? "song" : "songs")"
         ) {
             HStack(spacing: 8) {
                 JestyIconButton(
@@ -315,7 +371,12 @@ struct LibraryView: View {
                             .frame(height: 0.5)
                     }
 
-                    if filteredSongs.isEmpty {
+                    if !filteredOnce {
+                        ProgressView()
+                            .tint(Theme.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 40)
+                    } else if displayedSongs.isEmpty {
                         if accountSearch.results.isEmpty {
                             Text(showLikedOnly ? "No liked songs yet" : "No matching songs")
                                 .font(.subheadline)
@@ -364,9 +425,9 @@ struct LibraryView: View {
                                 // the next chunk, so a long library keeps loading as
                                 // the listener reaches it.
                                 if song.id == visibleSongs.last?.id,
-                                   visibleCount < filteredSongs.count {
+                                   visibleCount < displayedSongs.count {
                                     visibleCount = min(
-                                        filteredSongs.count,
+                                        displayedSongs.count,
                                         visibleCount + Self.pageSize
                                     )
                                 }
@@ -408,16 +469,9 @@ struct LibraryView: View {
             session: session,
             library: library,
             player: player,
-            onOpenAlbum: { selectedAlbum = AlbumRecommendation.fromLibrary(song: $0, songs: library.songs) }
+            onOpenAlbum: { selectedAlbum = AlbumRecommendation.fromLibrary(song: $0, songs: library.songs) },
+            onDelete: isAdmin ? { pendingDelete = song } : nil
         )
-
-        if isAdmin {
-            Button(role: .destructive) {
-                pendingDelete = song
-            } label: {
-                Label("Delete", systemImage: "trash")
-            }
-        }
     }
 
     private func banner(_ text: String, color: Color) -> some View {

@@ -595,6 +595,7 @@ struct SongContextMenuContent: View {
     @EnvironmentObject private var offline: OfflineStore
     var onOpenAlbum: ((Song) -> Void)?
     var onFeedback: ((Song, RecommendationFeedbackKind) -> Void)?
+    var onDelete: (() -> Void)?
 
     var body: some View {
         Button {
@@ -700,6 +701,15 @@ struct SongContextMenuContent: View {
                 onFeedback(song, .less)
             } label: {
                 Label("Not for me", systemImage: "hand.thumbsdown")
+            }
+        }
+
+        if let onDelete {
+            Divider()
+            Button(role: .destructive) {
+                onDelete()
+            } label: {
+                Label("Delete", systemImage: "trash")
             }
         }
     }

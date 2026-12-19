@@ -980,6 +980,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     }
     LaunchedEffect(query) {
         if (query.trim().length >= 2) {
+            delay(250)
             accountResults = try {
                 viewModel.searchUsers(query)
             } catch (_: Exception) {
@@ -1313,10 +1314,19 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             }
         } else {
             val needle = query.trim().lowercase()
-            val songResults = viewModel.songs.filter { song ->
-                listOfNotNull(song.title, song.artist, song.album, song.genre, song.year?.toString())
-                    .any { value -> value.lowercase().contains(needle) }
-            }.take(20)
+            val songEntries = remember(viewModel.songs) { buildSongSearchIndex(viewModel.songs) }
+            val songResults = remember(songEntries, needle) {
+                val found = ArrayList<Song>(20)
+                if (needle.isNotEmpty()) {
+                    for (entry in songEntries) {
+                        if (entry.broadHaystack.contains(needle)) {
+                            found.add(entry.song)
+                            if (found.size >= 20) break
+                        }
+                    }
+                }
+                found
+            }
             if (songResults.isNotEmpty()) {
                 SectionTitle("Songs")
                 songResults.forEachIndexed { index, song ->
@@ -1473,6 +1483,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
 
     LaunchedEffect(query) {
         if (query.trim().length >= 2) {
+            delay(250)
             accountResults = try {
                 viewModel.searchUsers(query)
             } catch (_: Exception) {
@@ -1483,29 +1494,39 @@ fun LibraryScreen(viewModel: JestyViewModel) {
         }
     }
 
-    val filtered = remember(viewModel.songs, viewModel.likedIds, query, showLikedOnly, sortField, sortAscending) {
-        val base = if (showLikedOnly) viewModel.songs.filter { it.id in viewModel.likedIds } else viewModel.songs
+    val searchEntries = remember(viewModel.songs) { buildSongSearchIndex(viewModel.songs) }
+    val likedIds = viewModel.likedIds
+    val filtered = remember(searchEntries, likedIds, query, showLikedOnly, sortField, sortAscending) {
         val needle = query.trim().lowercase()
-        val matches = if (needle.isEmpty()) {
-            base
+        val matches: List<SongSearchEntry> = if (needle.isEmpty()) {
+            if (showLikedOnly) searchEntries.filter { it.song.id in likedIds } else searchEntries
         } else {
-            base.filter { song ->
-                song.title.lowercase().contains(needle) ||
-                    (song.artist?.lowercase()?.contains(needle) == true) ||
-                    (song.album?.lowercase()?.contains(needle) == true)
-            }.take(20)
-        }
-        val comparator = Comparator<Song> { left, right ->
-            val primary = when (sortField) {
-                LibrarySortField.Title -> left.title.lowercase().compareTo(right.title.lowercase())
-                LibrarySortField.Artist -> (left.artist ?: "").lowercase().compareTo((right.artist ?: "").lowercase())
-                LibrarySortField.Album -> (left.album ?: "").lowercase().compareTo((right.album ?: "").lowercase())
-                LibrarySortField.Added -> left.indexedAt.compareTo(right.indexedAt)
+            val found = ArrayList<SongSearchEntry>(20)
+            for (entry in searchEntries) {
+                if (showLikedOnly && entry.song.id !in likedIds) continue
+                if (entry.haystack.contains(needle)) {
+                    found.add(entry)
+                    if (found.size >= 20) break
+                }
             }
-            val ordered = if (primary != 0) primary else left.title.lowercase().compareTo(right.title.lowercase())
-            if (sortAscending) ordered else -ordered
+            found
         }
-        matches.sortedWith(comparator)
+        if (needle.isEmpty() && sortField == LibrarySortField.Title && sortAscending) {
+            // The library list is already kept sorted by title.
+            matches.map { it.song }
+        } else {
+            val comparator = Comparator<SongSearchEntry> { left, right ->
+                val primary = when (sortField) {
+                    LibrarySortField.Title -> left.titleKey.compareTo(right.titleKey)
+                    LibrarySortField.Artist -> left.artistKey.compareTo(right.artistKey)
+                    LibrarySortField.Album -> left.albumKey.compareTo(right.albumKey)
+                    LibrarySortField.Added -> left.song.indexedAt.compareTo(right.song.indexedAt)
+                }
+                val ordered = if (primary != 0) primary else left.titleKey.compareTo(right.titleKey)
+                if (sortAscending) ordered else -ordered
+            }
+            matches.sortedWith(comparator).map { it.song }
+        }
     }
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -1906,12 +1927,12 @@ fun PlaylistDetailScreen(
 
     val allSongs = details?.songs ?: smartDetails?.songs ?: emptyList()
     val needle = query.trim().lowercase()
-    val songs = if (needle.isEmpty()) {
-        allSongs
-    } else {
-        allSongs.filter { song ->
-            listOfNotNull(song.title, song.artist, song.album)
-                .any { value -> value.lowercase().contains(needle) }
+    val songEntries = remember(allSongs) { buildSongSearchIndex(allSongs) }
+    val songs = remember(songEntries, needle) {
+        if (needle.isEmpty()) {
+            allSongs
+        } else {
+            songEntries.filter { it.haystack.contains(needle) }.map { it.song }
         }
     }
     val title = details?.name ?: smartDetails?.name ?: summary?.name ?: smart?.name ?: "Playlist"

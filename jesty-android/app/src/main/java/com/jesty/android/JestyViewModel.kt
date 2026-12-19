@@ -1790,7 +1790,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteSong(songId: String) {
+    fun deleteSong(songId: String, onDeleted: (() -> Unit)? = null) {
         viewModelScope.launch {
             actionError = null
             actionNotice = null
@@ -1798,6 +1798,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 authorized { token -> api.send("DELETE", "/api/songs/$songId", token) }
                 if (player.currentSong?.id == songId) player.stop()
                 actionNotice = "Song deleted."
+                onDeleted?.invoke()
                 refreshLibrary()
                 loadHome()
             } catch (error: Exception) {

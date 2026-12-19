@@ -3950,8 +3950,19 @@ function LibraryScreen({
     try {
       const deleted = await onDeleteSong(pendingSongDeletion.id)
       if (deleted) {
+        const deletedId = pendingSongDeletion.id
         setPendingSongDeletion(null)
-        if (currentSong?.id === pendingSongDeletion.id) {
+        setAlbumDialog((current) => {
+          if (!current || !current.songs.some((song) => song.id === deletedId)) return current
+          const songs = current.songs.filter((song) => song.id !== deletedId)
+          if (songs.length === 0) return null
+          return {
+            ...current,
+            songs,
+            cover: current.cover?.id === deletedId ? songs[0] ?? null : current.cover,
+          }
+        })
+        if (currentSong?.id === deletedId) {
           stopVolumeFade()
           clearCrossfadeTimer()
           preparedCrossfadeRef.current = null
@@ -5836,6 +5847,7 @@ function LibraryScreen({
             coverUrl: null,
             deezerUrl: null,
           })}
+          onDeleteSong={isAdmin ? (song) => setPendingSongDeletion(song) : undefined}
           onClose={() => setAlbumDialog(null)}
         />
       )}

@@ -3912,6 +3912,31 @@ describe('Jesty UI', () => {
     expect(removeSongFromPlaylist).toHaveBeenCalledWith(authTokens.accessToken, playlist.id, 'song-1')
   })
 
+  it('deletes a song from the album sheet context menu', async () => {
+    const albumMate: Song = { ...songs[1], album: 'Weekend Synth', artist: 'City Lights' }
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([songs[0], albumMate])
+    vi.mocked(deleteSong).mockResolvedValue()
+    render(<App />)
+    openLibrary()
+
+    const albumButtons = await screen.findAllByRole('button', { name: 'Open album Weekend Synth' })
+    fireEvent.click(albumButtons[0])
+    const dialog = await screen.findByRole('dialog', { name: 'Weekend Synth' })
+
+    fireEvent.contextMenu(within(dialog).getByRole('button', { name: 'Play First Train' }))
+    const menu = await screen.findByRole('menu', { name: 'Actions for First Train' })
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete song' }))
+
+    const confirmation = await screen.findByRole('dialog', { name: 'Delete this song?' })
+    fireEvent.click(within(confirmation).getByRole('button', { name: 'Delete song' }))
+
+    await waitFor(() => {
+      expect(deleteSong).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
+      expect(within(dialog).queryByText('First Train')).toBeNull()
+    })
+  })
+
   it('hides the delete-from-server action inside a playlist', async () => {
     const playlist: PlaylistSummary = {
       id: 'playlist-1',

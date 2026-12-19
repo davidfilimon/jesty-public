@@ -1,6 +1,8 @@
+import { useState } from 'react'
 import type { Song } from './api'
 import { CoverArt } from './CoverArt'
 import { Icon } from './Icon'
+import { SongContextMenu } from './SongContextMenu'
 import { SwipeableSongRow } from './SongSwipe'
 
 /** The data an album dialog needs, whether it came from Home or from a row. */
@@ -38,6 +40,7 @@ export function AlbumDialog({
   onPlayNext,
   onOpenArtist,
   onShare,
+  onDeleteSong,
   onClose,
 }: {
   album: AlbumView
@@ -51,8 +54,10 @@ export function AlbumDialog({
   onPlayNext: (song: Song) => void
   onOpenArtist?: (artist: string) => void
   onShare?: (album: AlbumView) => void
+  onDeleteSong?: (song: Song) => void
   onClose: () => void
 }) {
+  const [menu, setMenu] = useState<{ song: Song; index: number; x: number; y: number } | null>(null)
   const count = album.songs.length
   const busy = playbackBusy || count === 0
   const countLabel = `${count} ${count === 1 ? 'song' : 'songs'}`
@@ -149,7 +154,13 @@ export function AlbumDialog({
             {album.songs.map((song, index) => {
               const isCurrent = currentSongId === song.id
               return (
-                <li key={`${song.id}:${index}`}>
+                <li
+                  key={`${song.id}:${index}`}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    setMenu({ song, index, x: event.clientX, y: event.clientY })
+                  }}
+                >
                   <SwipeableSongRow
                     onQueue={() => onAddToQueue(song)}
                     onNext={() => onPlayNext(song)}
@@ -188,6 +199,18 @@ export function AlbumDialog({
           </ol>
         </div>
       </section>
+      {menu && (
+        <SongContextMenu
+          song={menu.song}
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          onPlay={(song) => play(song, menu.index)}
+          onPlayNext={onPlayNext}
+          onAddToQueue={onAddToQueue}
+          onDeleteSong={onDeleteSong}
+        />
+      )}
     </div>
   )
 }

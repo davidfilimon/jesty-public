@@ -12,6 +12,16 @@ struct AlbumDetailView: View {
     @EnvironmentObject private var share: ShareCoordinator
     @Environment(\.dismiss) private var dismiss
     @State private var artistTarget: ArtistTarget?
+    @State private var pendingDelete: Song?
+    @State private var deletedSongIds: Set<UUID> = []
+
+    private var isAdmin: Bool {
+        session.tokens?.role == "admin"
+    }
+
+    private var songs: [Song] {
+        album.songs.filter { !deletedSongIds.contains($0.id) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,7 +44,7 @@ struct AlbumDetailView: View {
                         .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
 
                     VStack(spacing: 4) {
-                        Text("\(album.songs.count) \(album.songs.count == 1 ? "song" : "songs")")
+                        Text("\(songs.count) \(songs.count == 1 ? "song" : "songs")")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(Theme.secondary)
                         if !album.reason.isEmpty {
@@ -47,7 +57,7 @@ struct AlbumDetailView: View {
 
                     HStack(spacing: 10) {
                         JestyPillButton(title: "Play", systemImage: "play.fill") {
-                            if let first = album.songs.first {
+                            if let first = songs.first {
                                 start(first)
                             }
                         }
@@ -66,7 +76,7 @@ struct AlbumDetailView: View {
                             share.share(.album(
                                 name: album.album,
                                 artist: album.artist,
-                                cover: album.songs.first,
+                                cover: songs.first,
                                 coverUrl: nil,
                                 deezerUrl: nil
                             ))
@@ -74,7 +84,7 @@ struct AlbumDetailView: View {
                     }
 
                     VStack(spacing: 0) {
-                        ForEach(Array(album.songs.enumerated()), id: \.element.id) { index, song in
+                        ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                             HStack(spacing: 12) {
                                 Text("\(index + 1)")
                                     .font(.caption.monospacedDigit())
@@ -112,14 +122,15 @@ struct AlbumDetailView: View {
                             .contextMenu {
                                 SongContextMenuContent(
                                     song: song,
-                                    queue: album.songs,
+                                    queue: songs,
                                     session: session,
                                     library: library,
-                                    player: player
+                                    player: player,
+                                    onDelete: isAdmin ? { pendingDelete = song } : nil
                                 )
                             }
 
-                            if index < album.songs.count - 1 {
+                            if index < songs.count - 1 {
                                 Rectangle()
                                     .fill(Theme.line)
                                     .frame(height: 0.5)
@@ -142,18 +153,46 @@ struct AlbumDetailView: View {
                 .environmentObject(player)
                 .environmentObject(library)
         }
+        .alert(
+            "Delete \(pendingDelete?.title ?? "song")?",
+            isPresented: Binding(
+                get: { pendingDelete != nil },
+                set: { if !$0 { pendingDelete = nil } }
+            )
+        ) {
+            Button("Delete", role: .destructive) {
+                guard let song = pendingDelete else { return }
+                pendingDelete = nil
+                Task {
+                    if await library.deleteSong(song, session: session) {
+                        deletedSongIds.insert(song.id)
+                        if player.currentSong?.id == song.id {
+                            player.stop()
+                        }
+                        if album.songs.allSatisfy({ deletedSongIds.contains($0.id) }) {
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingDelete = nil
+            }
+        } message: {
+            Text("This permanently deletes the song from the server. This cannot be undone.")
+        }
     }
 
     private func start(_ song: Song) {
         Task {
-            await player.play(song, in: album.songs, session: session)
+            await player.play(song, in: songs, session: session)
             dismiss()
         }
     }
 
     private func shuffle() {
         Task {
-            await player.shufflePlay(album.songs, session: session)
+            await player.shufflePlay(songs, session: session)
             dismiss()
         }
     }

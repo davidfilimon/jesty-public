@@ -166,6 +166,122 @@ public sealed class ServerSyncServiceTests
     }
 
     [Fact]
+    public async Task DeletedSyncedSongIsNotDownloadedAgain()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"jesty-sync-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var peer = new ServerPeer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Studio",
+            BaseUrl = "http://peer.local",
+            SyncKey = "peer-key",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await using (var database = new MusicDbContext(options))
+        {
+            database.ServerPeers.Add(peer);
+            await database.SaveChangesAsync();
+        }
+
+        var remoteId = Guid.NewGuid();
+        var manifest = new SyncManifest(
+            "Studio",
+            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)],
+            []);
+        using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
+        using var provider = BuildProvider(options, root, new HandlerFactory(handler));
+        var sync = provider.GetRequiredService<ServerSyncService>();
+
+        Assert.True(sync.TryStart(peer.Id, out _, out _));
+        var first = await WaitForCompletion(sync);
+        Assert.Equal(1, first.Downloaded);
+
+        // The admin deletes the downloaded song from the library (file and row).
+        Directory.Delete(root, recursive: true);
+        Directory.CreateDirectory(root);
+        await using (var database = new MusicDbContext(options))
+        {
+            database.Songs.RemoveRange(database.Songs);
+            await database.SaveChangesAsync();
+        }
+
+        Assert.True(sync.TryStart(peer.Id, out _, out _));
+        var second = await WaitForCompletion(sync);
+
+        Assert.Equal(0, second.Downloaded);
+        Assert.Equal(1, second.Skipped);
+        Assert.Single(handler.Paths, path => path.EndsWith($"/{remoteId}/file", StringComparison.Ordinal));
+        await using var verify = new MusicDbContext(options);
+        Assert.Empty(await verify.Songs.ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task EditedLocalSongStillMatchesThePeerCopy()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"jesty-sync-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var localPath = Path.Combine(root, "Edited.wav");
+        var bytes = WavBytes();
+        await File.WriteAllBytesAsync(localPath, bytes);
+        var localId = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var peer = new ServerPeer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Studio",
+            BaseUrl = "http://peer.local",
+            SyncKey = "peer-key",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        await using (var database = new MusicDbContext(options))
+        {
+            database.ServerPeers.Add(peer);
+            database.Songs.Add(new Song
+            {
+                Id = localId,
+                Title = "Renamed locally",
+                Artist = "Edited Artist",
+                Album = "Local Album",
+                FilePath = localPath,
+                Format = "wav",
+                SizeBytes = bytes.Length,
+                DurationSeconds = 1,
+                ModifiedAt = DateTimeOffset.UtcNow,
+                IndexedAt = DateTimeOffset.UtcNow
+            });
+            await database.SaveChangesAsync();
+        }
+
+        var remoteId = Guid.NewGuid();
+        var manifest = new SyncManifest(
+            "Studio",
+            [new SyncManifestSong(remoteId, "Original Name", "Original Artist", "Some Album", "Rock", 2024, "wav", bytes.Length, 1, DateTimeOffset.UtcNow)],
+            []);
+        using var handler = new PeerHandler(manifest, bytes, "Original Name.wav");
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
+        using var provider = BuildProvider(options, root, http);
+        var sync = provider.GetRequiredService<ServerSyncService>();
+
+        Assert.True(sync.TryStart(peer.Id, out _, out _));
+        var status = await WaitForCompletion(sync);
+
+        Assert.Equal(0, status.Downloaded);
+        Assert.Equal(1, status.Skipped);
+        Assert.DoesNotContain(handler.Paths, path => path.EndsWith("/file", StringComparison.Ordinal));
+        await using var verify = new MusicDbContext(options);
+        Assert.Single(await verify.Songs.ToArrayAsync());
+        var mapping = await verify.PeerSongs.SingleAsync();
+        Assert.Equal(remoteId, mapping.RemoteSongId);
+        Assert.Equal(localId, mapping.LocalSongId);
+    }
+
+    [Fact]
     public void PairingCodesCarryTheAddressAndKey()
     {
         var code = ServerPairing.Create("https://music.example.com/", "0123456789abcdef", "Studio");

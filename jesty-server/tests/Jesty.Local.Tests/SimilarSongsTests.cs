@@ -53,6 +53,28 @@ public sealed class SimilarSongsTests
     }
 
     [Fact]
+    public void Prefers_the_seeds_origin_when_the_sound_is_equally_close()
+    {
+        var seed = Song("Seed", "Artist A", "Seed Album", "Romanian trap");
+        var romanian = Song("Romanian", "Artist B", "Other Album", "Trap românesc");
+        var english = Song("English", "Artist C", "Other Album", "Trap");
+        var features = new Dictionary<Guid, RecommendationFeatures>
+        {
+            [seed.Id] = Audio(seed.Id, 120, 0.80, 0.60, 0.70, 0.70, 0.10),
+            [romanian.Id] = Audio(romanian.Id, 120, 0.80, 0.60, 0.70, 0.70, 0.10),
+            [english.Id] = Audio(english.Id, 120, 0.80, 0.60, 0.70, 0.70, 0.10),
+        };
+
+        var results = RecommendationCore.RankSimilar(
+            seed.Id,
+            [seed, english, romanian],
+            features,
+            count: 2);
+
+        Assert.Equal(romanian.Id, results[0].SongId);
+    }
+
+    [Fact]
     public void Returns_nothing_for_an_unknown_seed()
     {
         var song = Song("Song", "Artist A", "Album", "Rock");

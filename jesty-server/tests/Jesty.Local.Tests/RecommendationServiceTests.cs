@@ -1510,6 +1510,163 @@ public sealed class RecommendationServiceTests
         Assert.Contains(after, item => item.Song.Artist == "Soft Circuits");
     }
 
+    [Fact]
+    public async Task SimilarSongsHideBlockedArtistsAndNotForMeTracks()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var seed = AddSong(database, "Seed", "Artist A", genre: "Rock");
+        var blocked = AddSong(database, "Blocked Hit", "Blocked Artist", genre: "Rock");
+        var guest = AddSong(database, "Guest Hit", "Good Artist feat. Blocked Artist", genre: "Rock");
+        var rejected = AddSong(database, "Rejected Hit", "Rejected Artist", genre: "Rock");
+        var rejectedSibling = AddSong(database, "Rejected Sibling", "Rejected Artist", genre: "Rock");
+        var allowed = AddSong(database, "Allowed Hit", "Good Artist", genre: "Rock");
+        database.SongFeatures.AddRange(
+            Features(seed.Id, 0.8, 0.5, 0.7, 0.6, 0.1, 120),
+            Features(blocked.Id, 0.81, 0.5, 0.7, 0.6, 0.1, 120),
+            Features(guest.Id, 0.82, 0.5, 0.7, 0.6, 0.1, 120),
+            Features(rejected.Id, 0.83, 0.5, 0.7, 0.6, 0.1, 120),
+            Features(rejectedSibling.Id, 0.84, 0.5, 0.7, 0.6, 0.1, 120),
+            Features(allowed.Id, 0.85, 0.5, 0.7, 0.6, 0.1, 120));
+        await database.SaveChangesAsync();
+
+        var service = new RecommendationService(database);
+        Assert.True(await service.BlockArtistAsync(userId, "Blocked Artist"));
+        Assert.True(await service.RecordFeedbackAsync(userId, rejected.Id, "less"));
+
+        var similar = await service.GetSimilarAsync(userId, seed.Id, 10);
+
+        Assert.DoesNotContain(similar, item => item.Song.Id == blocked.Id);
+        Assert.DoesNotContain(similar, item => item.Song.Id == guest.Id);
+        Assert.DoesNotContain(similar, item => item.Song.Id == rejected.Id);
+        Assert.DoesNotContain(similar, item => item.Song.Id == rejectedSibling.Id);
+        Assert.Contains(similar, item => item.Song.Id == allowed.Id);
+    }
+
+    [Fact]
+    public async Task SeededRadioPrefersRomanianTracksForARomanianSeed()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var seed = AddSong(database, "Seed", "Puya", genre: "Romanian trap");
+        var romanianTrap = AddSong(database, "Romana", "Artist B", genre: "Trap românesc");
+        var romanianManele = AddSong(database, "Manele", "Artist C", genre: "Manele");
+        var usTrap = AddSong(database, "US Trap", "US Artist", genre: "Trap");
+        var usNext = AddSong(database, "US Next", "US Artist", genre: "Trap");
+        for (var index = 0; index < 6; index++)
+        {
+            database.PlayEvents.Add(new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = usTrap.Id,
+                PlayedAt = now.AddDays(-2).AddMinutes(index * 4),
+                SessionId = Guid.NewGuid(),
+                DurationSeconds = 200,
+                ListenedSeconds = 190,
+                Completed = true
+            });
+        }
+        await database.SaveChangesAsync();
+
+        var radio = await new RecommendationService(database).GetRadioAsync(
+            userId,
+            [seed.Id],
+            count: 2,
+            seedSongId: seed.Id);
+
+        Assert.Equal(2, radio.Length);
+        Assert.DoesNotContain(radio, item => item.Song.Id == usTrap.Id);
+        Assert.DoesNotContain(radio, item => item.Song.Id == usNext.Id);
+        Assert.Equal(
+            new[] { romanianTrap.Id, romanianManele.Id }.OrderBy(id => id),
+            radio.Select(item => item.Song.Id).OrderBy(id => id));
+    }
+
+    [Fact]
+    public async Task ColdStartRadioKeepsARomanianSeedInRomanianCompany()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var seed = AddSong(database, "Seed", "Puya", genre: "Romanian trap");
+        var romanian = AddSong(database, "Romana", "Artist B", genre: "Trap românesc");
+        var english = AddSong(database, "English", "Artist C", genre: "Trap");
+
+        var radio = await new RecommendationService(database).GetRadioAsync(
+            userId,
+            [seed.Id],
+            count: 2,
+            seedSongId: seed.Id);
+
+        Assert.Equal(romanian.Id, radio[0].Song.Id);
+        Assert.Contains(radio, item => item.Song.Id == english.Id);
+    }
+
+    [Fact]
+    public async Task RecentLatinPopPlaysSteerTheRadioTowardsLatinPop()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var oldRock = AddSong(database, "Old Rock", "Rock Band", genre: "Rock");
+        var oldRockNext = AddSong(database, "Old Rock Next", "Rock Band", genre: "Rock");
+        var latinPlayed = AddSong(database, "Latin Hit", "Latin Artist", genre: "Latin Pop");
+        var latinNext = AddSong(database, "Latin Next", "Other Latin", genre: "Latin Pop");
+        for (var index = 0; index < 6; index++)
+        {
+            database.PlayEvents.Add(new PlayEvent
+            {
+                Id = Guid.NewGuid(),
+                UserId = userId,
+                SongId = oldRock.Id,
+                PlayedAt = now.AddDays(-30).AddMinutes(index * 4),
+                SessionId = Guid.NewGuid(),
+                DurationSeconds = 200,
+                ListenedSeconds = 190,
+                Completed = true
+            });
+        }
+        database.PlayEvents.Add(new PlayEvent
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            SongId = latinPlayed.Id,
+            PlayedAt = now.AddMinutes(-20),
+            SessionId = Guid.NewGuid(),
+            DurationSeconds = 200,
+            ListenedSeconds = 190,
+            Completed = true
+        });
+        await database.SaveChangesAsync();
+
+        var radio = await new RecommendationService(database).GetRadioAsync(
+            userId,
+            [],
+            count: 2);
+
+        Assert.Equal(latinNext.Id, radio[0].Song.Id);
+        Assert.NotEqual(oldRockNext.Id, radio[0].Song.Id);
+    }
+
+    [Fact]
+    public async Task NotForMeHidesTheArtistFromRadioToo()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var rejected = AddSong(database, "Rejected", "City Lights", genre: "Rock");
+        var sibling = AddSong(database, "Rejected Sibling", "City Lights", genre: "Rock");
+        AddSong(database, "Quiet Orbit", "Soft Circuits", genre: "Pop");
+        await database.SaveChangesAsync();
+
+        var service = new RecommendationService(database);
+        Assert.True(await service.RecordFeedbackAsync(userId, rejected.Id, "less"));
+        var radio = await service.GetRadioAsync(userId, [], count: 10);
+
+        Assert.DoesNotContain(radio, item => item.Song.Id == rejected.Id);
+        Assert.DoesNotContain(radio, item => item.Song.Id == sibling.Id);
+    }
+
     private static Song AddSong(
         MusicDbContext database,
         string title,

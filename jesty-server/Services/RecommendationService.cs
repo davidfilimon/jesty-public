@@ -987,9 +987,11 @@ public sealed class RecommendationService(
     /// Songs similar to one chosen track. This is a direct content query, not a
     /// taste shelf: it ignores the listener's history, likes and Home filters, so
     /// familiar and unfamiliar library tracks compete only on how much they sound
-    /// like the seed.
+    /// like the seed. Blocked artists and "Not for me" reactions still apply, so
+    /// the Similar Up Next tuner never brings back a hidden artist.
     /// </summary>
     public async Task<Recommendation[]> GetSimilarAsync(
+        Guid userId,
         Guid seedSongId,
         int count,
         CancellationToken cancellationToken = default)
@@ -1000,6 +1002,25 @@ public sealed class RecommendationService(
         {
             return [];
         }
+
+        var blocked = await BlockedArtistFilter.LoadAsync(database, userId, cancellationToken);
+        var rejectedSongIds = (await database.RecommendationFeedback
+            .AsNoTracking()
+            .Where(row => row.UserId == userId && row.Kind == "less")
+            .Select(row => row.SongId)
+            .ToListAsync(cancellationToken))
+            .ToHashSet();
+        var rejectedArtists = songs
+            .Where(song => rejectedSongIds.Contains(song.Id) && !string.IsNullOrWhiteSpace(song.Artist))
+            .Select(song => song.Artist!.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        bool Hidden(Song song) =>
+            song.Id != seedSongId
+            && (rejectedSongIds.Contains(song.Id)
+                || BlockedArtistFilter.IsBlocked(song.Artist, blocked)
+                || (!string.IsNullOrWhiteSpace(song.Artist)
+                    && rejectedArtists.Contains(song.Artist.Trim())));
 
         var features = await database.SongFeatures
             .AsNoTracking()
@@ -1015,6 +1036,7 @@ public sealed class RecommendationService(
                 feature.MfccStd))
             .ToDictionaryAsync(feature => feature.SongId, cancellationToken);
         var recommendationSongs = songs
+            .Where(song => !Hidden(song))
             .Select(song => new RecommendationSong(
                 song.Id,
                 song.Title,

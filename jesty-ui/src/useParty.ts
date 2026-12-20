@@ -45,13 +45,18 @@ interface PartyOptions {
   onApplyCommand: (command: PartyCommandInfo) => void
 }
 
-const POLL_MS = 1_000
+const POLL_MS = 500
 // After a guest sends a command the host needs a tick to apply it. Poll quickly
 // for a few seconds so the guest notices the change as soon as it lands instead
 // of waiting for a whole interval on top of the host's own poll.
-const FAST_POLL_MS = 300
+const FAST_POLL_MS = 200
 const FAST_POLL_WINDOW_MS = 4_000
-const PUBLISH_MS = 3_000
+const PUBLISH_MS = 1_000
+// Network latency is estimated from request round trips. The host adds the
+// upload leg to the position it publishes and guests add the download leg when
+// they extrapolate, so the audio stays aligned instead of trailing by a full
+// round trip between the two listeners.
+const MAX_LATENCY_COMPENSATION_MS = 1_500
 
 function partyErrorMessage(caught: unknown, fallback: string): string {
   if (caught instanceof ApiError && caught.status === 404) {
@@ -96,10 +101,11 @@ export function useParty({
   const pollingFor = useRef<string | null>(null)
   const fastPollUntil = useRef(0)
   const pollNow = useRef<(() => void) | null>(null)
+  const publishLeadMs = useRef(0)
   const isHost = party?.hostUserId === tokens.userId
     && party.hostClientId === getPartyClientId()
 
-  const follow = useCallback((state: PartyState) => {
+  const follow = useCallback((state: PartyState, networkLagMs = 0) => {
     if (!state.songId) return
     const song = live.current.songLookup(state.songId)
     if (!song) return
@@ -125,19 +131,26 @@ export function useParty({
       position: state.positionSeconds,
       isPlaying: state.isPlaying,
       // The host keeps playing while the snapshot travels and this client
-      // loads the stream, so the followers extrapolate from this moment.
-      receivedAt: Date.now(),
+      // loads the stream, so the followers extrapolate from this moment. The
+      // snapshot position was taken when the server answered, so subtract the
+      // estimated download leg from the receive time to catch up by it.
+      receivedAt: Date.now() - Math.min(MAX_LATENCY_COMPENSATION_MS, Math.max(0, networkLagMs)),
     })
   }, [])
 
   // Restore an active party after a reload or in a second tab.
   useEffect(() => {
     let active = true
-    void withAccessToken((token) => getCurrentParty(token))
+    let startedAt = 0
+    void withAccessToken((token) => {
+      startedAt = Date.now()
+      return getCurrentParty(token)
+    })
       .then((state) => {
+        const rtt = Date.now() - startedAt
         if (!active || !state) return
         setParty(state)
-        if (state.hostClientId !== getPartyClientId()) follow(state)
+        if (state.hostClientId !== getPartyClientId()) follow(state, rtt / 2)
       })
       .catch(() => undefined)
     return () => {
@@ -155,7 +168,12 @@ export function useParty({
 
     const tick = async () => {
       try {
-        const state = await withAccessToken((token) => getParty(token, partyId))
+        let startedAt = 0
+        const state = await withAccessToken((token) => {
+          startedAt = Date.now()
+          return getParty(token, partyId)
+        })
+        const rtt = Date.now() - startedAt
         if (!active) return
         setParty(state)
 
@@ -184,7 +202,7 @@ export function useParty({
               acknowledgePartyCommand(token, state.id, command.id)).catch(() => undefined)
           }
         } else {
-          follow(state)
+          follow(state, rtt / 2)
         }
       } catch (caught) {
         if (!active) return
@@ -233,8 +251,25 @@ export function useParty({
       return
     }
     try {
-      const state = await withAccessToken((token) =>
-        updatePartyPlayback(token, current.id, live.current.getSnapshot()))
+      let startedAt = 0
+      const state = await withAccessToken((token) => {
+        const snapshot = live.current.getSnapshot()
+        const leadMs = snapshot.isPlaying
+          ? Math.min(MAX_LATENCY_COMPENSATION_MS, publishLeadMs.current)
+          : 0
+        const update = leadMs > 0
+          ? { ...snapshot, positionSeconds: snapshot.positionSeconds + leadMs / 1000 }
+          : snapshot
+        startedAt = Date.now()
+        return updatePartyPlayback(token, current.id, update)
+      })
+      const rtt = Date.now() - startedAt
+      if (rtt >= 0 && rtt < 2_000) {
+        const oneWay = Math.min(MAX_LATENCY_COMPENSATION_MS, rtt / 2)
+        publishLeadMs.current = publishLeadMs.current === 0
+          ? oneWay
+          : publishLeadMs.current * 0.7 + oneWay * 0.3
+      }
       setParty(state)
     } catch (caught) {
       if (caught instanceof ApiError && (caught.status === 404 || caught.status === 400)) {
@@ -270,9 +305,14 @@ export function useParty({
     setError('')
     setNotice('')
     try {
-      const state = await withAccessToken((token) => joinParty(token, code.trim()))
+      let startedAt = 0
+      const state = await withAccessToken((token) => {
+        startedAt = Date.now()
+        return joinParty(token, code.trim())
+      })
+      const rtt = Date.now() - startedAt
       setParty(state)
-      if (state.hostClientId !== getPartyClientId()) follow(state)
+      if (state.hostClientId !== getPartyClientId()) follow(state, rtt / 2)
     } catch (caught) {
       setError(partyErrorMessage(caught, 'Could not join that party.'))
     } finally {

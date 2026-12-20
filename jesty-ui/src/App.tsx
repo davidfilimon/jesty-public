@@ -1734,6 +1734,9 @@ function LibraryScreen({
   // sheet reload each other immediately instead of waiting for the poll.
   const [messageRevision, setMessageRevision] = useState(0)
   const [showParty, setShowParty] = useState(false)
+  // Host seeks are not React state changes in the player, so bump this to
+  // publish the new position immediately instead of waiting for the heartbeat.
+  const [partySeekRevision, setPartySeekRevision] = useState(0)
   const [albumDialog, setAlbumDialog] = useState<AlbumView | null>(null)
   const [artistDialog, setArtistDialog] = useState<string | null>(null)
   // The song/artist/album/playlist the Share dialog is sending.
@@ -2983,7 +2986,7 @@ function LibraryScreen({
         const expected = follow.position + elapsed
         if (Number.isFinite(expected)
           && Number.isFinite(audio.currentTime)
-          && Math.abs(audio.currentTime - expected) > 0.75) {
+          && Math.abs(audio.currentTime - expected) > 0.35) {
           seekActiveAudio(expected)
         }
         if (follow.isPlaying && audio.paused && !audio.ended) {
@@ -3029,6 +3032,7 @@ function LibraryScreen({
     playbackQueue,
     playbackQueueIndex,
     playbackSource,
+    partySeekRevision,
   ])
 
   // A guest's queue change is a command the host applies automatically, so it
@@ -3271,6 +3275,7 @@ function LibraryScreen({
     audio.currentTime = Math.max(0, time)
     updateTimeline(audio.currentTime)
     scheduleCrossfadeCheck()
+    if (partyIsHost) setPartySeekRevision((value) => value + 1)
   }
 
   function handleAudioDurationChange(audio: HTMLAudioElement) {

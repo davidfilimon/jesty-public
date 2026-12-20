@@ -14,6 +14,7 @@ export default defineConfig(({ mode }) => {
     '/__mini': { target: desktopBridge, changeOrigin: true },
     '/__offline': { target: desktopBridge, changeOrigin: true },
     '/__update': { target: desktopBridge, changeOrigin: true },
+    '/__keybinds': { target: desktopBridge, changeOrigin: true },
   }
 
   return {

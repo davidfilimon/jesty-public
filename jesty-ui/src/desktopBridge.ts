@@ -1,5 +1,14 @@
 interface DesktopBridgeWindow extends Window {
   __JESTY_OFFLINE_TOKEN__?: string
+  __JESTY_DESKTOP__?: boolean
+  __TAURI_INTERNALS__?: unknown
+}
+
+/** True when the UI runs inside the native Tauri shell. */
+export function desktopBridgeAvailable(): boolean {
+  if (typeof window === 'undefined') return false
+  const target = window as DesktopBridgeWindow
+  return target.__JESTY_DESKTOP__ === true || '__TAURI_INTERNALS__' in window
 }
 
 /** The per-launch secret injected only into the Tauri webview. */

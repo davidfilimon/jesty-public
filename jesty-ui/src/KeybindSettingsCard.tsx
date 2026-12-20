@@ -4,6 +4,7 @@ import {
   keybindActions,
   keybindLabel,
   recordableKeyCode,
+  setDesktopKeybindsSuspended,
   useKeybindSettings,
   type KeybindAction,
 } from './keybinds'
@@ -17,6 +18,14 @@ export function KeybindSettingsCard() {
   const [settings, update] = useKeybindSettings()
   const [recording, setRecording] = useState<KeybindAction | null>(null)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!recording) return
+    void setDesktopKeybindsSuspended(true)
+    return () => {
+      void setDesktopKeybindsSuspended(false)
+    }
+  }, [recording])
 
   useEffect(() => {
     if (!recording) return
@@ -69,8 +78,9 @@ export function KeybindSettingsCard() {
       <div className="playback-settings__intro">
         <h2 id="keybind-settings-heading">Keyboard shortcuts</h2>
         <p>
-          Control playback from anywhere in the app. These shortcuts work only in
-          the Jesty desktop app and are saved on this computer.
+          Control playback even when Jesty is in the background or minimized.
+          These shortcuts work in the Jesty desktop app while it is running and
+          are saved on this computer.
         </p>
       </div>
       <div className="keybind-list">

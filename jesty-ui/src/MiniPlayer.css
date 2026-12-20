@@ -361,6 +361,22 @@ html[data-mini='true'][data-theme='light'] {
   background: var(--surface, #1c1c20);
 }
 
+/* Near the bottom of the screen the window grows upward and the panel sits
+   above the player bar, which keeps the controls in their original place. */
+.mini-player[data-panel-placement='up'] .mini-panel {
+  order: 1;
+  border-top: 0;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.075));
+}
+
+.mini-player[data-panel-placement='up'] .mini-header {
+  order: 2;
+}
+
+.mini-player[data-panel-placement='up'] .mini-now {
+  order: 3;
+}
+
 .mini-panel__content {
   flex: 1;
   min-height: 0;

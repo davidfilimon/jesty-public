@@ -129,7 +129,22 @@ If the key is ever regenerated, update both the config and the secret.
   place, and remembers its position in `mini-player.json` in the app config
   directory. Playback state is synced with the main window over a same-origin
   `BroadcastChannel`; queue search, listening-party controls and lyrics are
-  available from its compact panels.
+  available from its compact panels. Panels open below the player when there is
+  room, and otherwise open upward so the bar stays on screen near the bottom.
+- Playback shortcuts are registered as native global shortcuts through
+  `tauri-plugin-global-shortcut`, so they work while Jesty is in the background
+  or hidden in the tray. Profile → Keybinds saves them in local storage and
+  POSTs them to the shell over the token-protected `/__keybinds/*` bridge;
+  recording a new key temporarily unregisters them so the key reaches the
+  settings card. On Linux global shortcuts use X11/XWayland; on macOS function
+  keys may need Fn or different bindings if the system reserves them for media.
+- Discord Rich Presence talks only to the local Discord desktop client over its
+  IPC socket when **Show what I'm listening to on Discord** is enabled in
+  Profile → Playback. It publishes a Listening activity with the track title,
+  artist, album and playback timestamps; it does not use Discord OAuth. On
+  Linux/macOS the socket is looked up in `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`,
+  `TEMP` and `/tmp` (including Flatpak and Snap paths), and on Windows in
+  `\\.\pipe\discord-ipc-*`.
 - On Windows the taskbar thumbnail toolbar also shows the current track's title
   and artist as the window title/tooltip above the previous/play/next buttons.
 - On macOS the shell also registers the `nextTrack` and `previousTrack` media

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-*Last updated: 2026-12-16*
+*Last updated: 2026-12-20*
 
 Jesty is self-hosted, open-source software. The project author does **not** operate a
 central Jesty server, does **not** collect personal data, and does **not** include
@@ -35,6 +35,7 @@ services:
 | **ListenBrainz** (`api.listenbrainz.org`) | Server (opt-in) | Scrobble plays only when a listener saves their own ListenBrainz token | Track metadata, play timestamp, and the user's ListenBrainz token |
 | **Apple Push Notification service (APNs)** | Server (opt-in) | Deliver iOS notifications only when the server operator configures an Apple APNs key | Device push token and notification text |
 | **Cloudflare Tunnel / Tailscale** | Server (opt-in) | Remote access only if enabled by the server operator | Traffic routed through the tunnel configured by the operator |
+| **Discord desktop client (local IPC)** | Desktop (only when **Show what I'm listening to on Discord** is enabled) | Show the currently playing track as Discord Rich Presence | Track title, artist, album, playback position and duration; Discord may display this status to your Discord friends |
 
 ## Device permissions
 

@@ -110,6 +110,9 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 - **Audio** — offline loudness analysis (EBU R128-style LUFS) for ReplayGain-style
   normalisation, tempo/mood/timbre features for recommendations, synced lyrics,
   ListenBrainz scrobbling.
+- **Desktop extras** — a tray app with a mini player, configurable global keyboard
+  shortcuts that work even when Jesty is in the background, and optional Discord
+  Rich Presence showing what you are listening to.
 - **Admin** — stats, live logs, console, invites, server updates, tunnel setup.
 
 ## Clients
@@ -117,7 +120,7 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 | Client | Stack | Highlights |
 | --- | --- | --- |
 | **Web UI** | React 19, TypeScript, Vite | Served directly by the server in Docker; responsive phone layout; full library, Home, playlists, radio, parties, messages, profile |
-| **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
+| **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, mini player, global keyboard shortcuts, Discord Rich Presence, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
 | **iOS** | SwiftUI (iOS 17+) | Background audio, lock-screen controls, AirPlay route picker, overlapping crossfade, offline downloads, queue persistence, synced lyrics, APNs push notifications, in-app account deletion (CarPlay ready once Apple approves the entitlement); see [`jesty-ios/README.md`](jesty-ios/README.md) |
 | **Android** | Kotlin + Jetpack Compose | iOS-parity flows: Home filters/album shelf, artist/album/similar pages, playlist members, cover upload and M3U/PLS/CSV/JSON import/export, library sort/liked/account search, Friends/Messages, listening parties, shared playlists, overlapping crossfade, offline sync and queued plays, synced lyrics, QR pairing, admin library tools, account deletion, radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
 
@@ -167,7 +170,7 @@ flowchart LR
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability privately |
 | [`PRIVACY.md`](PRIVACY.md) | Data handling, local storage and external requests |
 | [`jesty-server/README.md`](jesty-server/README.md) | Installer, Docker dev services, HTTPS/tunnels, API reference, backups, admin panel |
-| [`jesty-desktop/README.md`](jesty-desktop/README.md) | Desktop build, tray and update channel |
+| [`jesty-desktop/README.md`](jesty-desktop/README.md) | Desktop build, tray, shortcuts, Discord presence and update channel |
 | [`jesty-ios/README.md`](jesty-ios/README.md) | XcodeGen project, simulator/device build, AirPlay, crossfade, CarPlay notes |
 | [`jesty-android/README.md`](jesty-android/README.md) | Gradle/Compose build, signing, in-app updates |
 | [`tools/evaluate/README.md`](tools/evaluate/README.md) | Offline/online recommender evaluation |

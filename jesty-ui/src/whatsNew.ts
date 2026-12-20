@@ -10,24 +10,24 @@ export interface WhatsNewFeature {
 /** Shown once per installed client version after an update. */
 export const whatsNewFeatures: WhatsNewFeature[] = [
   {
-    icon: 'queue',
-    title: 'Mini player on desktop',
-    detail: 'Keep Jesty above your apps with its own small window: artwork, queue, lyrics, listening party and volume. Press F6 to show or hide it.',
+    icon: 'music',
+    title: 'Show your music on Discord',
+    detail: 'Desktop can now show what you are listening to on Discord, with track, artist and progress. Toggle it in Playback settings.',
   },
   {
     icon: 'keyboard',
-    title: 'Your own shortcuts',
-    detail: 'Pick keys for play/pause, next, previous and volume in Settings, with 2% volume steps you can hold down.',
+    title: 'Shortcuts that work everywhere',
+    detail: 'Your playback shortcuts now work even when Jesty is in the background or minimized, and the mini player panels flip upward near the bottom of the screen.',
   },
   {
-    icon: 'trash',
-    title: 'Library edits that stick',
-    detail: 'Scans and metadata lookups no longer block or overwrite saving edits and deleting songs.',
+    icon: 'party',
+    title: 'Listening parties in sync',
+    detail: 'Network delay compensation keeps guests closer to the host when a party starts, seeks or skips.',
   },
   {
-    icon: 'sparkles',
-    title: 'Recommendations that learn your mood',
-    detail: 'Jesty follows what you play now, keeps scenes like Romanian and Latin together, and never brings back hidden artists.',
+    icon: 'search',
+    title: 'Smoother Home on iPhone',
+    detail: 'Home search now runs off the main thread, so typing and scrolling stay responsive.',
   },
 ]
 

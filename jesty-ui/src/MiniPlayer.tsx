@@ -15,6 +15,7 @@ import { JestyLogo } from './Logo'
 import { coverKeys, getCachedCover, loadSongCover } from './coverCache'
 import type { Song } from './api'
 import { parseLrc, type LyricLine } from './lrc'
+import { SwipeableSongRow } from './SongSwipe'
 import { useKeybindSettings } from './keybinds'
 import {
   emptyMiniPlaybackState,
@@ -881,29 +882,19 @@ export default function MiniPlayer() {
                   ) : results.length === 0 ? (
                     <p className="mini-empty">No songs found.</p>
                   ) : results.map((song) => (
-                    <div className="mini-result" key={song.id}>
-                      <MiniSongCover song={song} accessToken={state.accessToken} />
-                      <span className="mini-result__text" title={searchSongLabel(song)}>
-                        <strong>{song.title}</strong>
-                        <small>{song.artist || 'Unknown artist'}</small>
-                      </span>
-                      <button
-                        className="mini-result__action"
-                        type="button"
-                        title="Play next"
-                        onClick={() => send({ type: 'playNext', songId: song.id })}
-                      >
-                        Next
-                      </button>
-                      <button
-                        className="mini-result__action"
-                        type="button"
-                        title="Add to queue"
-                        onClick={() => send({ type: 'addToQueue', songId: song.id })}
-                      >
-                        + Queue
-                      </button>
-                    </div>
+                    <SwipeableSongRow
+                      key={song.id}
+                      onQueue={() => send({ type: 'addToQueue', songId: song.id })}
+                      onNext={() => send({ type: 'playNext', songId: song.id })}
+                    >
+                      <div className="mini-result">
+                        <MiniSongCover song={song} accessToken={state.accessToken} />
+                        <span className="mini-result__text" title={searchSongLabel(song)}>
+                          <strong>{song.title}</strong>
+                          <small>{song.artist || 'Unknown artist'}</small>
+                        </span>
+                      </div>
+                    </SwipeableSongRow>
                   ))}
                 </div>
               )}

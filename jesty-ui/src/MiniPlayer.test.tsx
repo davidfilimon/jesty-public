@@ -161,5 +161,32 @@ describe('MiniPlayer', () => {
       } as MessageEvent)
     })
     expect(screen.getAllByText('Quiet Orbit').length).toBeGreaterThan(1)
+
+    const resultRow = screen.getAllByText('Quiet Orbit')
+      .find((node) => node.closest('.mini-result'))
+      ?.closest('.mini-result')
+    expect(resultRow).toBeTruthy()
+
+    fireEvent.pointerDown(resultRow as Element, {
+      pointerId: 1, pointerType: 'mouse', button: 0, clientX: 100, clientY: 100,
+    })
+    fireEvent.pointerMove(resultRow as Element, {
+      pointerId: 1, pointerType: 'mouse', clientX: 190, clientY: 100,
+    })
+    fireEvent.pointerUp(resultRow as Element, {
+      pointerId: 1, pointerType: 'mouse', clientX: 190, clientY: 100,
+    })
+    expect(channel?.sent).toContainEqual({ type: 'addToQueue', songId: 'song-2' })
+
+    fireEvent.pointerDown(resultRow as Element, {
+      pointerId: 2, pointerType: 'mouse', button: 0, clientX: 100, clientY: 100,
+    })
+    fireEvent.pointerMove(resultRow as Element, {
+      pointerId: 2, pointerType: 'mouse', clientX: 10, clientY: 100,
+    })
+    fireEvent.pointerUp(resultRow as Element, {
+      pointerId: 2, pointerType: 'mouse', clientX: 10, clientY: 100,
+    })
+    expect(channel?.sent).toContainEqual({ type: 'playNext', songId: 'song-2' })
   })
 })

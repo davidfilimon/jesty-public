@@ -372,20 +372,11 @@ builder.Services
                     && segments[0] == "api"
                     && segments[1] == "songs"
                     && Guid.TryParse(segments[2], out var songId)
-                    && segments[3] is "stream" or "artwork" or "cover-public")
+                    && segments[3] is "stream" or "artwork")
                 {
-                    if (segments[3] == "cover-public")
-                    {
-                        // Discord's media proxy cannot send a session, so the public cover
-                        // route accepts a signed song-scoped cover token in the query string.
-                        if (context.Request.Query.TryGetValue("token", out var coverToken))
-                        {
-                            context.Token = coverToken.ToString();
-                        }
-                    }
                     // The cookie is used when the UI is served from the same site as the API;
                     // the song-scoped ticket in the query string covers a UI talking to another server.
-                    else if (context.Request.Cookies.TryGetValue(
+                    if (context.Request.Cookies.TryGetValue(
                             PlaybackTokenService.CookieName(songId),
                             out var token))
                     {
@@ -422,9 +413,6 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("MediaStream", policy => policy
         .RequireAuthenticatedUser()
         .RequireClaim("scope", PlaybackTokenService.StreamScope));
-    options.AddPolicy("MediaCover", policy => policy
-        .RequireAuthenticatedUser()
-        .RequireClaim("scope", PlaybackTokenService.CoverScope));
 
     if (authenticationEnabled)
     {
@@ -2110,28 +2098,25 @@ app.MapGet("/api/songs/{id:guid}/cover-url", async (
     }
 
     context.Response.Headers.CacheControl = "no-store";
-    var url = await coverUrls.ResolveForDiscordAsync(
-        userId.Value,
-        context,
-        song,
-        cancellationToken);
+    var url = await coverUrls.ResolveForDiscordAsync(context, song, cancellationToken);
     return Results.Ok(new { url });
 }).RequireAuthorization("UserAccess");
 
-// The cover URL handed to Discord, authenticated with the song-scoped cover
-// ticket instead of a session so Discord's media proxy can fetch it.
+// The cover URL handed to Discord, authenticated with a compact signed song
+// token instead of a session so Discord's media proxy can fetch it while the
+// URL stays below Discord's 256-character asset limit.
 app.MapGet("/api/songs/{id:guid}/cover-public", async (
     Guid id,
-    ClaimsPrincipal user,
     HttpContext context,
     MusicDbContext database,
+    PlaybackTokenService coverTokens,
     ILogger<Program> logger,
     CancellationToken cancellationToken) =>
 {
-    if (!Guid.TryParse(user.FindFirst("song_id")?.Value, out var ticketSongId)
-        || ticketSongId != id)
+    var token = context.Request.Query["token"].ToString();
+    if (!coverTokens.ValidateCoverTicket(token, id))
     {
-        return Results.Forbid();
+        return Results.Unauthorized();
     }
 
     var song = await database.Songs
@@ -2145,7 +2130,7 @@ app.MapGet("/api/songs/{id:guid}/cover-public", async (
     var stored = await ServeStoredCoverAsync(
         id, database, context, cancellationToken, publicCache: true);
     return stored ?? ServeEmbeddedCover(song, logger, context, publicCache: true);
-}).RequireAuthorization("MediaCover").RequireRateLimiting("sync");
+}).AllowAnonymous().RequireRateLimiting("sync");
 
 app.MapGet("/api/songs/{id:guid}/lyrics", async (
     Guid id,

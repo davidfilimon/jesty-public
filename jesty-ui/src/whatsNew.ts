@@ -17,7 +17,7 @@ export const whatsNewFeatures: WhatsNewFeature[] = [
   {
     icon: 'keyboard',
     title: 'Shortcuts that work everywhere',
-    detail: 'Your playback shortcuts now work even when Jesty is in the background or minimized, and the mini player panels flip upward near the bottom of the screen.',
+    detail: 'Use key combinations or your media buttons from anywhere, and the mini player now closes its volume bar when you click outside it.',
   },
   {
     icon: 'party',

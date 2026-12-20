@@ -331,7 +331,7 @@ public sealed class UserLibraryServiceTests
     }
 
     [Fact]
-    public void CoverTicket_IsSignedAndLimitedToOneSong()
+    public void CoverTicket_IsCompactSignedAndLimitedToOneSong()
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -341,30 +341,31 @@ public sealed class UserLibraryServiceTests
                 ["Jwt:Audience"] = "jesty-test-clients"
             })
             .Build();
-        var service = new PlaybackTokenService(configuration);
-        var userId = Guid.NewGuid();
+        var clock = new MutableClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var service = new PlaybackTokenService(configuration, clock);
         var songId = Guid.NewGuid();
 
-        var token = service.CreateCoverTicket(userId, songId);
-        var handler = new JwtSecurityTokenHandler();
-        var principal = handler.ValidateToken(
-            token,
-            new TokenValidationParameters
-            {
-                ValidateIssuerSigningKey = true,
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)),
-                ValidateIssuer = true,
-                ValidIssuer = "jesty-tests",
-                ValidateAudience = true,
-                ValidAudience = "jesty-test-clients",
-                ValidateLifetime = true,
-                ClockSkew = TimeSpan.Zero
-            },
-            out _);
+        var token = service.CreateCoverTicket(songId);
 
-        Assert.Equal(userId.ToString(), principal.FindFirst(ClaimTypes.NameIdentifier)?.Value);
-        Assert.Equal(PlaybackTokenService.CoverScope, principal.FindFirst("scope")?.Value);
-        Assert.Equal(songId.ToString(), principal.FindFirst("song_id")?.Value);
+        // The token sits in a URL that Discord caps at 256 characters.
+        Assert.True(token.Length < 80);
+        Assert.True(service.ValidateCoverTicket(token, songId));
+        Assert.False(service.ValidateCoverTicket(token, Guid.NewGuid()));
+        Assert.False(service.ValidateCoverTicket(token + "x", songId));
+        Assert.False(service.ValidateCoverTicket("not-a-token", songId));
+        Assert.False(service.ValidateCoverTicket(null, songId));
+
+        clock.Advance(TimeSpan.FromDays(8));
+        Assert.False(service.ValidateCoverTicket(token, songId));
+    }
+
+    private sealed class MutableClock(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset now = start;
+
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public void Advance(TimeSpan amount) => now += amount;
     }
 
     private static MusicDbContext CreateDatabase() =>

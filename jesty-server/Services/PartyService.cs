@@ -56,6 +56,11 @@ public sealed class PartyService(TimeProvider clock)
     private const int MaxPendingCommands = 30;
     private const int MaxPartyNameLength = 200;
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromHours(8);
+    // Guests poll every half second while a party is open. A guest that stopped
+    // polling (the app was closed or crashed, or an old client left without a
+    // DELETE) must not keep blocking a server update forever.
+    private static readonly TimeSpan MemberTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan HostTimeout = TimeSpan.FromMinutes(2);
     private const string CodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     // Well-known codes are easier to read out loud without 0/O and 1/I.
@@ -71,6 +76,7 @@ public sealed class PartyService(TimeProvider clock)
         lock (_membershipGate)
         {
             Prune();
+            var now = clock.GetUtcNow();
 
             // Creating twice from an old tab should return the same party instead of
             // leaving the first one unreachable.
@@ -79,11 +85,15 @@ public sealed class PartyService(TimeProvider clock)
             {
                 lock (existing.Gate)
                 {
+                    if (existing.Members.TryGetValue(userId, out var existingMember))
+                    {
+                        existingMember.LastSeenAt = now;
+                    }
+
                     return SnapshotLocked(existing);
                 }
             }
 
-            var now = clock.GetUtcNow();
             var party = new Party(Guid.NewGuid(), NewCode(), userId, username, clientId, now);
             party.Members[userId] = new Member(userId, username, true, hasAvatar, now);
             parties[party.Id] = party;
@@ -124,6 +134,11 @@ public sealed class PartyService(TimeProvider clock)
                             return null;
                         }
 
+                        if (current.Members.TryGetValue(userId, out var currentMember))
+                        {
+                            currentMember.LastSeenAt = clock.GetUtcNow();
+                        }
+
                         return SnapshotLocked(current);
                     }
                 }
@@ -147,15 +162,20 @@ public sealed class PartyService(TimeProvider clock)
                     return null;
                 }
 
-                if (!party.Members.ContainsKey(userId))
+                var now = clock.GetUtcNow();
+                if (party.Members.TryGetValue(userId, out var member))
+                {
+                    member.LastSeenAt = now;
+                }
+                else
                 {
                     party.Members[userId] = new Member(
                         userId,
                         username,
                         false,
                         hasAvatar,
-                        clock.GetUtcNow());
-                    party.UpdatedAt = clock.GetUtcNow();
+                        now);
+                    party.UpdatedAt = now;
                 }
 
                 return SnapshotLocked(party);
@@ -216,7 +236,17 @@ public sealed class PartyService(TimeProvider clock)
 
             lock (party.Gate)
             {
-                return party.Ended ? null : SnapshotLocked(party);
+                if (party.Ended)
+                {
+                    return null;
+                }
+
+                if (party.Members.TryGetValue(userId, out var member))
+                {
+                    member.LastSeenAt = clock.GetUtcNow();
+                }
+
+                return SnapshotLocked(party);
             }
         }
     }
@@ -250,6 +280,7 @@ public sealed class PartyService(TimeProvider clock)
     {
         lock (_membershipGate)
         {
+            Prune();
             if (!parties.TryGetValue(partyId, out var party))
             {
                 return null;
@@ -257,9 +288,14 @@ public sealed class PartyService(TimeProvider clock)
 
             lock (party.Gate)
             {
-                return party.Ended || !party.Members.ContainsKey(userId)
-                    ? null
-                    : SnapshotLocked(party);
+                if (party.Ended
+                    || !party.Members.TryGetValue(userId, out var member))
+                {
+                    return null;
+                }
+
+                member.LastSeenAt = clock.GetUtcNow();
+                return SnapshotLocked(party);
             }
         }
     }
@@ -332,6 +368,11 @@ public sealed class PartyService(TimeProvider clock)
             }
 
             var now = clock.GetUtcNow();
+            if (party.Members.TryGetValue(userId, out var hostMember))
+            {
+                hostMember.LastSeenAt = now;
+            }
+
             if (party.SongId != update.SongId)
             {
                 party.SongId = update.SongId;
@@ -427,6 +468,7 @@ public sealed class PartyService(TimeProvider clock)
                 return null;
             }
 
+            member.LastSeenAt = clock.GetUtcNow();
             if (party.Requests.Count >= MaxPendingRequests)
             {
                 party.Requests.RemoveAt(0);
@@ -471,6 +513,11 @@ public sealed class PartyService(TimeProvider clock)
             {
                 error = "Only the host can apply requests.";
                 return null;
+            }
+
+            if (party.Members.TryGetValue(userId, out var hostMember))
+            {
+                hostMember.LastSeenAt = clock.GetUtcNow();
             }
 
             party.Requests.RemoveAll(request => request.Id == requestId);
@@ -548,6 +595,7 @@ public sealed class PartyService(TimeProvider clock)
                 return null;
             }
 
+            member.LastSeenAt = clock.GetUtcNow();
             if (party.Commands.Count >= MaxPendingCommands)
             {
                 party.Commands.RemoveAt(0);
@@ -636,6 +684,11 @@ public sealed class PartyService(TimeProvider clock)
                 return null;
             }
 
+            if (party.Members.TryGetValue(userId, out var hostMember))
+            {
+                hostMember.LastSeenAt = clock.GetUtcNow();
+            }
+
             party.Commands.RemoveAll(command => command.Id == commandId);
             party.UpdatedAt = clock.GetUtcNow();
             return SnapshotLocked(party);
@@ -668,7 +721,17 @@ public sealed class PartyService(TimeProvider clock)
                 bool stale;
                 lock (party.Gate)
                 {
-                    stale = now - party.UpdatedAt > IdleTimeout;
+                    foreach (var member in party.Members.Values
+                        .Where(member => !member.IsHost
+                            && now - member.LastSeenAt > MemberTimeout)
+                        .ToArray())
+                    {
+                        party.Members.Remove(member.UserId);
+                    }
+
+                    var hostStale = !party.Members.TryGetValue(party.HostUserId, out var host)
+                        || now - host.LastSeenAt > HostTimeout;
+                    stale = hostStale || now - party.UpdatedAt > IdleTimeout;
                     if (stale)
                     {
                         party.Ended = true;
@@ -799,12 +862,20 @@ public sealed class PartyService(TimeProvider clock)
         public bool Ended { get; set; }
     }
 
-    private sealed record Member(
-        Guid UserId,
-        string Username,
-        bool IsHost,
-        bool HasAvatar,
-        DateTimeOffset JoinedAt);
+    private sealed class Member(
+        Guid userId,
+        string username,
+        bool isHost,
+        bool hasAvatar,
+        DateTimeOffset joinedAt)
+    {
+        public Guid UserId { get; } = userId;
+        public string Username { get; } = username;
+        public bool IsHost { get; } = isHost;
+        public bool HasAvatar { get; } = hasAvatar;
+        public DateTimeOffset JoinedAt { get; } = joinedAt;
+        public DateTimeOffset LastSeenAt { get; set; } = joinedAt;
+    }
 
     private sealed record Request(
         Guid Id,

@@ -281,6 +281,57 @@ public sealed class PartyServiceTests
         Assert.False(parties.HasActiveListeners());
     }
 
+    [Fact]
+    public void StaleGuestsStopBlockingUpdatesAndAreDropped()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+        Assert.NotNull(parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _));
+        Assert.True(parties.HasActiveListeners());
+
+        // The host keeps publishing, but the guest disappeared without sending
+        // DELETE (the old client bug, a crash or a closed app).
+        for (var tick = 0; tick < 7; tick++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.NotNull(parties.UpdateState(
+                created.Id,
+                hostId,
+                "host-client",
+                new PartyPlaybackUpdate(null, null, null, null, 10 + tick, true),
+                out _));
+        }
+
+        Assert.False(parties.HasActiveListeners());
+        var hostOnly = parties.Get(created.Id, hostId);
+        Assert.NotNull(hostOnly);
+        Assert.Single(hostOnly!.Members);
+        Assert.Equal(hostId, hostOnly.Members[0].UserId);
+    }
+
+    [Fact]
+    public void StaleHostEndsThePartyAndFreesItsGuests()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+        Assert.NotNull(parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _));
+
+        clock.Advance(TimeSpan.FromMinutes(3));
+
+        Assert.False(parties.HasActiveListeners());
+        Assert.Null(parties.Get(created.Id, guestId));
+        Assert.Null(parties.GetCurrent(hostId));
+        Assert.NotNull(parties.Create(guestId, "ana", hasAvatar: false, "guest-client"));
+    }
+
     private sealed class TestClock(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset now = start;

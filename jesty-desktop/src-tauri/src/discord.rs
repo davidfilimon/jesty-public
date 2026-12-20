@@ -246,6 +246,7 @@ fn run_worker() {
     let mut client: Option<IpcSocket> = None;
     let mut published: Option<PublishedActivity> = None;
     let mut last_connect_attempt: Option<Instant> = None;
+    let mut rejected_cover: Option<String> = None;
 
     loop {
         let (snapshot, shutting_down) = {
@@ -338,14 +339,32 @@ fn run_worker() {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs_f64();
-        let next = desired_activity(&snapshot, now_secs);
+        let mut next = desired_activity(&snapshot, now_secs);
+        if rejected_cover.as_deref() == Some(next.cover_url.as_str()) {
+            next.cover_url.clear();
+        }
 
         if should_publish(published.as_ref(), &next) {
             match send_set_activity(conn, &next) {
                 Ok(()) => published = Some(next),
                 Err(_) => {
-                    client = None;
-                    published = None;
+                    if next.cover_url.is_empty() {
+                        client = None;
+                        published = None;
+                    } else {
+                        // An external cover can still be refused (slow CDN, bad
+                        // image). Keep the activity alive with the app icon.
+                        rejected_cover = Some(next.cover_url.clone());
+                        let mut fallback = next;
+                        fallback.cover_url.clear();
+                        match send_set_activity(conn, &fallback) {
+                            Ok(()) => published = Some(fallback),
+                            Err(_) => {
+                                client = None;
+                                published = None;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -398,7 +417,13 @@ fn desired_activity(snapshot: &DiscordSnapshot, now_secs: f64) -> PublishedActiv
 
 fn normalize_cover_url(value: &str) -> String {
     let trimmed = value.trim();
-    if trimmed.len() <= 1024 && trimmed.starts_with("https://") {
+    // Discord rejects the whole SET_ACTIVITY with an ERROR for asset URLs over
+    // 256 characters, which made Rich Presence disappear instead of falling
+    // back to the app icon.
+    if trimmed.len() <= 256
+        && trimmed.starts_with("https://")
+        && trimmed.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+    {
         trimmed.to_string()
     } else {
         String::new()
@@ -430,12 +455,10 @@ fn build_activity_payload(activity: &PublishedActivity) -> Value {
     body.insert("details".to_string(), json!(details));
     if let Some(state_text) = state {
         body.insert("state".to_string(), json!(state_text));
-        body.insert("status_display_type".to_string(), json!(1)); // Listening to <artist>
-    } else {
-        // Without an artist, the status line should show the title instead of
-        // the application name.
-        body.insert("status_display_type".to_string(), json!(2)); // Listening to <title>
     }
+    // Show the song title in the compact status line; the artist stays on the
+    // activity card's second line.
+    body.insert("status_display_type".to_string(), json!(2)); // Listening to <title>
     body.insert("timestamps".to_string(), timestamps);
     body.insert(
         "assets".to_string(),
@@ -673,7 +696,7 @@ mod tests {
         let payload = build_activity_payload(&activity);
         assert_eq!(payload["cmd"], "SET_ACTIVITY");
         assert_eq!(payload["args"]["activity"]["type"], 2);
-        assert_eq!(payload["args"]["activity"]["status_display_type"], 1);
+        assert_eq!(payload["args"]["activity"]["status_display_type"], 2);
         assert_eq!(payload["args"]["activity"]["details"], "CIRCUS MAXIMUS");
         assert_eq!(
             payload["args"]["activity"]["state"],
@@ -720,6 +743,13 @@ mod tests {
         );
         assert_eq!(normalize_cover_url("http://example.com/a.jpg"), "");
         assert_eq!(normalize_cover_url("javascript:alert(1)"), "");
+        let prefix = "https://cdn.example.com/";
+        let longest = format!("{prefix}{}", "a".repeat(256 - prefix.len()));
+        assert_eq!(longest.len(), 256);
+        assert_eq!(normalize_cover_url(&longest), longest);
+        let too_long = format!("{prefix}{}", "a".repeat(257 - prefix.len()));
+        assert_eq!(too_long.len(), 257);
+        assert_eq!(normalize_cover_url(&too_long), "");
     }
 
     #[test]

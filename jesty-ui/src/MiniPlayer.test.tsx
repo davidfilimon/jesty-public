@@ -109,6 +109,36 @@ describe('MiniPlayer', () => {
     expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 1 })
   })
 
+  it('closes the volume popover on outside clicks, the volume icon and window blur', () => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    render(<MiniPlayer />)
+    emit({})
+
+    const volumeButton = screen.getByRole('button', { name: 'Volume' })
+    fireEvent.click(volumeButton)
+    expect(screen.getByRole('slider', { name: 'Volume' })).toBeTruthy()
+
+    // Clicking the SVG icon inside the volume button must toggle it closed,
+    // not close on pointerdown and reopen on click.
+    const icon = volumeButton.querySelector('svg')
+    expect(icon).toBeTruthy()
+    fireEvent.pointerDown(icon as Element, { pointerId: 1 })
+    fireEvent.click(volumeButton)
+    expect(screen.queryByRole('slider', { name: 'Volume' })).toBeNull()
+
+    fireEvent.click(volumeButton)
+    expect(screen.getByRole('slider', { name: 'Volume' })).toBeTruthy()
+    fireEvent.pointerDown(document.body, { pointerId: 2 })
+    expect(screen.queryByRole('slider', { name: 'Volume' })).toBeNull()
+
+    fireEvent.click(volumeButton)
+    expect(screen.getByRole('slider', { name: 'Volume' })).toBeTruthy()
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    expect(screen.queryByRole('slider', { name: 'Volume' })).toBeNull()
+  })
+
   it('flips the panel above the controls when the shell reports upward placement', async () => {
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
     ;(window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ = true

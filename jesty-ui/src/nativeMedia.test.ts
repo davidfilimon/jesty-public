@@ -45,11 +45,11 @@ describe('nativeMedia', () => {
     syncNativeMediaState(payload)
     expect(fetchSpy).toHaveBeenCalledWith(
       '/__media/state',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
+      expect.objectContaining({ method: 'POST' }),
     )
+    const firstBody = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body))
+    expect(firstBody).toMatchObject(payload)
+    expect(firstBody.seq).toBeGreaterThan(0)
 
     delete (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__
     fetchSpy.mockClear()
@@ -57,11 +57,11 @@ describe('nativeMedia', () => {
     syncNativeMediaState(payload)
     expect(fetchSpy).toHaveBeenCalledWith(
       '/__media/state',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify(payload),
-      }),
+      expect.objectContaining({ method: 'POST' }),
     )
+    const secondBody = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body))
+    expect(secondBody).toMatchObject(payload)
+    expect(secondBody.seq).toBeGreaterThan(firstBody.seq)
   })
 
   it('sends position frames only in the native shell', () => {
@@ -74,10 +74,10 @@ describe('nativeMedia', () => {
     syncNativeMediaPosition(30, 240)
     expect(fetchSpy).toHaveBeenCalledWith(
       '/__media/state',
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ position: 30, duration: 240 }),
-      }),
+      expect.objectContaining({ method: 'POST' }),
     )
+    const body = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body))
+    expect(body).toMatchObject({ position: 30, duration: 240 })
+    expect(body.seq).toBeGreaterThan(0)
   })
 })

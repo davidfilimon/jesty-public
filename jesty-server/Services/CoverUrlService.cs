@@ -17,8 +17,11 @@ public sealed class CoverUrlService(
     PlaybackTokenService tokens,
     GenreLookupService genres)
 {
+    // Discord rejects SET_ACTIVITY with an ERROR when large_image is longer
+    // than 256 characters, which would make Rich Presence disappear entirely.
+    private const int DiscordAssetUrlMaxLength = 256;
+
     public async Task<string?> ResolveForDiscordAsync(
-        Guid userId,
         HttpContext context,
         Song song,
         CancellationToken cancellationToken)
@@ -30,8 +33,12 @@ public sealed class CoverUrlService(
 
         if (PublicServerBase(context) is { } baseUrl)
         {
-            var ticket = tokens.CreateCoverTicket(userId, song.Id);
-            return $"{baseUrl}/api/songs/{song.Id:D}/cover-public?token={Uri.EscapeDataString(ticket)}";
+            var ticket = tokens.CreateCoverTicket(song.Id);
+            var url = $"{baseUrl}/api/songs/{song.Id:D}/cover-public?token={Uri.EscapeDataString(ticket)}";
+            if (url.Length <= DiscordAssetUrlMaxLength)
+            {
+                return url;
+            }
         }
 
         return await genres.ResolveCoverUrlAsync(song.Id, cancellationToken);
@@ -77,6 +84,7 @@ public sealed class CoverUrlService(
 
     private static bool IsPublicHttpsUrl(string? value) =>
         !string.IsNullOrWhiteSpace(value)
+        && value.Length <= DiscordAssetUrlMaxLength
         && Uri.TryCreate(value, UriKind.Absolute, out var uri)
         && uri.Scheme is "https"
         && IsPublicHost(uri.Host);

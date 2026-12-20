@@ -26,7 +26,8 @@ public sealed record ServerUpdateState(
     bool Available,
     string? CurrentRevision,
     string? LatestRevision,
-    bool UpdateRunning);
+    bool UpdateRunning,
+    bool PartyRunning);
 
 /// <summary>
 /// Checks the git checkout the installer keeps and asks the installed
@@ -146,7 +147,8 @@ public sealed class ServerUpdateService(
                 var dockerCurrent = DockerCurrentRevision();
                 if (dockerCurrent is null)
                 {
-                    return new ServerUpdateState(false, false, null, null, IsRunning);
+                    return new ServerUpdateState(
+                        false, false, null, null, IsRunning, parties.HasActiveListeners());
                 }
 
                 lock (_dockerGate)
@@ -157,17 +159,20 @@ public sealed class ServerUpdateService(
                         cached?.Available ?? false,
                         dockerCurrent,
                         cached?.LatestRevision,
-                        IsRunning);
+                        IsRunning,
+                        parties.HasActiveListeners());
                 }
             }
 
-            return new ServerUpdateState(false, false, null, null, IsRunning);
+            return new ServerUpdateState(
+                false, false, null, null, IsRunning, parties.HasActiveListeners());
         }
 
         var current = await RunGitAsync(source, ["rev-parse", "--short", "HEAD"], cancellationToken);
         if (current.ExitCode != 0)
         {
-            return new ServerUpdateState(false, false, null, null, IsRunning);
+            return new ServerUpdateState(
+                false, false, null, null, IsRunning, parties.HasActiveListeners());
         }
 
         var currentRevision = FirstLine(current.Output);
@@ -178,7 +183,8 @@ public sealed class ServerUpdateService(
             latestRevision is not null && currentRevision != latestRevision,
             currentRevision,
             latestRevision,
-            IsRunning);
+            IsRunning,
+            parties.HasActiveListeners());
     }
 
     public async Task<ServerUpdateStartResult> StartAsync(CancellationToken cancellationToken = default)

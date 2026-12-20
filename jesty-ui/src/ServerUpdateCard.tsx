@@ -60,12 +60,14 @@ export function ServerUpdateCard({
   }, [])
 
   const reportFailure = useCallback((failure: unknown) => {
-    setPhase('unsupported')
     setStatus(null)
     if (failure instanceof ApiError && failure.status === 404) {
+      setPhase('unsupported')
       setError('This server does not offer updates yet. Run scripts/update.sh on it once.')
       return
     }
+    // A temporary network error must leave the check button usable.
+    setPhase('idle')
     setError(failure instanceof Error ? failure.message : 'Could not check for server updates.')
   }, [])
 
@@ -155,6 +157,43 @@ export function ServerUpdateCard({
       active = false
     }
   }, [apply, pollUntilRestarted, reportFailure, withAccessToken])
+
+  // A party can end (or expire) while the card is open. Refresh the cheap local
+  // state until it clears so the update button unlocks without a page reload.
+  useEffect(() => {
+    if (phase !== 'available' || status?.partyRunning !== true) return
+    let active = true
+    let timer: number | undefined
+    const refresh = async () => {
+      timer = undefined
+      try {
+        const state = await withAccessToken((token) => getServerUpdateState(token))
+        if (!active) return
+        setStatus((current) => current
+          ? {
+              ...current,
+              available: state.available,
+              currentRevision: state.currentRevision,
+              latestRevision: state.latestRevision,
+              updateRunning: state.updateRunning,
+              partyRunning: state.partyRunning === true,
+            }
+          : current)
+        if (state.partyRunning === true) {
+          timer = window.setTimeout(() => void refresh(), POLL_INTERVAL_MS)
+        }
+      } catch {
+        if (active) {
+          timer = window.setTimeout(() => void refresh(), POLL_INTERVAL_MS)
+        }
+      }
+    }
+    timer = window.setTimeout(() => void refresh(), POLL_INTERVAL_MS)
+    return () => {
+      active = false
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [phase, status?.partyRunning, withAccessToken])
 
   async function check() {
     stopPolling()

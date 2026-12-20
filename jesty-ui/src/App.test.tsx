@@ -195,6 +195,7 @@ vi.mock('./api', async (importOriginal) => {
       currentRevision: null,
       latestRevision: null,
       updateRunning: false,
+      partyRunning: false,
     }),
     getSongCover: vi.fn(),
     getSongLyrics: vi.fn(),
@@ -1147,7 +1148,7 @@ describe('Jesty UI', () => {
     expect(screen.getByRole('button', { name: 'Check for updates' }).hasAttribute('disabled')).toBe(true)
   })
 
-  it('disables the server update while a listening party has listeners', async () => {
+  it('disables the server update while a listening party has listeners and re-enables it when it ends', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([])
     vi.mocked(getAccountProfile).mockResolvedValue({
@@ -1157,6 +1158,15 @@ describe('Jesty UI', () => {
       role: 'admin',
       hasAvatar: false,
     })
+    let partyRunning = true
+    vi.mocked(getServerUpdateState).mockImplementation(async () => ({
+      supported: true,
+      available: true,
+      currentRevision: 'aaa111',
+      latestRevision: 'bbb222',
+      updateRunning: false,
+      partyRunning,
+    }))
     vi.mocked(getServerUpdate).mockResolvedValue({
       supported: true,
       available: true,
@@ -1176,6 +1186,47 @@ describe('Jesty UI', () => {
 
     expect(await screen.findByText('A listening party is running. Wait for it to end.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Update to bbb222' }).hasAttribute('disabled')).toBe(true)
+
+    partyRunning = false
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Update to bbb222' }).hasAttribute('disabled')).toBe(false)
+    }, { timeout: 5_000 })
+  })
+
+  it('lets the admin retry after a failed server update check', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([])
+    vi.mocked(getAccountProfile).mockResolvedValue({
+      userId: 'user-id',
+      username: 'david',
+      email: 'david@example.com',
+      role: 'admin',
+      hasAvatar: false,
+    })
+    vi.mocked(getServerUpdate)
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce({
+        supported: true,
+        available: true,
+        currentRevision: 'aaa111',
+        latestRevision: 'bbb222',
+        branch: 'main',
+        reason: null,
+        checkedAt: '2026-12-06T12:00:00Z',
+        updateRunning: false,
+        partyRunning: false,
+      })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open profile' }))
+    fireEvent.click(await screen.findByRole('tab', { name: 'Server' }))
+
+    expect(await screen.findByText('Network down')).toBeTruthy()
+    const retry = screen.getByRole('button', { name: 'Check for updates' })
+    expect(retry.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(retry)
+    expect(await screen.findByRole('button', { name: 'Update to bbb222' })).toBeTruthy()
   })
 
   it('watches the server until it comes back after an update', async () => {
@@ -1206,6 +1257,7 @@ describe('Jesty UI', () => {
       currentRevision: 'bbb222',
       latestRevision: 'bbb222',
       updateRunning: false,
+      partyRunning: false,
     })
     vi.mocked(startServerUpdate).mockResolvedValue({ message: 'Jesty is updating and will restart.' })
 

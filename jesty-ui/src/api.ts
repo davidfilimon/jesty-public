@@ -1753,6 +1753,7 @@ export interface ServerUpdateState {
   currentRevision: string | null
   latestRevision: string | null
   updateRunning: boolean
+  partyRunning: boolean
 }
 
 /** Cheap local check (no remote fetch) used while an update is running. */

@@ -314,6 +314,11 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
         WindowEvent::Moved(position) => {
             let _ = position_tx.send((position.x, position.y));
         }
+        WindowEvent::Focused(false) => {
+            // WKWebView does not always deliver a DOM blur when another window
+            // or the desktop takes focus; let the UI close its volume popover.
+            let _ = event_window.eval("window.dispatchEvent(new Event('blur'))");
+        }
         _ => {}
     });
 

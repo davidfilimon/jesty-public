@@ -6,7 +6,7 @@
 use include_dir::{include_dir, Dir};
 use serde_json::json;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread;
 use tauri::menu::{Menu, MenuItem};
@@ -417,6 +417,24 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 
 /// Syncs native macOS media command state (next/previous, like, shuffle) from
 /// the webview over the same loopback origin.
+static LAST_MEDIA_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Accepts only frames newer than the last one handled. Requests are served on
+/// separate threads, so without this an older state could overwrite a newer
+/// track update in Discord and the macOS/taskbar bridges.
+fn accepts_media_sequence(counter: &AtomicU64, sequence: u64) -> bool {
+    let mut current = counter.load(Ordering::SeqCst);
+    loop {
+        if sequence <= current {
+            return false;
+        }
+        match counter.compare_exchange(current, sequence, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(next) => current = next,
+        }
+    }
+}
+
 fn media_route(
     method: &Method,
     path: &str,
@@ -450,6 +468,12 @@ fn media_route(
         Ok(payload) => payload,
         Err(_) => return Some(json_response(400, json!({ "error": "invalid JSON" }))),
     };
+
+    if let Some(sequence) = payload.get("seq").and_then(|value| value.as_u64()) {
+        if !accepts_media_sequence(&LAST_MEDIA_SEQUENCE, sequence) {
+            return Some(json_response(200, json!({ "ok": true, "stale": true })));
+        }
+    }
 
     media::sync_state(app, &payload);
     discord::sync_state(&payload);
@@ -912,5 +936,14 @@ mod tests {
         let script = default_server_script(false, "deadbeef");
         assert!(script.contains("window.__JESTY_DESKTOP__ = true;"));
         assert!(script.contains("window.__JESTY_OFFLINE_TOKEN__ = \"deadbeef\";"));
+    }
+
+    #[test]
+    fn media_sequence_drops_stale_and_duplicate_frames() {
+        let counter = AtomicU64::new(0);
+        assert!(accepts_media_sequence(&counter, 2));
+        assert!(!accepts_media_sequence(&counter, 1));
+        assert!(!accepts_media_sequence(&counter, 2));
+        assert!(accepts_media_sequence(&counter, 3));
     }
 }

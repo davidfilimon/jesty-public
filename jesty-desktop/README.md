@@ -131,6 +131,8 @@ If the key is ever regenerated, update both the config and the secret.
   `BroadcastChannel`; queue search, listening-party controls and lyrics are
   available from its compact panels. Panels open below the player when there is
   room, and otherwise open upward so the bar stays on screen near the bottom.
+  The volume popover closes on an outside click or when the mini window loses
+  focus to another window or the desktop.
 - Playback shortcuts are registered as native global shortcuts through
   `tauri-plugin-global-shortcut`, so they work while Jesty is in the background
   or hidden in the tray. Single keys and modifier combinations (`Cmd/Ctrl`,

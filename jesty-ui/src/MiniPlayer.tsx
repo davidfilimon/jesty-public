@@ -338,13 +338,36 @@ export default function MiniPlayer() {
 
   useEffect(() => {
     if (!volumeOpen) return
-    function onPointerDown(event: PointerEvent) {
-      const target = event.target instanceof HTMLElement ? event.target : null
-      if (target?.closest('.mini-volume-popover, .mini-control--volume')) return
+    function closeVolume() {
+      draggingVolumeRef.current = false
+      setDragVolume(null)
       setVolumeOpen(false)
     }
+    function onPointerDown(event: PointerEvent) {
+      // SVG icons are Elements but not HTMLElements; use Element.closest so a
+      // click on the volume icon is not mistaken for an outside click.
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('.mini-volume-popover, .mini-control--volume')) return
+      closeVolume()
+    }
+    function onWindowBlur() {
+      // Clicking the desktop, another app or the main window never reaches the
+      // webview as a pointer event, but the mini player loses focus.
+      closeVolume()
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === 'hidden') closeVolume()
+    }
     window.addEventListener('pointerdown', onPointerDown)
-    return () => window.removeEventListener('pointerdown', onPointerDown)
+    window.addEventListener('blur', onWindowBlur)
+    window.addEventListener('pagehide', onWindowBlur)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('blur', onWindowBlur)
+      window.removeEventListener('pagehide', onWindowBlur)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [volumeOpen])
 
   useEffect(() => {

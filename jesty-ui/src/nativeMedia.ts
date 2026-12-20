@@ -41,6 +41,16 @@ export function desktopShellAvailable(): boolean {
   return typeof window !== 'undefined' && (window as NativeWindow).__JESTY_DESKTOP__ === true
 }
 
+// Every media frame gets a monotonic sequence number. The desktop bridge runs
+// requests on separate threads, so a slow pause frame from the previous track
+// could otherwise land after the new track and leave Discord showing old data.
+let mediaStateSequence = 0
+
+function nextMediaSequence(): number {
+  mediaStateSequence += 1
+  return mediaStateSequence
+}
+
 /**
  * Pushes the current button/toggle state (previous/next, liked heart, shuffle)
  * to the desktop shell over the same loopback origin. macOS mirrors it onto
@@ -52,7 +62,7 @@ export function syncNativeMediaState(state: NativeMediaState): void {
   void fetch('/__media/state', {
     method: 'POST',
     headers: desktopBridgeHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(state),
+    body: JSON.stringify({ ...state, seq: nextMediaSequence() }),
   }).catch(() => undefined)
 }
 
@@ -67,6 +77,6 @@ export function syncNativeMediaPosition(position: number, duration: number): voi
   void fetch('/__media/state', {
     method: 'POST',
     headers: desktopBridgeHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ position, duration }),
+    body: JSON.stringify({ position, duration, seq: nextMediaSequence() }),
   }).catch(() => undefined)
 }

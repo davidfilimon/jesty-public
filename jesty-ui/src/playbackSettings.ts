@@ -5,6 +5,8 @@ export interface PlaybackSettings {
   normalizeLoudness: boolean
   /** Fade duration around a track boundary, in seconds. 0 turns it off. */
   crossfadeSeconds: number
+  /** Publish the currently playing track to Discord Rich Presence on desktop. */
+  discordRichPresence: boolean
 }
 
 const settingsKey = 'jesty-playback-settings'
@@ -13,6 +15,7 @@ const settingsEvent = 'jesty-playback-settings'
 export const defaultPlaybackSettings: PlaybackSettings = {
   normalizeLoudness: true,
   crossfadeSeconds: 0,
+  discordRichPresence: true,
 }
 
 const normalize = (value: unknown): PlaybackSettings => {
@@ -26,6 +29,9 @@ const normalize = (value: unknown): PlaybackSettings => {
       ? raw.normalizeLoudness
       : defaultPlaybackSettings.normalizeLoudness,
     crossfadeSeconds: crossfade,
+    discordRichPresence: typeof raw.discordRichPresence === 'boolean'
+      ? raw.discordRichPresence
+      : defaultPlaybackSettings.discordRichPresence,
   }
 }
 

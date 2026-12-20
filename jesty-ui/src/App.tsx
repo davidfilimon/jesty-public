@@ -3326,6 +3326,7 @@ function LibraryScreen({
       audio.currentTime = Math.min(Math.max(0, target), limit)
       crossfadeTriggeredRevisionRef.current = -1
     }
+    syncNativeMediaState(buildNativeMediaState(false))
     scheduleCrossfadeCheck()
   }
 
@@ -3394,6 +3395,7 @@ function LibraryScreen({
       }
       crossfadeTriggeredRevisionRef.current = -1
     }
+    syncNativeMediaState(buildNativeMediaState(false))
     scheduleCrossfadeCheck()
   }
 
@@ -3526,13 +3528,25 @@ function LibraryScreen({
         shuffle: hasTrack && shuffleAvailable && !partyFollowing && shuffleEnabled,
         playing: playingOverride ?? isPlaying,
         position: audioRef.current?.currentTime ?? 0,
-        duration: duration > 0 ? duration : 0,
+        duration: isRadio ? 0 : (duration > 0 ? duration : 0),
         title: currentSong?.title ?? '',
         artist: currentSong?.artist ?? '',
+        album: isRadio ? 'Live radio' : (currentSong?.album ?? ''),
+        discordPresence: playbackSettings.discordRichPresence,
         reassert,
       }
     },
-    [currentSong, isRadio, currentLiked, shuffleEnabled, shuffleAvailable, partyFollowing, isPlaying, duration],
+    [
+      currentSong,
+      isRadio,
+      currentLiked,
+      shuffleEnabled,
+      shuffleAvailable,
+      partyFollowing,
+      isPlaying,
+      duration,
+      playbackSettings.discordRichPresence,
+    ],
   )
 
   useEffect(() => {

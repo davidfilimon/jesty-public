@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { desktopShellAvailable } from './nativeMedia'
 import { usePlaybackSettings } from './playbackSettings'
 
 /**
@@ -7,6 +8,7 @@ import { usePlaybackSettings } from './playbackSettings'
  */
 export function PlaybackSettingsCard() {
   const [settings, update] = usePlaybackSettings()
+  const isDesktop = desktopShellAvailable()
 
   return (
     <section className="profile-card profile-form playback-settings" aria-labelledby="playback-settings-heading">
@@ -50,6 +52,17 @@ export function PlaybackSettingsCard() {
           <span>12 s</span>
         </div>
       </div>
+      {isDesktop && (
+        <label className="checkbox-row playback-settings__toggle" htmlFor="discord-rich-presence">
+          <input
+            checked={settings.discordRichPresence}
+            id="discord-rich-presence"
+            onChange={(event) => update({ discordRichPresence: event.target.checked })}
+            type="checkbox"
+          />
+          <span>Show what I'm listening to on Discord</span>
+        </label>
+      )}
     </section>
   )
 }

@@ -17,6 +17,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
+mod discord;
 mod media;
 mod mini;
 mod offline;
@@ -218,6 +219,7 @@ fn main() {
                 .build(app)?;
 
             media::init(app.handle());
+            discord::init();
             power::init(app.handle());
             taskbar::init(app.handle());
 
@@ -226,6 +228,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Jesty")
         .run(|app, event| {
+            if let RunEvent::Exit = event {
+                discord::shutdown();
+                return;
+            }
             // On macOS the app stays alive with no visible window, so clicking the
             // Dock icon should bring Jesty back instead of doing nothing. The
             // variant only exists there; Windows and Linux do not have it.
@@ -237,7 +243,7 @@ fn main() {
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let _ = (app, event);
+                let _ = app;
             }
         });
 }
@@ -446,6 +452,7 @@ fn media_route(
     };
 
     media::sync_state(app, &payload);
+    discord::sync_state(&payload);
     taskbar::sync_state(app, &payload);
     Some(json_response(200, json!({ "ok": true })))
 }

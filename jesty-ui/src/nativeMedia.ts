@@ -19,6 +19,8 @@ export interface NativeMediaState {
   /** Shown as the taskbar thumbnail title/caption while a track is active. */
   title?: string
   artist?: string
+  album?: string
+  discordPresence?: boolean
   /** Re-assert commands shortly after playback starts so WKWebView cannot clear them. */
   reassert?: boolean
 }

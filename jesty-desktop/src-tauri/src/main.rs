@@ -18,6 +18,7 @@ use tauri_plugin_updater::UpdaterExt;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
 mod media;
+mod mini;
 mod offline;
 mod power;
 mod taskbar;
@@ -64,7 +65,7 @@ pub(crate) fn offline_token() -> &'static str {
     })
 }
 
-fn default_server_script(native_media: bool, offline_token: &str) -> String {
+pub(crate) fn default_server_script(native_media: bool, offline_token: &str) -> String {
     // `__JESTY_DESKTOP__` tells the UI it runs inside the desktop shell, where the
     // session must be persisted in localStorage (sessionStorage does not survive
     // closing the window). `__JESTY_NATIVE_MEDIA__` switches the UI from the
@@ -102,6 +103,10 @@ fn main() {
             // never arrive before the state exists.
             offline::init(app.handle())?;
 
+            // Start the loopback bridge even in development so the Vite proxy
+            // can reach the desktop routes (taskbar/media, offline files and the
+            // mini player). The webview itself still loads from devUrl in dev.
+            let bridge_port = start_ui_server(app.handle().clone())?;
             let url = if tauri::is_dev() {
                 app.config()
                     .build
@@ -109,11 +114,11 @@ fn main() {
                     .clone()
                     .unwrap_or_else(|| "http://localhost:5173".parse().expect("valid dev URL"))
             } else {
-                let port = start_ui_server(app.handle().clone())?;
-                format!("http://127.0.0.1:{port}")
+                format!("http://127.0.0.1:{bridge_port}")
                     .parse()
                     .expect("valid UI URL")
             };
+            mini::init(url.as_str());
             let allowed_origin = (
                 url.scheme().to_string(),
                 url.host_str().unwrap_or("").to_string(),
@@ -183,8 +188,10 @@ fn main() {
             });
 
             let show_item = MenuItem::with_id(app, "show", "Show Jesty", true, None::<&str>)?;
+            let mini_item =
+                MenuItem::with_id(app, "mini", "Show / hide mini player", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Jesty", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &mini_item, &quit_item])?;
             let _tray = TrayIconBuilder::with_id("jesty-tray")
                 .icon(tauri::include_image!("icons/icon.png"))
                 .tooltip("Jesty")
@@ -192,6 +199,9 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
+                    "mini" => {
+                        let _ = mini::toggle(app);
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -440,6 +450,42 @@ fn media_route(
     Some(json_response(200, json!({ "ok": true })))
 }
 
+fn mini_route(
+    method: &Method,
+    path: &str,
+    raw_url: &str,
+    app: &tauri::AppHandle,
+) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    if !path.starts_with("/__mini/") {
+        return None;
+    }
+    if method != &Method::Post {
+        return Some(json_response(405, json!({ "error": "use POST" })));
+    }
+
+    match path {
+        "/__mini/toggle" => Some(match mini::toggle(app) {
+            Ok(visible) => json_response(200, json!({ "visible": visible })),
+            Err(error) => json_response(500, json!({ "error": error })),
+        }),
+        "/__mini/resize" => {
+            let width = offline::query_param(raw_url, "width")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(380.0);
+            let height = offline::query_param(raw_url, "height")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(116.0);
+            mini::resize(app, width, height);
+            Some(json_response(200, json!({ "ok": true })))
+        }
+        "/__mini/show-main" => {
+            show_main_window(app);
+            Some(json_response(200, json!({ "ok": true })))
+        }
+        _ => Some(json_response(404, json!({ "error": "not found" }))),
+    }
+}
+
 fn check_updates(app: &tauri::AppHandle) -> serde_json::Value {
     if tauri::is_dev() {
         return json!({
@@ -477,7 +523,7 @@ fn check_updates(app: &tauri::AppHandle) -> serde_json::Value {
 
 static UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
 
-fn open_external_url(url: &str) {
+pub(crate) fn open_external_url(url: &str) {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://"))
         || url.contains('"')
@@ -642,9 +688,11 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
         .unwrap_or("/");
     let method = request.method().clone();
 
-    // The update and media bridge endpoints use the same per-launch token as
-    // offline files, so another local process or tab cannot drive the app.
-    if (path.starts_with("/__update/") || path.starts_with("/__media/"))
+    // The update, media and mini-window bridge endpoints use the same per-launch
+    // token as offline files, so another local process or tab cannot drive the app.
+    if (path.starts_with("/__update/")
+        || path.starts_with("/__media/")
+        || path.starts_with("/__mini/"))
         && !offline_request_allowed(&request, &raw_url)
     {
         let _ = request.respond(json_response(403, json!({ "error": "forbidden" })));
@@ -657,6 +705,11 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     }
 
     if let Some(response) = media_route(&method, path, &raw_url, &mut request, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if let Some(response) = mini_route(&method, path, &raw_url, app) {
         let _ = request.respond(response);
         return;
     }

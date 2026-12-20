@@ -13,7 +13,7 @@
 mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     use tauri::{AppHandle, Manager};
     use windows::core::{IUnknown, PCWSTR};
@@ -27,8 +27,8 @@ mod imp {
         THUMBBUTTONFLAGS,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, LoadImageW, HICON, IMAGE_ICON, LR_LOADFROMFILE, SM_CXSMICON, SM_CYSMICON,
-        WM_COMMAND,
+        GetSystemMetrics, LoadImageW, SetWindowTextW, HICON, IMAGE_ICON, LR_LOADFROMFILE,
+        SM_CXSMICON, SM_CYSMICON, WM_COMMAND,
     };
 
     const BUTTON_PREVIOUS: u32 = 1;
@@ -46,6 +46,8 @@ mod imp {
     static PLAYING: AtomicBool = AtomicBool::new(false);
     static CAN_PREVIOUS: AtomicBool = AtomicBool::new(true);
     static CAN_NEXT: AtomicBool = AtomicBool::new(true);
+    /// Shown as the window title/taskbar thumbnail tooltip while a song plays.
+    static TITLE: Mutex<String> = Mutex::new(String::new());
 
     const PREVIOUS_BYTES: &[u8] = include_bytes!("../icons/taskbar-previous.ico");
     const PAUSE_BYTES: &[u8] = include_bytes!("../icons/taskbar-pause.ico");
@@ -127,7 +129,10 @@ mod imp {
         let playing = payload.get("playing").and_then(|value| value.as_bool());
         let can_previous = payload.get("canPrevious").and_then(|value| value.as_bool());
         let can_next = payload.get("canNext").and_then(|value| value.as_bool());
-        if playing.is_none() && can_previous.is_none() && can_next.is_none() {
+        let title = payload.get("title").and_then(|value| value.as_str());
+        let artist = payload.get("artist").and_then(|value| value.as_str());
+        let has_title = title.is_some() || artist.is_some();
+        if playing.is_none() && can_previous.is_none() && can_next.is_none() && !has_title {
             return;
         }
         if let Some(value) = playing {
@@ -139,11 +144,59 @@ mod imp {
         if let Some(value) = can_next {
             CAN_NEXT.store(value, Ordering::Relaxed);
         }
+        if has_title {
+            let label = window_title(title.unwrap_or(""), artist.unwrap_or(""));
+            if let Ok(mut guard) = TITLE.lock() {
+                *guard = label;
+            }
+        }
 
         let handle = app.clone();
-        let _ = handle.run_on_main_thread(|| {
-            unsafe { update_buttons() };
+        let _ = handle.run_on_main_thread(|| unsafe {
+            update_buttons();
+            update_title();
         });
+    }
+
+    /// The hover preview in the Windows taskbar shows this label above the
+    /// thumbnail toolbar buttons, so it doubles as the now-playing caption.
+    fn window_title(title: &str, artist: &str) -> String {
+        let title = title.trim();
+        let artist = artist.trim();
+        let label = match (title.is_empty(), artist.is_empty()) {
+            (true, true) => "Jesty".to_string(),
+            (false, true) => title.to_string(),
+            (true, false) => artist.to_string(),
+            (false, false) => format!("{title} — {artist}"),
+        };
+        if label.chars().count() > 120 {
+            let mut shortened: String = label.chars().take(119).collect();
+            shortened.push('…');
+            shortened
+        } else {
+            label
+        }
+    }
+
+    unsafe fn update_title() {
+        let window = WINDOW.load(Ordering::Relaxed);
+        if window == 0 {
+            return;
+        }
+        let label = TITLE
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_else(|_| "Jesty".to_string());
+        let wide: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+
+        let created: windows::core::Result<ITaskbarList3> =
+            CoCreateInstance(&TaskbarList, None::<&IUnknown>, CLSCTX_INPROC_SERVER);
+        if let Ok(taskbar) = created {
+            let _ = taskbar.HrInit();
+            let _ = taskbar.SetThumbnailTooltip(hwnd, PCWSTR(wide.as_ptr()));
+        }
     }
 
     unsafe fn update_buttons() {

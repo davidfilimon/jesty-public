@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import './platform'
 import './index.css'
 import App from './App.tsx'
+import MiniPlayer from './MiniPlayer.tsx'
+import { isMiniPlayerWindow } from './miniPlayerBridge'
 import { watchTextSuggestions } from './textSuggestions'
 
 // The webview's own autocomplete, autocorrect and spell-check cards sit over the
@@ -21,9 +23,21 @@ window.addEventListener('contextmenu', (event) => {
   event.preventDefault()
 })
 
+const miniWindow = isMiniPlayerWindow()
+if (miniWindow) {
+  document.documentElement.dataset.mini = 'true'
+  document.documentElement.dataset.desktop = 'true'
+  try {
+    document.documentElement.dataset.theme =
+      localStorage.getItem('jesty-theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    document.documentElement.dataset.theme = 'dark'
+  }
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {miniWindow ? <MiniPlayer /> : <App />}
   </StrictMode>,
 )
 
@@ -31,7 +45,7 @@ createRoot(document.getElementById('root')!).render(
 // on the device so it can still open without a connection.
 const desktopShell = (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
   || '__TAURI_INTERNALS__' in window
-if ('serviceWorker' in navigator && !desktopShell && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && !desktopShell && !miniWindow && import.meta.env.PROD) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => undefined)
   })

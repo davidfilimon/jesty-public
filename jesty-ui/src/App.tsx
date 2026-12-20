@@ -148,6 +148,8 @@ import {
   storeCachedAudio,
 } from './audioCache'
 import { nativeMediaAvailable, syncNativeMediaPosition, syncNativeMediaState } from './nativeMedia'
+import { useMiniPlayerHost } from './miniPlayerHost'
+import { toggleMiniPlayerWindow } from './miniPlayerBridge'
 import { PartyDialog } from './PartyDialog'
 import { useParty } from './useParty'
 import { useOfflineDownloads } from './offlineDownloads'
@@ -1775,6 +1777,24 @@ function LibraryScreen({
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(readVolume)
   const volumeBeforeMute = useRef(1)
+
+  function changeVolume(direction: 1 | -1) {
+    setVolume((current) => {
+      const step = 2
+      const currentPercent = Math.round(current * 100)
+      if (direction > 0) {
+        const basePercent = current === 0
+          ? Math.min(Math.round((volumeBeforeMute.current || 0) * 100), 95)
+          : currentPercent
+        const next = Math.min(100, basePercent + step) / 100
+        if (next > 0) volumeBeforeMute.current = next
+        return next
+      }
+      const next = Math.max(0, currentPercent - step) / 100
+      if (current > 0 && next === 0) volumeBeforeMute.current = current
+      return next
+    })
+  }
   const [devices, setDevices] = useState<DevicesResponse | null>(null)
   const [devicesOpen, setDevicesOpen] = useState(false)
   const isPlayingRef = useRef(isPlaying)
@@ -3507,6 +3527,8 @@ function LibraryScreen({
         playing: playingOverride ?? isPlaying,
         position: audioRef.current?.currentTime ?? 0,
         duration: duration > 0 ? duration : 0,
+        title: currentSong?.title ?? '',
+        artist: currentSong?.artist ?? '',
         reassert,
       }
     },
@@ -3796,7 +3818,7 @@ function LibraryScreen({
     if (!desktopShell) return
 
     function handleKeybind(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat) return
+      if (event.defaultPrevented) return
       if (event.ctrlKey || event.metaKey || event.altKey) return
       const target = event.target
       if (target instanceof HTMLElement) {
@@ -3806,6 +3828,24 @@ function LibraryScreen({
 
       const code = event.code
       if (!code) return
+      // Volume keys repeat while held, unlike transport keys which would skip
+      // through the whole queue on a long press.
+      if (keybindSettings.volumeUp && code === keybindSettings.volumeUp) {
+        event.preventDefault()
+        changeVolume(1)
+        return
+      }
+      if (keybindSettings.volumeDown && code === keybindSettings.volumeDown) {
+        event.preventDefault()
+        changeVolume(-1)
+        return
+      }
+      if (event.repeat) return
+      if (keybindSettings.toggleMiniPlayer && code === keybindSettings.toggleMiniPlayer) {
+        event.preventDefault()
+        void toggleMiniPlayerWindow()
+        return
+      }
       if (keybindSettings.playPause && code === keybindSettings.playPause) {
         event.preventDefault()
         if (partyFollowingRef.current) {
@@ -4139,6 +4179,127 @@ function LibraryScreen({
     && ((Boolean(metadataJob?.running) && !metadataHidden) || Boolean(metadataNotice))
   const analysisRunning = analysisJob?.running === true
   const hasActivity = metadataLookupVisible || analysisRunning || serverUpdating
+
+  useMiniPlayerHost({
+    enabled: desktopShell,
+    accessToken: tokens.accessToken,
+    currentSong,
+    isRadio,
+    isPlaying,
+    duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    liked: currentLiked,
+    volume,
+    getPosition: () => audioRef.current?.currentTime ?? 0,
+    queue: playbackQueue,
+    queueIndex: playbackQueueIndex,
+    queueName: playbackSource,
+    tuner: radioTuner,
+    tunerAvailable: Boolean(currentSong && !isRadio),
+    party: partySession.party
+      ? {
+          code: partySession.party.code,
+          isHost: partySession.isHost,
+          isFollowing: partyFollowing,
+          hostUsername: partySession.party.hostUsername,
+          memberCount: partySession.party.members.length,
+          members: partySession.party.members.map((member) => ({
+            username: member.username,
+            isHost: member.isHost,
+            isYou: member.userId === tokens.userId,
+          })),
+        }
+      : null,
+    partyBusy: partySession.busy,
+    partyError: partySession.error,
+    partyNotice: partySession.notice,
+    findSong: (songId) => songs.find((song) => song.id === songId),
+    searchSongs: (query) => {
+      const searchQuery = prepareSearchQuery(query)
+      if (searchQuery.tokens.length === 0) return []
+      return songs
+        .map((song) => ({
+          song,
+          score: scoreSongSearch(
+            songSearchIndex.get(song.id) ?? searchRecordFor(song),
+            searchQuery,
+          ),
+        }))
+        .filter((item) => item.score > 0)
+        .sort((left, right) => (
+          right.score - left.score || compareSongs(left.song, right.song)
+        ))
+        .slice(0, 25)
+        .map((item) => item.song)
+    },
+    withAccessToken,
+    actions: {
+      toggle: () => {
+        if (partyFollowing) {
+          partyTransport({ action: audioRef.current?.paused ? 'play' : 'pause' })
+          return
+        }
+        togglePlayback()
+      },
+      play: () => {
+        if (partyFollowing) {
+          partyTransport({ action: 'play' })
+          return
+        }
+        playGuardUntilRef.current = 0
+        void audioRef.current?.play().catch(() => undefined)
+      },
+      pause: () => {
+        if (partyFollowing) {
+          partyTransport({ action: 'pause' })
+          return
+        }
+        audioRef.current?.pause()
+      },
+      previous: () => handlePreviousPress(),
+      next: () => {
+        if (partyFollowing) {
+          partyTransport({ action: 'next' })
+          return
+        }
+        onPlayNext()
+      },
+      seek: (position) => {
+        if (partyFollowing) {
+          partyTransport({ action: 'seek', positionSeconds: position })
+          return
+        }
+        seekActiveAudio(position)
+      },
+      toggleLike: () => {
+        if (currentSong && !isRadio) onToggleLike(currentSong)
+      },
+      setVolume: (nextVolume) => setVolume(Math.min(1, Math.max(0, nextVolume))),
+      volumeUp: () => changeVolume(1),
+      volumeDown: () => changeVolume(-1),
+      toggleMute: () => {
+        const next = volume === 0 ? (volumeBeforeMute.current || 0.7) : 0
+        if (volume > 0) volumeBeforeMute.current = volume
+        setVolume(next)
+      },
+      playIndex: (index) => partyPlayQueueIndex(index),
+      playNext: (song) => changePartyQueue(song, 'next'),
+      addToQueue: (song) => changePartyQueue(song, 'end'),
+      removeQueueItem: (index) => onRemoveQueueItem(index),
+      setTuner: (tuner) => onTuneRadio(tuner),
+      startParty: () => {
+        partySession.clearError()
+        void partySession.host()
+      },
+      joinParty: (code) => {
+        partySession.clearError()
+        void partySession.join(code)
+      },
+      leaveParty: () => {
+        void partySession.leave()
+      },
+      openParty: () => setShowParty(true),
+    },
+  })
 
   return (
     <div className={showActivity ? 'app-layout' : 'app-layout app-layout--no-activity'}>

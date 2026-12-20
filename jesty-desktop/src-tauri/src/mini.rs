@@ -8,7 +8,10 @@
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
 use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
@@ -109,15 +112,36 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
 
+    // Moved fires for every pixel while dragging; debounce the disk write so
+    // the window itself stays smooth, while still saving the final position.
+    let (position_tx, position_rx) = mpsc::channel::<(i32, i32)>();
+    let saver_app = app.clone();
+    thread::spawn(move || {
+        while let Ok(mut pending) = position_rx.recv() {
+            loop {
+                match position_rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(next) => pending = next,
+                    Err(RecvTimeoutError::Timeout) => {
+                        save_position(&saver_app, pending.0, pending.1);
+                        break;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        save_position(&saver_app, pending.0, pending.1);
+                        return;
+                    }
+                }
+            }
+        }
+    });
+
     let event_window = window.clone();
-    let event_app = app.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = event_window.hide();
         }
         WindowEvent::Moved(position) => {
-            save_position(&event_app, position.x, position.y);
+            let _ = position_tx.send((position.x, position.y));
         }
         _ => {}
     });

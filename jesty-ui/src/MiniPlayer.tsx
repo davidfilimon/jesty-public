@@ -14,7 +14,7 @@ import { Icon } from './Icon'
 import { JestyLogo } from './Logo'
 import { coverKeys, getCachedCover, loadSongCover } from './coverCache'
 import type { Song } from './api'
-import { parseLrc } from './lrc'
+import { parseLrc, type LyricLine } from './lrc'
 import { useKeybindSettings } from './keybinds'
 import {
   emptyMiniPlaybackState,
@@ -130,7 +130,7 @@ export default function MiniPlayer() {
   const [panel, setPanel] = useState<MiniPanel>(null)
   const [volumeOpen, setVolumeOpen] = useState(false)
   const [locked, setLocked] = useState(readMiniLocked)
-  const [position, setPosition] = useState(0)
+  const [activeLyricIndex, setActiveLyricIndex] = useState(-1)
   const [search, setSearch] = useState('')
   const [results, setResults] = useState<MiniSong[]>([])
   const [searching, setSearching] = useState(false)
@@ -154,6 +154,15 @@ export default function MiniPlayer() {
   const panelContentRef = useRef<HTMLDivElement>(null)
   const volumeTrackRef = useRef<HTMLDivElement>(null)
   const draggingVolumeRef = useRef(false)
+  const volumeSendTimerRef = useRef<number | null>(null)
+  const pendingVolumeRef = useRef<number | null>(null)
+  const positionRef = useRef(0)
+  const durationRef = useRef(0)
+  const isRadioRef = useRef(false)
+  const seekSliderRef = useRef<HTMLInputElement>(null)
+  const timeLabelRef = useRef<HTMLSpanElement>(null)
+  const syncedLinesRef = useRef<LyricLine[]>([])
+  const activeLyricIndexRef = useRef(-1)
   const baseRef = useRef({
     position: 0,
     at: Date.now(),
@@ -206,7 +215,9 @@ export default function MiniPlayer() {
             playing: next.isPlaying,
             duration: next.duration,
           }
-          setPosition(next.position)
+          durationRef.current = Number.isFinite(next.duration) && next.duration > 0 ? next.duration : 0
+          isRadioRef.current = next.isRadio
+          paintPosition(next.position)
           break
         }
         case 'position': {
@@ -217,7 +228,10 @@ export default function MiniPlayer() {
             playing: message.playing,
             duration: message.duration,
           }
-          setPosition(message.position)
+          durationRef.current = Number.isFinite(message.duration) && message.duration > 0
+            ? message.duration
+            : 0
+          paintPosition(message.position)
           break
         }
         case 'queue':
@@ -265,7 +279,7 @@ export default function MiniPlayer() {
       const next = base.duration > 0
         ? Math.min(base.duration, base.position + elapsed)
         : base.position + elapsed
-      setPosition(next)
+      paintPosition(next)
     }, 250)
     return () => window.clearInterval(timer)
   }, [])
@@ -354,6 +368,7 @@ export default function MiniPlayer() {
 
   useEffect(() => () => {
     if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
+    if (volumeSendTimerRef.current !== null) window.clearTimeout(volumeSendTimerRef.current)
   }, [])
 
   useEffect(() => {
@@ -410,7 +425,7 @@ export default function MiniPlayer() {
       position: clamped,
       at: Date.now(),
     }
-    setPosition(clamped)
+    paintPosition(clamped)
     send({ type: 'seek', position: clamped })
   }
 
@@ -461,9 +476,29 @@ export default function MiniPlayer() {
     return Math.min(1, Math.max(0, Math.round(fraction * 100) / 100))
   }
 
-  function applyVolume(next: number) {
+  function flushVolume() {
+    if (volumeSendTimerRef.current !== null) {
+      window.clearTimeout(volumeSendTimerRef.current)
+      volumeSendTimerRef.current = null
+    }
+    const pending = pendingVolumeRef.current
+    if (pending === null) return
+    pendingVolumeRef.current = null
+    send({ type: 'setVolume', volume: pending })
+  }
+
+  function applyVolume(next: number, immediate = false) {
     setDragVolume(next)
-    send({ type: 'setVolume', volume: next })
+    pendingVolumeRef.current = next
+    if (immediate) {
+      flushVolume()
+      return
+    }
+    if (volumeSendTimerRef.current !== null) return
+    volumeSendTimerRef.current = window.setTimeout(() => {
+      volumeSendTimerRef.current = null
+      flushVolume()
+    }, 50)
   }
 
   function handleVolumePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -476,7 +511,7 @@ export default function MiniPlayer() {
       // Pointer capture is best effort (not available in every test webview).
     }
     const next = volumeFromClientY(event.clientY)
-    if (next !== null) applyVolume(next)
+    if (next !== null) applyVolume(next, true)
   }
 
   function handleVolumePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
@@ -487,6 +522,7 @@ export default function MiniPlayer() {
 
   function handleVolumePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
     draggingVolumeRef.current = false
+    flushVolume()
     try {
       event.currentTarget.releasePointerCapture(event.pointerId)
     } catch {
@@ -495,7 +531,7 @@ export default function MiniPlayer() {
   }
 
   function adjustVolume(delta: number) {
-    applyVolume(Math.min(1, Math.max(0, Math.round((volumeValue + delta) * 100) / 100)))
+    applyVolume(Math.min(1, Math.max(0, Math.round((volumeValue + delta) * 100) / 100)), true)
   }
 
   function handleVolumeKey(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -507,16 +543,53 @@ export default function MiniPlayer() {
       adjustVolume(-0.02)
     } else if (event.key === 'Home') {
       event.preventDefault()
-      applyVolume(0)
+      applyVolume(0, true)
     } else if (event.key === 'End') {
       event.preventDefault()
-      applyVolume(1)
+      applyVolume(1, true)
     }
   }
 
   const duration = state.duration > 0 ? state.duration : 0
-  const clampedPosition = duration > 0 ? Math.min(position, duration) : position
+  durationRef.current = duration
+  isRadioRef.current = state.isRadio
+  const clampedPosition = duration > 0 ? Math.min(positionRef.current, duration) : positionRef.current
   const progressPercent = duration > 0 ? Math.min(100, (clampedPosition / duration) * 100) : 0
+
+  function paintPosition(nextPosition: number) {
+    const total = durationRef.current
+    const raw = Number.isFinite(nextPosition) ? Math.max(0, nextPosition) : 0
+    positionRef.current = total > 0 ? Math.min(raw, total) : raw
+    const slider = seekSliderRef.current
+    if (slider) {
+      slider.value = String(total > 0 ? Math.min(positionRef.current, total) : 0)
+      const percent = total > 0 ? Math.min(100, (positionRef.current / total) * 100) : 0
+      slider.style.setProperty('--fill', `${percent}%`)
+    }
+    if (timeLabelRef.current) {
+      timeLabelRef.current.textContent = isRadioRef.current
+        ? 'Live'
+        : formatTime(positionRef.current)
+    }
+    syncActiveLyric()
+  }
+
+  function syncActiveLyric() {
+    const lines = syncedLinesRef.current
+    let index = -1
+    if (lines.length > 0) {
+      const target = positionRef.current + 0.2
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i]
+        if (!line || line.time > target) break
+        index = i
+      }
+    }
+    if (index !== activeLyricIndexRef.current) {
+      activeLyricIndexRef.current = index
+      setActiveLyricIndex(index)
+    }
+  }
 
   const queueWindow = useMemo(() => {
     if (queue.length === 0) return []
@@ -538,21 +611,20 @@ export default function MiniPlayer() {
       : []),
     [lyrics],
   )
-  const activeLyricIndex = useMemo(() => {
-    if (syncedLines.length === 0) return -1
-    let index = -1
-    for (let i = 0; i < syncedLines.length; i += 1) {
-      const line = syncedLines[i]
-      if (!line || line.time > clampedPosition + 0.2) break
-      index = i
-    }
-    return index
-  }, [syncedLines, clampedPosition])
+  syncedLinesRef.current = syncedLines
+
+  useEffect(() => {
+    syncActiveLyric()
+  }, [syncedLines])
+
+  useEffect(() => {
+    paintPosition(positionRef.current)
+  }, [duration, state.isRadio, state.song?.id])
 
   useEffect(() => {
     const node = lyricsScrollRef.current?.querySelector<HTMLElement>('.mini-lyric--active')
     node?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
-  }, [activeLyricIndex])
+  }, [activeLyricIndex, panel])
 
   return (
     <div className="mini-player" data-locked={locked ? 'true' : undefined}>
@@ -620,8 +692,11 @@ export default function MiniPlayer() {
             </button>
           </div>
           <div className="mini-progress-row">
-            <span className="mini-time">{state.isRadio ? 'Live' : formatTime(clampedPosition)}</span>
+            <span className="mini-time" ref={timeLabelRef}>
+              {state.isRadio ? 'Live' : formatTime(clampedPosition)}
+            </span>
             <input
+              ref={seekSliderRef}
               className="mini-progress"
               type="range"
               min={0}

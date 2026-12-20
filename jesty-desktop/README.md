@@ -133,11 +133,16 @@ If the key is ever regenerated, update both the config and the secret.
   room, and otherwise open upward so the bar stays on screen near the bottom.
 - Playback shortcuts are registered as native global shortcuts through
   `tauri-plugin-global-shortcut`, so they work while Jesty is in the background
-  or hidden in the tray. Profile → Keybinds saves them in local storage and
-  POSTs them to the shell over the token-protected `/__keybinds/*` bridge;
-  recording a new key temporarily unregisters them so the key reaches the
-  settings card. On Linux global shortcuts use X11/XWayland; on macOS function
-  keys may need Fn or different bindings if the system reserves them for media.
+  or hidden in the tray. Single keys and modifier combinations (`Cmd/Ctrl`,
+  `Alt`, `Shift` + key) are supported on every desktop platform. Profile →
+  Keybinds saves them in local storage and POSTs them to the shell over the
+  token-protected `/__keybinds/*` bridge; recording a new key temporarily
+  unregisters them so the key reaches the settings card. While recording, the
+  media buttons (play/pause, next, previous) are also captured, including on
+  macOS where they arrive as playback commands instead of keydown events; the
+  system media keys keep working through Now Playing. On Linux global shortcuts
+  use X11/XWayland; on macOS function keys may need Fn or different bindings if
+  the system reserves them for media.
 - Discord Rich Presence talks only to the local Discord desktop client over its
   IPC socket when **Show what I'm listening to on Discord** is enabled in
   Profile → Playback. It publishes a Listening activity with the track title,

@@ -276,6 +276,14 @@ const desktopShell =
   (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
   || '__TAURI_INTERNALS__' in window
 
+/** Lets the keybind recorder claim a media button before it controls playback. */
+function captureKeybindCode(code: string): boolean {
+  const capture = (window as Window & {
+    __jestyKeybindCapture?: (code: string) => boolean
+  }).__jestyKeybindCapture
+  return typeof capture === 'function' && capture(code) === true
+}
+
 // The desktop shell overlays the macOS traffic lights on the webview, so the
 // sidebar needs some extra room at the top for them.
 if (desktopShell) {
@@ -3738,9 +3746,14 @@ function LibraryScreen({
     if (native || desktopShell) {
       target.__jestyMediaEvent = (action, value) => {
         switch (action) {
-          case 'next': actions.next(); break
-          case 'previous': actions.previous(); break
+          case 'next':
+            if (!captureKeybindCode('MediaTrackNext')) actions.next()
+            break
+          case 'previous':
+            if (!captureKeybindCode('MediaTrackPrevious')) actions.previous()
+            break
           case 'toggle':
+            if (captureKeybindCode('MediaPlayPause')) break
             if (partyFollowingRef.current) {
               partyTransportRef.current({
                 action: audioRef.current?.paused ? 'play' : 'pause',
@@ -3775,10 +3788,18 @@ function LibraryScreen({
     // Always register previous/next on Media Session too so WebKit's own
     // RemoteCommandListenerMac never clears them when audio starts playing.
     const cleanup = setMediaSessionHandlers({
-      play: actions.play,
-      pause: actions.pause,
-      previous: actions.previous,
-      next: actions.next,
+      play: () => {
+        if (!captureKeybindCode('MediaPlayPause')) actions.play()
+      },
+      pause: () => {
+        if (!captureKeybindCode('MediaPlayPause')) actions.pause()
+      },
+      previous: () => {
+        if (!captureKeybindCode('MediaTrackPrevious')) actions.previous()
+      },
+      next: () => {
+        if (!captureKeybindCode('MediaTrackNext')) actions.next()
+      },
       seek: actions.seek,
     })
     return () => {

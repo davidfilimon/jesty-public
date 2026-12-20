@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import {
   defaultKeybindSettings,
+  isModifierKeyCode,
   keybindActions,
   keybindLabel,
   recordableKeyCode,
@@ -29,13 +30,28 @@ export function KeybindSettingsCard() {
 
   useEffect(() => {
     if (!recording) return
+    const activeRecording = recording
+
+    function assign(code: string): boolean {
+      const conflict = keybindActions.find((action) =>
+        action.id !== activeRecording && settings[action.id] === code)
+      if (conflict) {
+        setError(`${keybindLabel(code)} is already used for “${conflict.label}”.`)
+        return false
+      }
+
+      update({ [activeRecording]: code })
+      setRecording(null)
+      setError('')
+      return true
+    }
 
     function onKeyDown(event: KeyboardEvent) {
-      if (!recording) return
       // Keep the recording key from reaching playback shortcuts or the page.
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat) return
+      if (isModifierKeyCode(event.code)) return
 
       if (event.code === 'Escape') {
         setRecording(null)
@@ -43,7 +59,7 @@ export function KeybindSettingsCard() {
         return
       }
       if (event.code === 'Backspace' || event.code === 'Delete') {
-        update({ [recording]: null })
+        update({ [activeRecording]: null })
         setRecording(null)
         setError('')
         return
@@ -51,23 +67,25 @@ export function KeybindSettingsCard() {
 
       const code = recordableKeyCode(event)
       if (!code) {
-        setError('Use a letter, number, function or media key. Escape cancels and Backspace clears.')
+        setError('Use a key or combination such as Ctrl+Shift+P. Escape cancels and Backspace clears.')
         return
       }
-      const conflict = keybindActions.find((action) =>
-        action.id !== recording && settings[action.id] === code)
-      if (conflict) {
-        setError(`${keybindLabel(code)} is already used for “${conflict.label}”.`)
-        return
-      }
+      assign(code)
+    }
 
-      update({ [recording]: code })
-      setRecording(null)
-      setError('')
+    // Media keys on macOS/Windows arrive as playback commands instead of
+    // keydown events; let the recorder claim them while it waits for a key.
+    const target = window as Window & { __jestyKeybindCapture?: (code: string) => boolean }
+    target.__jestyKeybindCapture = (code) => {
+      assign(code)
+      return true
     }
 
     window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      delete target.__jestyKeybindCapture
+    }
   }, [recording, settings, update])
 
   return (
@@ -79,8 +97,9 @@ export function KeybindSettingsCard() {
         <h2 id="keybind-settings-heading">Keyboard shortcuts</h2>
         <p>
           Control playback even when Jesty is in the background or minimized.
-          These shortcuts work in the Jesty desktop app while it is running and
-          are saved on this computer.
+          Use a single key or a combination such as Cmd/Ctrl+Shift+P. These
+          shortcuts work in the Jesty desktop app while it is running and are
+          saved on this computer.
         </p>
       </div>
       <div className="keybind-list">
@@ -107,7 +126,7 @@ export function KeybindSettingsCard() {
       </div>
       {recording && (
         <p className="keybind-hint" role="status">
-          Press a key to assign it. Escape cancels, Backspace clears the shortcut.
+          Press a key or combination to assign it. Escape cancels, Backspace clears the shortcut.
         </p>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}

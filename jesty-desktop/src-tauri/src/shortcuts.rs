@@ -14,7 +14,7 @@ use std::time::Duration;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState,
+    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
 };
 
 const VOLUME_REPEAT_INTERVAL: Duration = Duration::from_millis(120);
@@ -67,7 +67,7 @@ impl Action {
 /// webviews, which can both hold the keybind settings hook.
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
-static LAST_BINDINGS: Mutex<Vec<(Action, Code)>> = Mutex::new(Vec::new());
+static LAST_BINDINGS: Mutex<Vec<(Action, Shortcut)>> = Mutex::new(Vec::new());
 static VOLUME_UP_GENERATION: AtomicU64 = AtomicU64::new(0);
 static VOLUME_DOWN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -134,13 +134,12 @@ pub fn sync(app: &AppHandle, payload: &Value) -> Result<Value, String> {
 
 fn register_locked(
     app: &AppHandle,
-    resolved: &[(Action, Code)],
+    resolved: &[(Action, Shortcut)],
 ) -> (Vec<&'static str>, Vec<Value>) {
     let manager = app.global_shortcut();
     let mut registered = Vec::new();
     let mut errors = Vec::new();
-    for &(action, code) in resolved {
-        let shortcut = Shortcut::new(None, code);
+    for &(action, shortcut) in resolved {
         let result = manager.on_shortcut(shortcut, move |app, _shortcut, event| {
             handle_shortcut(app, action, event);
         });
@@ -176,7 +175,7 @@ pub fn set_suspended(app: &AppHandle, suspended: bool) {
     register_locked(app, &resolved);
 }
 
-fn resolve_bindings(bindings: &Map<String, Value>) -> (Vec<(Action, Code)>, Vec<Value>) {
+fn resolve_bindings(bindings: &Map<String, Value>) -> (Vec<(Action, Shortcut)>, Vec<Value>) {
     let mut resolved = Vec::new();
     let mut errors = Vec::new();
     let mut seen = HashSet::new();
@@ -191,11 +190,11 @@ fn resolve_bindings(bindings: &Map<String, Value>) -> (Vec<(Action, Code)>, Vec<
         let Some(raw) = value.as_str() else {
             errors.push(json!({
                 "action": action.id(),
-                "error": "expected a KeyboardEvent.code string or null",
+                "error": "expected a KeyboardEvent.code or chord string or null",
             }));
             continue;
         };
-        let Some(code) = parse_code(raw) else {
+        let Some((modifiers, code)) = parse_shortcut(raw) else {
             errors.push(json!({
                 "action": action.id(),
                 "key": raw,
@@ -203,7 +202,8 @@ fn resolve_bindings(bindings: &Map<String, Value>) -> (Vec<(Action, Code)>, Vec<
             }));
             continue;
         };
-        if !seen.insert(code) {
+        let shortcut = Shortcut::new(modifiers, code);
+        if !seen.insert(shortcut) {
             errors.push(json!({
                 "action": action.id(),
                 "key": raw,
@@ -211,10 +211,38 @@ fn resolve_bindings(bindings: &Map<String, Value>) -> (Vec<(Action, Code)>, Vec<
             }));
             continue;
         }
-        resolved.push((action, code));
+        resolved.push((action, shortcut));
     }
 
     (resolved, errors)
+}
+
+/// Parses either a bare W3C `KeyboardEvent.code` or a modifier chord such as
+/// `Ctrl+Shift+KeyP`; the UI always sends modifiers first in a canonical order.
+fn parse_shortcut(value: &str) -> Option<(Option<Modifiers>, Code)> {
+    if value.is_empty() || value.len() > 128 {
+        return None;
+    }
+
+    let parts: Vec<&str> = value.split('+').collect();
+    let (key_part, modifier_parts) = parts.split_last()?;
+    let code = parse_code(key_part)?;
+    let mut modifiers = Modifiers::empty();
+    for part in modifier_parts {
+        let modifier = match *part {
+            "Ctrl" | "Control" => Modifiers::CONTROL,
+            "Alt" => Modifiers::ALT,
+            "Shift" => Modifiers::SHIFT,
+            "Meta" | "Super" | "Cmd" => Modifiers::META,
+            _ => return None,
+        };
+        if modifiers.contains(modifier) {
+            return None;
+        }
+        modifiers.insert(modifier);
+    }
+
+    Some(((!modifiers.is_empty()).then_some(modifiers), code))
 }
 
 fn parse_code(value: &str) -> Option<Code> {
@@ -316,6 +344,25 @@ mod tests {
     }
 
     #[test]
+    fn parses_modifier_chords_without_allowing_bad_tokens() {
+        assert_eq!(
+            parse_shortcut("Ctrl+Shift+KeyP"),
+            Some((Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyP))
+        );
+        assert_eq!(
+            parse_shortcut("Meta+Alt+Digit1"),
+            Some((Some(Modifiers::META | Modifiers::ALT), Code::Digit1))
+        );
+        assert_eq!(parse_shortcut("KeyP"), Some((None, Code::KeyP)));
+        assert_eq!(parse_shortcut("Ctrl+Ctrl+KeyP"), None);
+        assert_eq!(parse_shortcut("Hyper+KeyP"), None);
+        assert_eq!(parse_shortcut("+KeyP"), None);
+        assert_eq!(parse_shortcut("Ctrl+"), None);
+        assert_eq!(parse_shortcut("Ctrl+KeyP+Alt"), None);
+        assert_eq!(parse_shortcut("Ctrl+ShiftLeft"), None);
+    }
+
+    #[test]
     fn rejects_invalid_and_reserved_shortcut_codes() {
         assert_eq!(parse_code(""), None);
         assert_eq!(parse_code("not a key"), None);
@@ -339,7 +386,7 @@ mod tests {
 
         let ids: Vec<&str> = resolved.iter().map(|(action, _)| action.id()).collect();
         assert_eq!(ids, vec!["playPause", "previous", "volumeDown"]);
-        assert_eq!(resolved[2].1, Code::F10);
+        assert_eq!(resolved[2].1.key, Code::F10);
         assert_eq!(errors.len(), 2);
         assert_eq!(errors[0]["action"], "next");
         assert_eq!(errors[1]["action"], "volumeUp");

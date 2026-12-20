@@ -32,6 +32,22 @@ const storageKey = 'jesty-keybinds'
 const settingsEvent = 'jesty-keybinds'
 const codePattern = /^[A-Za-z0-9]{1,32}$/
 
+export type KeybindModifier = 'Meta' | 'Ctrl' | 'Alt' | 'Shift'
+
+export interface KeybindChord {
+  modifiers: KeybindModifier[]
+  code: string
+}
+
+const modifierOrder: KeybindModifier[] = ['Meta', 'Ctrl', 'Alt', 'Shift']
+const modifierAliases: Record<string, KeybindModifier> = {
+  Meta: 'Meta',
+  Ctrl: 'Ctrl',
+  Control: 'Ctrl',
+  Alt: 'Alt',
+  Shift: 'Shift',
+}
+
 export const defaultKeybindSettings: KeybindSettings = {
   playPause: 'F8',
   previous: 'F7',
@@ -41,10 +57,32 @@ export const defaultKeybindSettings: KeybindSettings = {
   volumeDown: 'F10',
 }
 
+export function parseKeybind(value: string | null | undefined): KeybindChord | null {
+  if (!value) return null
+  const parts = value.split('+')
+  const code = parts.pop()
+  if (!code || !codePattern.test(code)) return null
+  const modifiers = new Set<KeybindModifier>()
+  for (const part of parts) {
+    const modifier = modifierAliases[part]
+    if (!modifier || modifiers.has(modifier)) return null
+    modifiers.add(modifier)
+  }
+  return {
+    modifiers: modifierOrder.filter((modifier) => modifiers.has(modifier)),
+    code,
+  }
+}
+
+function formatKeybind(chord: KeybindChord): string {
+  return [...chord.modifiers, chord.code].join('+')
+}
+
 const normalizeBinding = (value: unknown, fallback: string | null): string | null => {
   if (value === null) return null
-  if (typeof value === 'string' && codePattern.test(value)) return value
-  return fallback
+  if (typeof value !== 'string') return fallback
+  const chord = parseKeybind(value)
+  return chord ? formatKeybind(chord) : fallback
 }
 
 export function normalizeKeybindSettings(value: unknown): KeybindSettings {
@@ -142,9 +180,7 @@ export function useKeybindSettings(): [
   return [settings, update]
 }
 
-/** A short printable label for a KeyboardEvent.code such as F7 or KeyP. */
-export function keybindLabel(code: string | null): string {
-  if (!code) return 'Not set'
+function keyCodeLabel(code: string): string {
   if (code.startsWith('Key') && code.length === 4) return code.slice(3)
   if (code.startsWith('Digit') && code.length === 6) return code.slice(5)
   if (code.startsWith('Numpad') && code.length > 6) return `Num ${code.slice(6)}`
@@ -180,6 +216,28 @@ export function keybindLabel(code: string | null): string {
   return names[code] ?? code
 }
 
+function metaModifierLabel(): string {
+  if (typeof navigator === 'undefined') return 'Meta'
+  const platform = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`
+  if (/mac|iphone|ipad|ipod/i.test(platform)) return 'Cmd'
+  if (/win/i.test(platform)) return 'Win'
+  return 'Super'
+}
+
+function modifierLabel(modifier: KeybindModifier): string {
+  return modifier === 'Meta' ? metaModifierLabel() : modifier
+}
+
+/** A short printable label for a KeyboardEvent.code or chord such as F7 or Ctrl+Shift+KeyP. */
+export function keybindLabel(code: string | null): string {
+  if (!code) return 'Not set'
+  const chord = parseKeybind(code)
+  if (!chord) return code
+  const base = keyCodeLabel(chord.code)
+  if (chord.modifiers.length === 0) return base
+  return [...chord.modifiers.map(modifierLabel), base].join('+')
+}
+
 const modifierCodes = new Set([
   'ShiftLeft',
   'ShiftRight',
@@ -195,9 +253,14 @@ const modifierCodes = new Set([
   'ContextMenu',
 ])
 
+/** True for a keydown that only pressed a modifier, which cannot be a shortcut by itself. */
+export function isModifierKeyCode(code: string): boolean {
+  return modifierCodes.has(code)
+}
+
 /**
- * The key code that can be assigned from a keydown event. Modifier-only keys,
- * Escape/Tab/Space and modifier chords are reserved for the UI or the browser.
+ * The key code (or modifier chord) that can be assigned from a keydown event.
+ * Modifier-only keys and Escape/Tab/Space remain reserved for the UI or browser.
  */
 export function recordableKeyCode(event: KeyboardEvent): string | null {
   const code = event.code
@@ -205,6 +268,11 @@ export function recordableKeyCode(event: KeyboardEvent): string | null {
   if (code === 'Escape' || code === 'Backspace' || code === 'Delete' || code === 'Tab' || code === 'Space') {
     return null
   }
-  if (event.ctrlKey || event.metaKey || event.altKey) return null
-  return codePattern.test(code) ? code : null
+  if (!codePattern.test(code)) return null
+  const modifiers: KeybindModifier[] = []
+  if (event.metaKey) modifiers.push('Meta')
+  if (event.ctrlKey) modifiers.push('Ctrl')
+  if (event.altKey) modifiers.push('Alt')
+  if (event.shiftKey) modifiers.push('Shift')
+  return formatKeybind({ modifiers, code })
 }

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   keybindLabel,
   normalizeKeybindSettings,
+  parseKeybind,
   readKeybindSettings,
   recordableKeyCode,
   setDesktopKeybindsSuspended,
@@ -84,29 +85,45 @@ describe('keybinds', () => {
     })
   })
 
-  it('formats readable labels', () => {
+  it('formats readable labels, including modifier combinations', () => {
     expect(keybindLabel('F8')).toBe('F8')
     expect(keybindLabel('KeyP')).toBe('P')
     expect(keybindLabel('Digit1')).toBe('1')
+    expect(keybindLabel('Ctrl+Shift+KeyP')).toBe('Ctrl+Shift+P')
+    expect(keybindLabel('Ctrl+Alt+Digit1')).toBe('Ctrl+Alt+1')
     expect(keybindLabel(null)).toBe('Not set')
   })
 
-  it('rejects reserved, modifier and chord keys while recording', () => {
+  it('normalizes chord order and rejects malformed chords', () => {
+    expect(parseKeybind('Shift+Ctrl+KeyP')).toEqual({
+      modifiers: ['Ctrl', 'Shift'],
+      code: 'KeyP',
+    })
+    expect(normalizeKeybindSettings({ next: 'Shift+Ctrl+KeyP' }).next)
+      .toBe('Ctrl+Shift+KeyP')
+    expect(normalizeKeybindSettings({ next: 'Hyper+KeyP' }).next).toBe('F9')
+    expect(normalizeKeybindSettings({ next: 'Ctrl+Ctrl+KeyP' }).next).toBe('F9')
+  })
+
+  it('records modifier combinations and rejects reserved keys', () => {
     const key = (code: string, extra: Partial<KeyboardEvent> = {}) =>
       recordableKeyCode({
         code,
         ctrlKey: false,
         metaKey: false,
         altKey: false,
+        shiftKey: false,
         ...extra,
       } as KeyboardEvent)
 
     expect(key('F8')).toBe('F8')
     expect(key('KeyP')).toBe('KeyP')
+    expect(key('KeyP', { ctrlKey: true, shiftKey: true })).toBe('Ctrl+Shift+KeyP')
+    expect(key('KeyP', { metaKey: true, altKey: true })).toBe('Meta+Alt+KeyP')
+    expect(key('MediaTrackNext', { ctrlKey: true })).toBe('Ctrl+MediaTrackNext')
     expect(key('ShiftLeft')).toBeNull()
     expect(key('Escape')).toBeNull()
     expect(key('Space')).toBeNull()
-    expect(key('KeyP', { metaKey: true })).toBeNull()
   })
 
   it('syncs bindings and the bridge token to the desktop shell', async () => {

@@ -16,7 +16,6 @@ import { coverKeys, getCachedCover, loadSongCover } from './coverCache'
 import type { Song } from './api'
 import { parseLrc, type LyricLine } from './lrc'
 import { SwipeableSongRow } from './SongSwipe'
-import { useKeybindSettings } from './keybinds'
 import {
   emptyMiniPlaybackState,
   MINI_COLLAPSED_HEIGHT,
@@ -31,6 +30,7 @@ import {
   writeMiniLocked,
   type HostToMiniMessage,
   type MiniLyricsPayload,
+  type MiniPanelPlacement,
   type MiniPlaybackState,
   type MiniQueueTuner,
   type MiniSong,
@@ -129,6 +129,8 @@ export default function MiniPlayer() {
   const [queueIndex, setQueueIndex] = useState(-1)
   const [queueName, setQueueName] = useState('')
   const [panel, setPanel] = useState<MiniPanel>(null)
+  const [panelPlacement, setPanelPlacement] = useState<MiniPanelPlacement>('down')
+  const panelPlacementRef = useRef<MiniPanelPlacement>('down')
   const [volumeOpen, setVolumeOpen] = useState(false)
   const [locked, setLocked] = useState(readMiniLocked)
   const [activeLyricIndex, setActiveLyricIndex] = useState(-1)
@@ -141,13 +143,13 @@ export default function MiniPlayer() {
   const [copied, setCopied] = useState(false)
   const [dragVolume, setDragVolume] = useState<number | null>(null)
   const [partyCode, setPartyCode] = useState('')
-  const [keybinds] = useKeybindSettings()
 
   const channelRef = useRef<BroadcastChannel | null>(null)
   const currentSongId = state.song?.id ?? null
   const currentSongIdRef = useRef<string | null>(currentSongId)
   currentSongIdRef.current = currentSongId
   const searchRequestRef = useRef(0)
+  const resizeRequestRef = useRef(0)
   const copiedTimerRef = useRef<number | null>(null)
   const lyricsScrollRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLElement>(null)
@@ -177,6 +179,14 @@ export default function MiniPlayer() {
     } catch {
       // The main window may be restarting; the channel reconnects on reload.
     }
+  }
+
+  async function resizePanel(width: number, height: number) {
+    const request = ++resizeRequestRef.current
+    const placement = await resizeMiniPlayer(width, height)
+    if (request !== resizeRequestRef.current || placement === panelPlacementRef.current) return
+    panelPlacementRef.current = placement
+    setPanelPlacement(placement)
   }
 
   useEffect(() => {
@@ -287,7 +297,7 @@ export default function MiniPlayer() {
 
   useEffect(() => {
     if (panel === 'party') return
-    void resizeMiniPlayer(MINI_WIDTH, panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT)
+    void resizePanel(MINI_WIDTH, panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT)
   }, [panel])
 
   // The party panel grows with its content instead of always reserving the
@@ -308,7 +318,7 @@ export default function MiniPlayer() {
         MINI_PANEL_HEIGHT,
         Math.max(MINI_COLLAPSED_HEIGHT + 60, Math.ceil(chromeHeight + 1 + 20 + contentHeight) + 2),
       )
-      void resizeMiniPlayer(MINI_WIDTH, desired)
+      void resizePanel(MINI_WIDTH, desired)
     }
     measure()
     const timer = window.setTimeout(measure, 0)
@@ -371,52 +381,6 @@ export default function MiniPlayer() {
     if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
     if (volumeSendTimerRef.current !== null) window.clearTimeout(volumeSendTimerRef.current)
   }, [])
-
-  useEffect(() => {
-    function handleKeys(event: KeyboardEvent) {
-      if (event.defaultPrevented) return
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const target = event.target
-      if (target instanceof HTMLElement) {
-        if (target.isContentEditable) return
-        if (target.closest('input, textarea, select, [contenteditable="true"]')) return
-      }
-      const code = event.code
-      if (!code) return
-      if (keybinds.volumeUp && code === keybinds.volumeUp) {
-        event.preventDefault()
-        send({ type: 'volumeUp' })
-        return
-      }
-      if (keybinds.volumeDown && code === keybinds.volumeDown) {
-        event.preventDefault()
-        send({ type: 'volumeDown' })
-        return
-      }
-      if (event.repeat) return
-      if (keybinds.toggleMiniPlayer && code === keybinds.toggleMiniPlayer) {
-        event.preventDefault()
-        void toggleMiniPlayerWindow()
-        return
-      }
-      if (keybinds.playPause && code === keybinds.playPause) {
-        event.preventDefault()
-        send({ type: 'toggle' })
-        return
-      }
-      if (keybinds.previous && code === keybinds.previous) {
-        event.preventDefault()
-        send({ type: 'previous' })
-        return
-      }
-      if (keybinds.next && code === keybinds.next) {
-        event.preventDefault()
-        send({ type: 'next' })
-      }
-    }
-    window.addEventListener('keydown', handleKeys)
-    return () => window.removeEventListener('keydown', handleKeys)
-  }, [keybinds])
 
   function seek(value: number) {
     const duration = state.duration > 0 ? state.duration : Number.POSITIVE_INFINITY
@@ -628,7 +592,11 @@ export default function MiniPlayer() {
   }, [activeLyricIndex, panel])
 
   return (
-    <div className="mini-player" data-locked={locked ? 'true' : undefined}>
+    <div
+      className="mini-player"
+      data-locked={locked ? 'true' : undefined}
+      data-panel-placement={panel ? panelPlacement : undefined}
+    >
       <header className="mini-header" ref={headerRef} onMouseDown={startDrag}>
         <button
           className="mini-brand"

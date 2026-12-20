@@ -163,12 +163,29 @@ export async function toggleMiniPlayerWindow(): Promise<void> {
   await postDesktopBridge('/__mini/toggle')
 }
 
-export async function resizeMiniPlayer(width: number, height: number): Promise<void> {
+export type MiniPanelPlacement = 'up' | 'down'
+
+export async function resizeMiniPlayer(
+  width: number,
+  height: number,
+): Promise<MiniPanelPlacement> {
+  if (!desktopBridgeAvailable()) return 'down'
   const params = new URLSearchParams({
     width: String(Math.round(width)),
     height: String(Math.round(height)),
   })
-  await postDesktopBridge(`/__mini/resize?${params.toString()}`)
+  try {
+    const response = await fetch(`/__mini/resize?${params.toString()}`, {
+      method: 'POST',
+      headers: desktopBridgeHeaders(),
+    })
+    if (!response.ok) return 'down'
+    const payload = await response.json() as { placement?: unknown }
+    return payload.placement === 'up' ? 'up' : 'down'
+  } catch {
+    // The shell may be restarting; keep the panel below the controls.
+    return 'down'
+  }
 }
 
 export async function showMainWindow(): Promise<void> {

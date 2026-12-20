@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { desktopBridgeAvailable, desktopBridgeHeaders } from './desktopBridge'
 
 export type KeybindAction =
   | 'playPause'
@@ -89,6 +90,31 @@ export function writeKeybindSettings(settings: KeybindSettings): void {
   window.dispatchEvent(new Event(settingsEvent))
 }
 
+async function postKeybindBridge(path: string, body: unknown): Promise<void> {
+  if (!desktopBridgeAvailable()) return
+  try {
+    await fetch(path, {
+      method: 'POST',
+      headers: desktopBridgeHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(body),
+    })
+  } catch {
+    // The shell may be restarting; the next setting change syncs again.
+  }
+}
+
+/** Sends the saved shortcuts to the desktop shell so they work globally. */
+export async function syncDesktopKeybinds(settings: KeybindSettings): Promise<void> {
+  await postKeybindBridge('/__keybinds/sync', {
+    bindings: normalizeKeybindSettings(settings),
+  })
+}
+
+/** Pauses the native global shortcuts while the settings card records a key. */
+export async function setDesktopKeybindsSuspended(suspended: boolean): Promise<void> {
+  await postKeybindBridge('/__keybinds/suspend', { suspended })
+}
+
 export function useKeybindSettings(): [
   KeybindSettings,
   (patch: Partial<KeybindSettings>) => void,
@@ -104,6 +130,10 @@ export function useKeybindSettings(): [
       window.removeEventListener('storage', refresh)
     }
   }, [])
+
+  useEffect(() => {
+    void syncDesktopKeybinds(settings)
+  }, [settings])
 
   const update = useCallback((patch: Partial<KeybindSettings>) => {
     writeKeybindSettings({ ...readKeybindSettings(), ...patch })

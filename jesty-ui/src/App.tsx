@@ -149,7 +149,6 @@ import {
 } from './audioCache'
 import { nativeMediaAvailable, syncNativeMediaPosition, syncNativeMediaState } from './nativeMedia'
 import { useMiniPlayerHost } from './miniPlayerHost'
-import { toggleMiniPlayerWindow } from './miniPlayerBridge'
 import { PartyDialog } from './PartyDialog'
 import { useParty } from './useParty'
 import { useOfflineDownloads } from './offlineDownloads'
@@ -1777,6 +1776,7 @@ function LibraryScreen({
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(readVolume)
   const volumeBeforeMute = useRef(1)
+  const changeVolumeRef = useRef<(direction: 1 | -1) => void>(() => {})
 
   function changeVolume(direction: 1 | -1) {
     setVolume((current) => {
@@ -1795,6 +1795,7 @@ function LibraryScreen({
       return next
     })
   }
+  changeVolumeRef.current = changeVolume
   const [devices, setDevices] = useState<DevicesResponse | null>(null)
   const [devicesOpen, setDevicesOpen] = useState(false)
   const isPlayingRef = useRef(isPlaying)
@@ -2254,7 +2255,8 @@ function LibraryScreen({
   const smartSummary = smartId ? smartPlaylists.find((item) => item.id === smartId) : undefined
   const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
   const playbackSettings = usePlaybackSettings()[0]
-  const keybindSettings = useKeybindSettings()[0]
+  // Keeps the desktop shell's native global shortcuts in sync with the saved bindings.
+  useKeybindSettings()
   const gainFactor = playbackSettings.normalizeLoudness
     && typeof playbackGainDb === 'number'
     && playbackGainDb !== 0
@@ -3693,6 +3695,12 @@ function LibraryScreen({
           case 'shuffle':
             actions.shuffle(typeof value === 'boolean' ? value : undefined)
             break
+          case 'volumeUp':
+            changeVolumeRef.current(1)
+            break
+          case 'volumeDown':
+            changeVolumeRef.current(-1)
+            break
         }
       }
     }
@@ -3813,77 +3821,6 @@ function LibraryScreen({
     window.addEventListener('keydown', handleSpacebar)
     return () => window.removeEventListener('keydown', handleSpacebar)
   }, [currentSong, playbackUrl, togglePlayback])
-
-  useEffect(() => {
-    if (!desktopShell) return
-
-    function handleKeybind(event: KeyboardEvent) {
-      if (event.defaultPrevented) return
-      if (event.ctrlKey || event.metaKey || event.altKey) return
-      const target = event.target
-      if (target instanceof HTMLElement) {
-        if (target.isContentEditable) return
-        if (target.closest('input, textarea, select, [contenteditable="true"]')) return
-      }
-
-      const code = event.code
-      if (!code) return
-      // Volume keys repeat while held, unlike transport keys which would skip
-      // through the whole queue on a long press.
-      if (keybindSettings.volumeUp && code === keybindSettings.volumeUp) {
-        event.preventDefault()
-        changeVolume(1)
-        return
-      }
-      if (keybindSettings.volumeDown && code === keybindSettings.volumeDown) {
-        event.preventDefault()
-        changeVolume(-1)
-        return
-      }
-      if (event.repeat) return
-      if (keybindSettings.toggleMiniPlayer && code === keybindSettings.toggleMiniPlayer) {
-        event.preventDefault()
-        void toggleMiniPlayerWindow()
-        return
-      }
-      if (keybindSettings.playPause && code === keybindSettings.playPause) {
-        event.preventDefault()
-        if (partyFollowingRef.current) {
-          partyTransportRef.current({
-            action: audioRef.current?.paused ? 'play' : 'pause',
-          })
-          return
-        }
-        togglePlayback()
-        return
-      }
-      if (keybindSettings.previous && code === keybindSettings.previous) {
-        event.preventDefault()
-        if (partyFollowingRef.current) {
-          partyTransportRef.current({ action: 'previous' })
-          return
-        }
-        const audio = audioRef.current
-        if (!isRadioRef.current && audio && audio.currentTime > 5) {
-          seekActiveAudio(0)
-          return
-        }
-        previousTrackRef.current()
-        return
-      }
-      if (keybindSettings.next && code === keybindSettings.next) {
-        event.preventDefault()
-        if (partyFollowingRef.current) {
-          partyTransportRef.current({ action: 'next' })
-          return
-        }
-        nextTrackRef.current()
-      }
-    }
-
-    window.addEventListener('keydown', handleKeybind)
-    return () => window.removeEventListener('keydown', handleKeybind)
-  }, [keybindSettings, togglePlayback])
 
   async function submitPlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()

@@ -21,6 +21,7 @@ mod media;
 mod mini;
 mod offline;
 mod power;
+mod shortcuts;
 mod taskbar;
 
 /// The built Jesty UI is embedded at compile time so release builds do not need
@@ -98,6 +99,7 @@ fn main() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(shortcuts::plugin())
         .setup(|app| {
             // Registered before the UI server starts so a download request can
             // never arrive before the state exists.
@@ -475,12 +477,71 @@ fn mini_route(
             let height = offline::query_param(raw_url, "height")
                 .and_then(|value| value.parse::<f64>().ok())
                 .unwrap_or(116.0);
-            mini::resize(app, width, height);
-            Some(json_response(200, json!({ "ok": true })))
+            let placement = mini::resize(app, width, height);
+            Some(json_response(
+                200,
+                json!({ "ok": true, "placement": placement }),
+            ))
         }
         "/__mini/show-main" => {
             show_main_window(app);
             Some(json_response(200, json!({ "ok": true })))
+        }
+        _ => Some(json_response(404, json!({ "error": "not found" }))),
+    }
+}
+
+/// Keeps the native global shortcuts in sync with the keybinds stored by the UI
+/// and suspends them while the settings card is recording a new key.
+fn keybinds_route(
+    method: &Method,
+    path: &str,
+    raw_url: &str,
+    request: &mut tiny_http::Request,
+    app: &tauri::AppHandle,
+) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    if !path.starts_with("/__keybinds/") {
+        return None;
+    }
+    if method != &Method::Post {
+        return Some(json_response(405, json!({ "error": "use POST" })));
+    }
+    if !offline_request_allowed(request, raw_url) {
+        return Some(json_response(403, json!({ "error": "forbidden" })));
+    }
+
+    let mut body = Vec::new();
+    if request
+        .as_reader()
+        .take(8192)
+        .read_to_end(&mut body)
+        .is_err()
+    {
+        return Some(json_response(
+            400,
+            json!({ "error": "could not read body" }),
+        ));
+    }
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => return Some(json_response(400, json!({ "error": "invalid JSON" }))),
+    };
+
+    match path {
+        "/__keybinds/sync" => match shortcuts::sync(app, &payload) {
+            Ok(result) => Some(json_response(200, result)),
+            Err(error) => Some(json_response(400, json!({ "error": error }))),
+        },
+        "/__keybinds/suspend" => {
+            let suspended = payload
+                .get("suspended")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            shortcuts::set_suspended(app, suspended);
+            Some(json_response(
+                200,
+                json!({ "ok": true, "suspended": suspended }),
+            ))
         }
         _ => Some(json_response(404, json!({ "error": "not found" }))),
     }
@@ -692,7 +753,8 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     // token as offline files, so another local process or tab cannot drive the app.
     if (path.starts_with("/__update/")
         || path.starts_with("/__media/")
-        || path.starts_with("/__mini/"))
+        || path.starts_with("/__mini/")
+        || path.starts_with("/__keybinds/"))
         && !offline_request_allowed(&request, &raw_url)
     {
         let _ = request.respond(json_response(403, json!({ "error": "forbidden" })));
@@ -710,6 +772,11 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     }
 
     if let Some(response) = mini_route(&method, path, &raw_url, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if let Some(response) = keybinds_route(&method, path, &raw_url, &mut request, app) {
         let _ = request.respond(response);
         return;
     }

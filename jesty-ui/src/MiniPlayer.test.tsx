@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import MiniPlayer from './MiniPlayer'
 import { miniPlayerChannelName, type MiniPlaybackState } from './miniPlayerBridge'
@@ -70,6 +70,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   FakeBroadcastChannel.instances = []
   localStorage.clear()
+  delete (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__
 })
 
 describe('MiniPlayer', () => {
@@ -106,6 +107,32 @@ describe('MiniPlayer', () => {
     expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 0.78 })
     fireEvent.keyDown(volumeSlider, { key: 'End' })
     expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 1 })
+  })
+
+  it('flips the panel above the controls when the shell reports upward placement', async () => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    ;(window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ = true
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        placement: url.includes('height=560') ? 'up' : 'down',
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const { container } = render(<MiniPlayer />)
+
+    emit({})
+    fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+
+    await waitFor(() => {
+      expect(container.querySelector('.mini-player')?.getAttribute('data-panel-placement'))
+        .toBe('up')
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/__mini/resize?width=380&height=560',
+      expect.objectContaining({ method: 'POST' }),
+    )
   })
 
   it('shows the queue panel with the tuner and search commands', () => {

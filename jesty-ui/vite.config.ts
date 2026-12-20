@@ -21,6 +21,30 @@ export default defineConfig(({ mode }) => {
     define: {
       __APP_VERSION__: JSON.stringify(process.env.JESTY_VERSION_NAME || '0.0.0'),
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          // Keep React in its own cacheable chunk instead of one oversized app
+          // bundle; the desktop shell serves local files, so extra chunks are
+          // free and the browser can reuse the framework between builds.
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor',
+                test: /node_modules[\\/]/,
+                priority: 10,
+                maxSize: 350_000,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       // Reachable from phones and tablets on the same network (the proxy keeps
       // /api same-origin, so no CORS is needed there).

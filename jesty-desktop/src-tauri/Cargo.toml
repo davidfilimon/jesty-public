@@ -20,6 +20,11 @@ tauri-plugin-single-instance = "2"
 tiny_http = "0.12"
 getrandom = "0.3"
 
+[patch.crates-io]
+# Local copy of block 0.1.6 with an inhabited extern static type; the upstream
+# crate warns that it will become a hard compile error in a future rustc.
+block = { path = "vendor/block" }
+
 # Only the two media commands the webview cannot expose on macOS. Only built on
 # macOS; other platforms keep the webview Media Session API.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -192,6 +192,11 @@ import './App.css'
 
 type SongSortField = 'title' | 'album' | 'added'
 const pageSize = 30
+// Intl.Collator is reused for every comparison instead of building a fresh
+// options object inside localeCompare; sorting thousands of songs on each
+// search keystroke otherwise dominates the interaction time.
+const textCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+const naturalCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 /** How many recommendations the radio keeps queued after the current song. */
 const RADIO_TAIL = 10
 const defaultHomeFilters: HomeFilters = {
@@ -397,7 +402,7 @@ function getSongBylineParts(
 ): { artist: string; suffix: string } {
   const artist = song.artist || 'Unknown artist'
   const folder = getFolderName(song.filePath)
-  const folderIsAlbum = folder.localeCompare(song.album ?? '', undefined, { sensitivity: 'base' }) === 0
+  const folderIsAlbum = textCollator.compare(folder, song.album ?? '') === 0
   // "Unknown Album" is the neutral folder for untagged files, a folder named
   // after a playlist is what older library layouts produced, and a file
   // loose in the library root has no album folder to name; all three are noise
@@ -422,10 +427,10 @@ function getSongByline(
 }
 
 function compareSongs(left: Song, right: Song): number {
-  return left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
-    || (left.artist ?? '').localeCompare(right.artist ?? '', undefined, { sensitivity: 'base', numeric: true })
-    || (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
-    || left.filePath.localeCompare(right.filePath, undefined, { sensitivity: 'base', numeric: true })
+  return naturalCollator.compare(left.title, right.title)
+    || naturalCollator.compare(left.artist ?? '', right.artist ?? '')
+    || naturalCollator.compare(left.album ?? '', right.album ?? '')
+    || naturalCollator.compare(left.filePath, right.filePath)
 }
 
 function shuffleSongs(songs: Song[]): Song[] {
@@ -846,6 +851,25 @@ async function scanLibraryForSession(tokens: AuthTokens): Promise<AuthTokens> {
     const refreshedTokens = await refreshTokens(tokens.refreshToken)
     await scanAsAdmin(refreshedTokens)
     return refreshedTokens
+  }
+}
+
+/// Opening the library must not hang on the server-side scan. A metadata job or
+/// a big rescan can keep that POST busy for minutes; load what the server has
+/// now and let the next Refresh pick up files the scan eventually finds.
+async function scanLibraryWithTimeout(
+  tokens: AuthTokens,
+  timeoutMs: number,
+): Promise<AuthTokens> {
+  let timer: number | undefined
+  const scan = scanLibraryForSession(tokens).catch(() => null)
+  const timeout = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), timeoutMs)
+  })
+  try {
+    return await Promise.race([scan, timeout]) ?? tokens
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer)
   }
 }
 
@@ -2401,7 +2425,7 @@ function LibraryScreen({
     const tracks = songs
       .filter((candidate) => albumKey(candidate.album ?? '') === key)
       .slice()
-      .sort((left, right) => left.filePath.localeCompare(right.filePath, undefined, { sensitivity: 'base' }))
+      .sort((left, right) => textCollator.compare(left.filePath, right.filePath))
     if (tracks.length === 0) return
     setAlbumDialog({
       album: albumName,
@@ -2564,29 +2588,31 @@ function LibraryScreen({
     return [...albums.values()]
       .sort((left, right) => (
         left.byArtist === right.byArtist
-          ? left.name.localeCompare(right.name, undefined, { sensitivity: 'base', numeric: true })
+          ? naturalCollator.compare(left.name, right.name)
           : left.byArtist ? -1 : 1
       ))
       .map((entry) => entry.name)
   }, [songs, editingSong?.artist])
   const filteredSongs = useMemo(() => {
     const searchQuery = prepareSearchQuery(deferredQuery)
-    const scored = orderedCollectionSongs
+    const compareBySort = (left: Song, right: Song) => {
+      const comparison = sortField === 'title'
+        ? naturalCollator.compare(left.title, right.title)
+        : sortField === 'album'
+          ? naturalCollator.compare(left.album ?? '', right.album ?? '')
+          : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
+      return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
+    }
+    if (searchQuery.tokens.length === 0) {
+      return [...orderedCollectionSongs].sort(compareBySort)
+    }
+    return orderedCollectionSongs
       .map((song) => ({
         song,
         score: scoreSongSearch(songSearchIndex.get(song.id) ?? searchRecordFor(song), searchQuery),
       }))
       .filter((item) => item.score > 0)
-    const compareBySort = (left: Song, right: Song) => {
-      const comparison = sortField === 'title'
-        ? left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
-        : sortField === 'album'
-          ? (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
-          : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
-      return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
-    }
-    return scored
-      .sort((left, right) => searchQuery.tokens.length > 0 && left.score !== right.score
+      .sort((left, right) => left.score !== right.score
         ? right.score - left.score
         : compareBySort(left.song, right.song))
       .map((item) => item.song)
@@ -7018,7 +7044,7 @@ function App() {
 
     let active = true
 
-    scanLibraryForSession(session)
+    scanLibraryWithTimeout(session, 3_000)
       .then(loadLibraryForSession)
       .then((result) => {
         if (!active) return

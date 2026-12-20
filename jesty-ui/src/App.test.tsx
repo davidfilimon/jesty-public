@@ -4379,6 +4379,25 @@ describe('Jesty UI', () => {
     expect(await screen.findByText('First Train')).toBeTruthy()
   })
 
+  it('loads the library without waiting forever for a stuck opening scan', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(scanSongsIfNeeded).mockReturnValue(new Promise(() => {}))
+    vi.useFakeTimers()
+    render(<App />)
+    openLibrary()
+
+    expect(getSongs).not.toHaveBeenCalled()
+    await act(async () => {
+      vi.advanceTimersByTime(3_000)
+    })
+    vi.useRealTimers()
+    // The pending scan promise must not leak into the tests that follow.
+    vi.mocked(scanSongsIfNeeded).mockReset()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+  })
+
   it('shows recommendations with their reason on Home and plays them', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)

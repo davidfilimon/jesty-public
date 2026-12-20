@@ -4,6 +4,7 @@ using Jesty.Music.Api.Domain;
 using Jesty.Music.Api.Infrastructure;
 using Jesty.Music.Api.Infrastructure.Logging;
 using Jesty.Music.Api.Services;
+using System.IO.Compression;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,6 +12,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
@@ -222,6 +224,24 @@ builder.Services.AddCors(options =>
             .SetIsOriginAllowed(origin => CorsOriginPolicy.IsAllowedOrigin(origin, allowedOrigins))
             .AllowAnyHeader()
             .AllowAnyMethod()));
+// Large library responses (thousands of songs) are mostly repeated JSON keys;
+// Brotli/Gzip cuts them by roughly an order of magnitude on remote connections.
+// Audio and image ranges are excluded by the MIME type allowlist.
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(
+    [
+        "application/json",
+        "application/problem+json"
+    ]);
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+    options.Level = CompressionLevel.Fastest);
+builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+    options.Level = CompressionLevel.Fastest);
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -427,6 +447,8 @@ app.Use(async (context, next) =>
 
     await next(context);
 });
+
+app.UseResponseCompression();
 
 if (!app.Environment.IsDevelopment())
 {

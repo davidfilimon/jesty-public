@@ -98,12 +98,9 @@ public sealed class GenreLookupService(
 
     private async Task RunAsync(Job job)
     {
-        await LibrarySync.Gate.WaitAsync();
         try
         {
-            try
-            {
-                using var scope = scopeFactory.CreateScope();
+            using var scope = scopeFactory.CreateScope();
             var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
             var allSongs = await database.Songs.ToListAsync();
 
@@ -311,27 +308,12 @@ public sealed class GenreLookupService(
 
                         // A playlist folder ("Drive") or "Unknown Album" hides the
                         // real album on disk; the file follows the library.
-                        var songPlaylists = playlistNames.TryGetValue(song.Id, out var foundPlaylists)
-                            ? foundPlaylists
-                            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        var moveSource = song.FilePath;
-                        if (organizer.MoveIntoAlbumFolder(song, song.Album, songPlaylists))
+                        if (await MoveIntoAlbumFolderAsync(database, song, playlistNames))
                         {
                             songMoved = true;
                             moved++;
-                            unsaved++;
-                            // Persist the new path immediately; if the write fails, put
-                            // the file back so the database and the disk never disagree.
-                            try
-                            {
-                                await database.SaveChangesAsync();
-                                unsaved = 0;
-                            }
-                            catch
-                            {
-                                organizer.MoveBack(song, moveSource);
-                                throw;
-                            }
+                            // The move helper persisted every pending change with it.
+                            unsaved = 0;
                         }
                     }
                     else if (candidate.AlbumSuspect
@@ -414,7 +396,7 @@ public sealed class GenreLookupService(
                 // Save in batches so a restart keeps most of the work.
                 if (unsaved >= 10)
                 {
-                    await database.SaveChangesAsync();
+                    await SaveChangesUnderGateAsync(database);
                     unsaved = 0;
                 }
             }
@@ -433,24 +415,10 @@ public sealed class GenreLookupService(
                     continue;
                 }
 
-                var songPlaylists = playlistNames.TryGetValue(song.Id, out var foundPlaylists)
-                    ? foundPlaylists
-                    : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var moveSource = song.FilePath;
-                if (organizer.MoveIntoAlbumFolder(song, song.Album, songPlaylists, anyFolder: true))
+                if (await MoveIntoAlbumFolderAsync(database, song, playlistNames, anyFolder: true))
                 {
                     moved++;
-                    unsaved++;
-                    try
-                    {
-                        await database.SaveChangesAsync();
-                        unsaved = 0;
-                    }
-                    catch
-                    {
-                        organizer.MoveBack(song, moveSource);
-                        throw;
-                    }
+                    unsaved = 0;
                 }
             }
 
@@ -482,7 +450,7 @@ public sealed class GenreLookupService(
 
                     if (unsaved >= 10)
                     {
-                        await database.SaveChangesAsync();
+                        await SaveChangesUnderGateAsync(database);
                         unsaved = 0;
                     }
                 }
@@ -490,7 +458,7 @@ public sealed class GenreLookupService(
 
             if (unsaved > 0)
             {
-                await database.SaveChangesAsync();
+                await SaveChangesUnderGateAsync(database);
             }
 
             SetFinished(
@@ -528,12 +496,120 @@ public sealed class GenreLookupService(
             {
                 _ = Task.Run(() => RunAsync(next));
             }
+        }
+    }
+
+    /// <summary>
+    /// File moves and database writes share the library gate with scans, imports
+    /// and deletes, but each lookup waits on Deezer for seconds. Holding the gate
+    /// for the whole job starved every other operation (and clients waited on
+    /// their opening scan until the lookup finished), so it is taken only around
+    /// the short write sections.
+    /// </summary>
+    private static async Task SaveChangesUnderGateAsync(MusicDbContext database)
+    {
+        await LibrarySync.Gate.WaitAsync();
+        try
+        {
+            await SaveChangesAsync(database);
+        }
+        finally
+        {
+            LibrarySync.Gate.Release();
+        }
+    }
+
+    private async Task<bool> MoveIntoAlbumFolderAsync(
+        MusicDbContext database,
+        Song song,
+        Dictionary<Guid, HashSet<string>> playlistNames,
+        bool anyFolder = false)
+    {
+        if (string.IsNullOrWhiteSpace(song.Album))
+        {
+            return false;
+        }
+
+        var songPlaylists = playlistNames.TryGetValue(song.Id, out var foundPlaylists)
+            ? foundPlaylists
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await LibrarySync.Gate.WaitAsync();
+        try
+        {
+            // A delete or a scan may have removed the row while the lookup was
+            // waiting on the network. Do not move a file for a song that is gone.
+            if (!await database.Songs.AnyAsync(item => item.Id == song.Id))
+            {
+                database.Entry(song).State = EntityState.Detached;
+                return false;
+            }
+
+            var moveSource = song.FilePath;
+            if (!organizer.MoveIntoAlbumFolder(song, song.Album, songPlaylists, anyFolder))
+            {
+                return false;
+            }
+
+            try
+            {
+                // Persist the new path immediately; if the write fails, put the
+                // file back so the database and the disk never disagree.
+                await SaveChangesAsync(database);
+                return true;
+            }
+            catch
+            {
+                organizer.MoveBack(song, moveSource);
+                throw;
             }
         }
         finally
         {
             LibrarySync.Gate.Release();
         }
+    }
+
+    private static async Task SaveChangesAsync(MusicDbContext database)
+    {
+        // A song (or its cover row) can be deleted by another request while this
+        // job is between batches. Drop those tracked changes instead of failing
+        // the whole run with a concurrency/FK error.
+        var referencedIds = database.ChangeTracker.Entries<Song>()
+            .Where(entry => entry.State is EntityState.Modified or EntityState.Added)
+            .Select(entry => entry.Entity.Id)
+            .Concat(database.ChangeTracker.Entries<SongCover>()
+                .Where(entry => entry.State is EntityState.Modified or EntityState.Added)
+                .Select(entry => entry.Entity.SongId))
+            .Distinct()
+            .ToList();
+        if (referencedIds.Count > 0)
+        {
+            var existingIds = (await database.Songs
+                .Where(song => referencedIds.Contains(song.Id))
+                .Select(song => song.Id)
+                .ToListAsync())
+                .ToHashSet();
+            if (existingIds.Count != referencedIds.Count)
+            {
+                foreach (var entry in database.ChangeTracker.Entries<Song>()
+                    .Where(entry => entry.State is EntityState.Modified or EntityState.Added
+                        && !existingIds.Contains(entry.Entity.Id))
+                    .ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
+
+                foreach (var entry in database.ChangeTracker.Entries<SongCover>()
+                    .Where(entry => entry.State is EntityState.Modified or EntityState.Added
+                        && !existingIds.Contains(entry.Entity.SongId))
+                    .ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
+            }
+        }
+
+        await database.SaveChangesAsync();
     }
 
     private async Task<(string? Genre, string? AlbumTitle, string? CoverUrl, DeezerMatch? Match, bool NetworkFailed)> LookupAsync(

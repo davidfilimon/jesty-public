@@ -65,6 +65,9 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.HasIndex(song => song.Genre);
             entity.HasIndex(song => song.Year);
             entity.HasIndex(song => song.Country);
+            // The library endpoint orders by artist then title, and server-side
+            // listings keep the same order so the database can scan the index.
+            entity.HasIndex(song => new { song.Artist, song.Title });
             entity.Property(song => song.FilePath)
                 .HasColumnName("file_path")
                 .HasColumnType("text")

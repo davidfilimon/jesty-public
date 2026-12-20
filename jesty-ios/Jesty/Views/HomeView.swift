@@ -16,6 +16,7 @@ struct HomeView: View {
     @State private var releasesSeen: String?
     @State private var showReleases = false
     @State private var search = ""
+    @State private var searchResults: [Song] = []
     @FocusState private var searchFocused: Bool
     @StateObject private var accountSearch = UserSearchModel()
     @State private var selectedAccount: UserSearchResult?
@@ -23,6 +24,11 @@ struct HomeView: View {
     /// A search shows the first 20 matches; that keeps the list instant on a
     /// large library where filtering every song on each keystroke was slow.
     private static let searchLimit = 20
+
+    private struct SearchTaskKey: Equatable {
+        let query: String
+        let version: Int
+    }
 
     private var searchQuery: String {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,19 +56,47 @@ struct HomeView: View {
         return downloaded + library.playlists.filter { !downloadedIds.contains($0.id) }
     }
 
-    private var searchResults: [Song] {
-        let query = SongSearch.prepare(searchQuery)
-        guard !query.tokens.isEmpty else {
-            return []
+    /// Runs the library search off the main thread and keeps only the best
+    /// matches. Recomputing and sorting the whole library in `body` (which ran
+    /// again for every SwiftUI update while typing) made the Home search lag.
+    nonisolated private static func searchSongs(
+        entries: [SongSearchEntry],
+        query: String,
+        limit: Int
+    ) -> [Song] {
+        let prepared = SongSearch.prepare(query)
+        guard !prepared.tokens.isEmpty, limit > 0 else { return [] }
+        func comesBefore(
+            _ left: SongSearchEntry, _ leftScore: Int,
+            _ right: SongSearchEntry, _ rightScore: Int
+        ) -> Bool {
+            if leftScore != rightScore { return leftScore > rightScore }
+            return left.song.title.localizedCaseInsensitiveCompare(right.song.title) == .orderedAscending
         }
-        let matches = library.searchEntries
-            .map { (entry: $0, score: SongSearch.score($0, query: query)) }
-            .filter { $0.score > 0 }
-            .sorted { left, right in
-                if left.score != right.score { return left.score > right.score }
-                return left.entry.song.title.localizedCaseInsensitiveCompare(right.entry.song.title) == .orderedAscending
+        var top: [(entry: SongSearchEntry, score: Int)] = []
+        top.reserveCapacity(limit)
+        for entry in entries {
+            let score = SongSearch.score(entry, query: prepared)
+            guard score > 0 else { continue }
+            if top.count == limit {
+                let last = top[top.count - 1]
+                if !comesBefore(entry, score, last.entry, last.score) { continue }
             }
-        return Array(matches.prefix(Self.searchLimit).map { $0.entry.song })
+            var low = 0
+            var high = top.count
+            while low < high {
+                let mid = (low + high) / 2
+                let current = top[mid]
+                if comesBefore(entry, score, current.entry, current.score) {
+                    high = mid
+                } else {
+                    low = mid + 1
+                }
+            }
+            top.insert((entry, score), at: low)
+            if top.count > limit { top.removeLast() }
+        }
+        return top.map(\.entry.song)
     }
 
     var body: some View {
@@ -158,6 +192,23 @@ struct HomeView: View {
             }
             .task(id: searchQuery) {
                 await accountSearch.search(query: searchQuery, session: session)
+            }
+            .task(id: SearchTaskKey(query: searchQuery, version: library.songsVersion)) {
+                let query = searchQuery
+                let entries = library.searchEntries
+                guard !query.isEmpty else {
+                    if !searchResults.isEmpty { searchResults = [] }
+                    return
+                }
+                // A fast typist should not trigger a full library scan per key.
+                try? await Task.sleep(for: .milliseconds(70))
+                if Task.isCancelled { return }
+                let limit = Self.searchLimit
+                let found = await Task.detached(priority: .userInitiated) {
+                    Self.searchSongs(entries: entries, query: query, limit: limit)
+                }.value
+                guard !Task.isCancelled else { return }
+                searchResults = found
             }
             .sheet(item: $selectedAccount) { account in
                 PublicProfileSheet(result: account)

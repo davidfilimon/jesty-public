@@ -16,12 +16,14 @@ final class UserSearchModel: ObservableObject {
         let current = generation
 
         guard trimmed.count >= 2 else {
-            results = []
-            isLoading = false
+            if !results.isEmpty { results = [] }
+            if isLoading { isLoading = false }
             return
         }
 
-        isLoading = true
+        // Avoid republishing for every keystroke while an earlier search is
+        // still waiting on the debounce or the network.
+        if !isLoading { isLoading = true }
         do {
             try await Task.sleep(for: .milliseconds(250))
             let found = try await session.authorized { api, token in
@@ -30,22 +32,22 @@ final class UserSearchModel: ObservableObject {
             guard current == generation else {
                 return
             }
-            results = found
+            if results != found { results = found }
         } catch {
             guard current == generation, !(error is CancellationError) else {
                 return
             }
-            results = []
+            if !results.isEmpty { results = [] }
         }
-        if current == generation {
+        if current == generation, isLoading {
             isLoading = false
         }
     }
 
     func clear() {
         generation += 1
-        results = []
-        isLoading = false
+        if !results.isEmpty { results = [] }
+        if isLoading { isLoading = false }
     }
 }
 

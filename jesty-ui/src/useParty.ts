@@ -58,6 +58,25 @@ const PUBLISH_MS = 1_000
 // round trip between the two listeners.
 const MAX_LATENCY_COMPENSATION_MS = 1_500
 
+const leftPartyKey = (userId: string) => `jesty-left-party-${userId}`
+
+function readLeftPartyId(userId: string): string | null {
+  try {
+    return localStorage.getItem(leftPartyKey(userId))
+  } catch {
+    return null
+  }
+}
+
+function writeLeftPartyId(userId: string, partyId: string | null): void {
+  try {
+    if (partyId) localStorage.setItem(leftPartyKey(userId), partyId)
+    else localStorage.removeItem(leftPartyKey(userId))
+  } catch {
+    // Storage can be refused in private mode; the local ref still stops polling.
+  }
+}
+
 function partyErrorMessage(caught: unknown, fallback: string): string {
   if (caught instanceof ApiError && caught.status === 404) {
     return 'Listening parties need a newer server version.'
@@ -92,9 +111,10 @@ export function useParty({
   })
 
   const partyRef = useRef<PartyState | null>(null)
-  useEffect(() => {
-    partyRef.current = party
-  }, [party])
+  const updateParty = useCallback((next: PartyState | null) => {
+    partyRef.current = next
+    setParty(next)
+  }, [])
 
   const handledRequests = useRef(new Set<string>())
   const handledCommands = useRef(new Set<string>())
@@ -148,15 +168,25 @@ export function useParty({
     })
       .then((state) => {
         const rtt = Date.now() - startedAt
-        if (!active || !state) return
-        setParty(state)
+        if (!active) return
+        if (!state) {
+          writeLeftPartyId(tokens.userId, null)
+          return
+        }
+        // A newer join/host started while this restore was in flight.
+        if (partyRef.current && partyRef.current.id !== state.id) return
+        // The user left this party on this client (or another device of the
+        // same account is the host). Do not re-enter it automatically.
+        if (readLeftPartyId(tokens.userId) === state.id) return
+        writeLeftPartyId(tokens.userId, null)
+        updateParty(state)
         if (state.hostClientId !== getPartyClientId()) follow(state, rtt / 2)
       })
       .catch(() => undefined)
     return () => {
       active = false
     }
-  }, [tokens.userId, withAccessToken, follow])
+  }, [tokens.userId, withAccessToken, follow, updateParty])
 
   // Poll the shared state: the host applies song requests, everyone else follows.
   useEffect(() => {
@@ -167,6 +197,7 @@ export function useParty({
     let timer: number | undefined
 
     const tick = async () => {
+      if (!active || partyRef.current?.id !== partyId) return
       try {
         let startedAt = 0
         const state = await withAccessToken((token) => {
@@ -174,8 +205,8 @@ export function useParty({
           return getParty(token, partyId)
         })
         const rtt = Date.now() - startedAt
-        if (!active) return
-        setParty(state)
+        if (!active || partyRef.current?.id !== partyId) return
+        updateParty(state)
 
         const ownsHosting = state.hostUserId === tokens.userId
           && state.hostClientId === getPartyClientId()
@@ -205,15 +236,16 @@ export function useParty({
           follow(state, rtt / 2)
         }
       } catch (caught) {
-        if (!active) return
+        if (!active || partyRef.current?.id !== partyId) return
         if (caught instanceof ApiError && caught.status === 404) {
-          setParty(null)
+          writeLeftPartyId(tokens.userId, null)
+          updateParty(null)
           setNotice('The host ended the party.')
           return
         }
       }
 
-      if (active) {
+      if (active && partyRef.current?.id === partyId) {
         const delay = Date.now() < fastPollUntil.current ? FAST_POLL_MS : POLL_MS
         timer = window.setTimeout(() => void tick(), delay)
       }
@@ -233,7 +265,7 @@ export function useParty({
       pollNow.current = null
       if (timer) window.clearTimeout(timer)
     }
-  }, [party?.id, tokens.userId, withAccessToken, follow])
+  }, [party?.id, tokens.userId, withAccessToken, follow, updateParty])
 
   // Requests are acknowledged per party; forget the bookkeeping when it changes.
   useEffect(() => {
@@ -270,14 +302,17 @@ export function useParty({
           ? oneWay
           : publishLeadMs.current * 0.7 + oneWay * 0.3
       }
-      setParty(state)
+      if (partyRef.current?.id !== current.id) return
+      updateParty(state)
     } catch (caught) {
+      if (partyRef.current?.id !== current.id) return
       if (caught instanceof ApiError && (caught.status === 404 || caught.status === 400)) {
-        setParty(null)
+        writeLeftPartyId(tokens.userId, null)
+        updateParty(null)
         setNotice('The party ended.')
       }
     }
-  }, [tokens.userId, withAccessToken])
+  }, [tokens.userId, withAccessToken, updateParty])
 
   // Position heartbeats keep late joiners and drift in check.
   useEffect(() => {
@@ -292,13 +327,14 @@ export function useParty({
     setNotice('')
     try {
       const state = await withAccessToken((token) => createParty(token))
-      setParty(state)
+      writeLeftPartyId(tokens.userId, null)
+      updateParty(state)
     } catch (caught) {
       setError(partyErrorMessage(caught, 'Could not start the party.'))
     } finally {
       setBusy(false)
     }
-  }, [withAccessToken])
+  }, [tokens.userId, withAccessToken, updateParty])
 
   const join = useCallback(async (code: string) => {
     setBusy(true)
@@ -311,40 +347,43 @@ export function useParty({
         return joinParty(token, code.trim())
       })
       const rtt = Date.now() - startedAt
-      setParty(state)
+      writeLeftPartyId(tokens.userId, null)
+      updateParty(state)
       if (state.hostClientId !== getPartyClientId()) follow(state, rtt / 2)
     } catch (caught) {
       setError(partyErrorMessage(caught, 'Could not join that party.'))
     } finally {
       setBusy(false)
     }
-  }, [follow, withAccessToken])
+  }, [follow, tokens.userId, withAccessToken, updateParty])
 
   const leave = useCallback(async () => {
     const current = partyRef.current
     if (!current) return
-    setBusy(true)
     setError('')
+    // Stop polls and publishes from the old party immediately; any response
+    // still in flight must not bring it back while the DELETE is on its way.
+    partyRef.current = null
+    writeLeftPartyId(tokens.userId, current.id)
+    updateParty(null)
+    setBusy(false)
 
-    // Another tab of this account is the host. Leaving only stops this tab from
-    // following; it must not delete the party the real host is running.
+    // Another tab/client of this account is the host. Leaving must not delete
+    // the party the real host is running; keep it suppressed for this account
+    // on this client so restore does not attach us again on reload.
     if (current.hostUserId === tokens.userId
       && current.hostClientId !== getPartyClientId()) {
-      setParty(null)
       setNotice('Stopped following the party.')
-      setBusy(false)
       return
     }
 
+    setNotice(current.hostUserId === tokens.userId ? 'Party ended.' : 'You left the party.')
     try {
       await withAccessToken((token) => leaveParty(token, current.id))
     } catch {
-      // Leaving is best effort; the party expires on its own if this fails.
+      // Leaving is best effort; the local suppression handles a failed delete.
     }
-    setParty(null)
-    setNotice(current.hostUserId === tokens.userId ? 'Party ended.' : 'You left the party.')
-    setBusy(false)
-  }, [tokens.userId, withAccessToken])
+  }, [tokens.userId, withAccessToken, updateParty])
 
   const requestSong = useCallback(async (song: Song, mode: PartySongMode): Promise<boolean> => {
     const current = partyRef.current
@@ -353,16 +392,18 @@ export function useParty({
     try {
       const state = await withAccessToken((token) =>
         requestPartySong(token, current.id, song.id, mode))
-      setParty(state)
+      if (partyRef.current?.id !== current.id) return false
+      updateParty(state)
       setNotice(mode === 'next'
         ? `Asked the host to play “${song.title}” next.`
         : `Sent “${song.title}” to the party queue.`)
       return true
     } catch (caught) {
+      if (partyRef.current?.id !== current.id) return false
       setError(partyErrorMessage(caught, 'Could not send that song to the host.'))
       return false
     }
-  }, [withAccessToken])
+  }, [updateParty, withAccessToken])
 
   // Any member can change the transport; the host applies it so everybody
   // follows the same queue.
@@ -373,16 +414,18 @@ export function useParty({
     try {
       const state = await withAccessToken((token) =>
         requestPartyCommand(token, current.id, input))
-      setParty(state)
+      if (partyRef.current?.id !== current.id) return false
+      updateParty(state)
       // Watch for the host applying it right away instead of on the next beat.
       fastPollUntil.current = Date.now() + FAST_POLL_WINDOW_MS
       pollNow.current?.()
       return true
     } catch (caught) {
+      if (partyRef.current?.id !== current.id) return false
       setError(partyErrorMessage(caught, 'Could not change the party playback.'))
       return false
     }
-  }, [withAccessToken])
+  }, [updateParty, withAccessToken])
 
   return {
     party,

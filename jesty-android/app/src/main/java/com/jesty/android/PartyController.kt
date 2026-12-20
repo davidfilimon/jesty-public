@@ -44,6 +44,15 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
     private var publishLeadMs = 0.0
 
     private var cachedClientId: String? = null
+    private val leftPartyKey = "leftPartyId"
+
+    private fun readLeftPartyId(): String? = prefs.getString(leftPartyKey, null)
+
+    private fun writeLeftPartyId(partyId: String?) {
+        prefs.edit().apply {
+            if (partyId == null) remove(leftPartyKey) else putString(leftPartyKey, partyId)
+        }.apply()
+    }
 
     val clientId: String
         get() {
@@ -94,8 +103,12 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
                 val current = if (result.isBlank() || result == "null") null else
                     JestyJson.decodeFromString<PartyState>(result)
                 if (current != null) {
+                    if (readLeftPartyId() == current.id) return@launch
+                    writeLeftPartyId(null)
                     applyState(current)
                     if (!isHost) follow(current)
+                } else {
+                    writeLeftPartyId(null)
                 }
             } catch (_: Exception) {
                 // Either there is no party or this server predates the endpoint.
@@ -119,6 +132,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
                     )
                     JestyJson.decodeFromString<PartyState>(text)
                 }
+                writeLeftPartyId(null)
                 applyState(created)
                 if (isHost) publish(created.id) else follow(created)
             } catch (error: Exception) {
@@ -146,6 +160,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
                         JestyJson.decodeFromString<PartyState>(it)
                     }
                 }
+                writeLeftPartyId(null)
                 applyState(joined)
                 if (!isHost) follow(joined)
             } catch (error: Exception) {
@@ -158,27 +173,26 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
 
     fun leave() {
         val current = state ?: return
+        writeLeftPartyId(current.id)
+        errorMessage = null
+        val anotherClientHosts =
+            current.hostUserId == vm.tokens?.userId && current.hostClientId != clientId
+        applyState(null)
+        busy = false
+        notice = when {
+            anotherClientHosts -> "Stopped following the party."
+            current.hostUserId == vm.tokens?.userId -> "Party ended."
+            else -> "You left the party."
+        }
+        if (anotherClientHosts) return
         scope.launch {
-            busy = true
-            errorMessage = null
-            val anotherClientHosts =
-                current.hostUserId == vm.tokens?.userId && current.hostClientId != clientId
-            if (anotherClientHosts) {
-                applyState(null)
-                notice = "Stopped following the party."
-                busy = false
-                return@launch
-            }
             try {
                 vm.withApi { api, token ->
                     api.send("DELETE", "/api/parties/${current.id}", token)
                 }
             } catch (_: Exception) {
-                // Leaving is best effort; the party expires on its own.
+                // Leaving is best effort; the local suppression stops restore.
             }
-            applyState(null)
-            notice = if (current.hostUserId == vm.tokens?.userId) "Party ended." else "You left the party."
-            busy = false
         }
     }
 
@@ -276,7 +290,9 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
             applyRequests(state)
             applyCommands(state)
         } catch (error: ApiException) {
-            if (error.status == 404 || error.status == 400) finish("The party ended.")
+            if ((error.status == 404 || error.status == 400) && state?.id == id) {
+                finish("The party ended.")
+            }
         } catch (_: Exception) {
             // A dropped heartbeat fixes itself on the next tick.
         }
@@ -384,7 +400,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
             applyState(state)
             follow(state, rtt / 2)
         } catch (error: ApiException) {
-            if (error.status == 404) finish("The host ended the party.")
+            if (error.status == 404 && state?.id == id) finish("The host ended the party.")
         } catch (_: Exception) {
             // Retry on the next tick.
         }
@@ -422,6 +438,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
     }
 
     private fun finish(message: String) {
+        writeLeftPartyId(null)
         applyState(null)
         notice = message
     }

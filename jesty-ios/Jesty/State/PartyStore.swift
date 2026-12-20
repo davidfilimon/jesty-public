@@ -24,6 +24,19 @@ final class PartyStore: ObservableObject {
     private static let hostPublishInterval: Duration = .seconds(1)
     private static let guestPollInterval: Duration = .milliseconds(500)
     private static let maxLatencyCompensationMs = 1_500.0
+    private static let leftPartyKey = "jesty.leftPartyId"
+
+    private func readLeftPartyId() -> String? {
+        UserDefaults.standard.string(forKey: Self.leftPartyKey)
+    }
+
+    private func writeLeftPartyId(_ partyId: UUID?) {
+        if let partyId {
+            UserDefaults.standard.set(partyId.uuidString, forKey: Self.leftPartyKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.leftPartyKey)
+        }
+    }
 
     /// A per-install id used only to decide which client is hosting. It is
     /// deliberately separate from the presence `clientId`, because two clients
@@ -76,7 +89,12 @@ final class PartyStore: ObservableObject {
             let state = try await session.authorized { api, token in
                 try await api.currentParty(token: token)
             }
-            guard let state else { return }
+            guard let state else {
+                writeLeftPartyId(nil)
+                return
+            }
+            if readLeftPartyId() == state.id.uuidString { return }
+            writeLeftPartyId(nil)
             setParty(state)
             if !isHost {
                 await follow(state)
@@ -154,6 +172,7 @@ final class PartyStore: ObservableObject {
             await applyRequests(state)
             await applyCommands(state)
         } catch let error as APIError {
+            guard party?.id == id else { return }
             // 404 is a party that no longer exists; 400 is the host no longer
             // allowed to publish (for example after the server restarted).
             if case .http(404, _) = error {
@@ -358,6 +377,7 @@ final class PartyStore: ObservableObject {
             setParty(state)
             await follow(state, networkLagMs: rttMs / 2)
         } catch let error as APIError {
+            guard party?.id == id else { return }
             if case .http(404, _) = error {
                 finish("The host ended the party.")
             }
@@ -424,6 +444,7 @@ final class PartyStore: ObservableObject {
             let state = try await session.authorized { api, token in
                 try await api.createParty(clientId: clientId, token: token)
             }
+            writeLeftPartyId(nil)
             setParty(state)
             if isHost {
                 // Share the current player right away instead of waiting for the
@@ -453,6 +474,7 @@ final class PartyStore: ObservableObject {
             let state = try await session.authorized { api, token in
                 try await api.joinParty(code: normalized, token: token)
             }
+            writeLeftPartyId(nil)
             setParty(state)
             if !isHost {
                 await follow(state)
@@ -464,29 +486,28 @@ final class PartyStore: ObservableObject {
 
     func leave() async {
         guard let current = party, let session else { return }
-        busy = true
         errorMessage = nil
-        defer { busy = false }
+        writeLeftPartyId(current.id)
 
         // Another client of this account is the host. Leaving only stops this
         // device from following; it must not delete the party the host runs.
-        if current.hostUserId == session.tokens?.userId && current.hostClientId != clientId {
-            setParty(nil)
-            notice = "Stopped following the party."
-            return
-        }
+        let anotherClientHosts =
+            current.hostUserId == session.tokens?.userId && current.hostClientId != clientId
+        setParty(nil)
+        notice = anotherClientHosts
+            ? "Stopped following the party."
+            : current.hostUserId == session.tokens?.userId
+                ? "Party ended."
+                : "You left the party."
+        if anotherClientHosts { return }
 
         do {
             try await session.authorized { api, token in
                 try await api.leaveParty(id: current.id, token: token)
             }
         } catch {
-            // Leaving is best effort; the party expires on its own if this fails.
+            // Leaving is best effort; the local suppression stops restore.
         }
-        setParty(nil)
-        notice = current.hostUserId == session.tokens?.userId
-            ? "Party ended."
-            : "You left the party."
     }
 
     /// A guest adds a song to the shared queue through a command the host applies
@@ -544,6 +565,7 @@ final class PartyStore: ObservableObject {
     // MARK: - Helpers
 
     private func finish(_ message: String) {
+        writeLeftPartyId(nil)
         setParty(nil)
         notice = message
     }

@@ -163,6 +163,48 @@ public sealed class GenreLookupServiceTests
         Assert.True(stored.GenreFromTags);
         Assert.True(stored.AlbumFromTags);
         Assert.NotNull(stored.MetadataLookupAt);
+        Assert.Equal("https://cdn-images.dzcdn.net/cover.jpg", stored.CoverSourceUrl);
+    }
+
+    [Fact]
+    public async Task ResolveCoverUrlFindsAndStoresTheDeezerCover()
+    {
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var database = new MusicDbContext(options);
+        var song = AddSong(database, "Ohms", "Solomon", "Rock");
+        await database.SaveChangesAsync();
+
+        using var http = new HttpClient(new DeezerHandler())
+        {
+            BaseAddress = new Uri("https://api.deezer.com")
+        };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Genres:DelayMilliseconds"] = "0"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new MusicDbContext(options));
+        using var provider = services.BuildServiceProvider();
+        var service = new GenreLookupService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new StubFactory(http),
+            configuration,
+            new SongFileOrganizer(
+                configuration,
+                new TestHostEnvironment(Path.GetTempPath()),
+                NullLogger<SongFileOrganizer>.Instance),
+            NullLogger<GenreLookupService>.Instance);
+
+        var url = await service.ResolveCoverUrlAsync(song.Id, CancellationToken.None);
+
+        Assert.Equal("https://cdn-images.dzcdn.net/cover.jpg", url);
+        database.ChangeTracker.Clear();
+        var stored = await database.Songs.SingleAsync(item => item.Id == song.Id);
+        Assert.Equal("https://cdn-images.dzcdn.net/cover.jpg", stored.CoverSourceUrl);
     }
 
     [Fact]

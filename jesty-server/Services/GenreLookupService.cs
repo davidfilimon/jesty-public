@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -26,9 +27,12 @@ public sealed class GenreLookupService(
 {
     private const string HttpClientName = "deezer";
     private static readonly TimeSpan FinishedDisplayWindow = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan CoverMissLifetime = TimeSpan.FromHours(6);
     private const int MatchLimit = 40;
 
     private readonly object _gate = new();
+    private readonly ConcurrentDictionary<Guid, Lazy<Task<string?>>> coverLookups = new();
+    private readonly ConcurrentDictionary<Guid, DateTimeOffset> coverMisses = new();
     private Job? _current;
     private bool _pending;
 
@@ -355,6 +359,13 @@ public sealed class GenreLookupService(
                                 existingCover.ContentType = stored.ContentType;
                                 existingCover.Data = stored.Data;
                                 existingCover.UpdatedAt = DateTimeOffset.UtcNow;
+                            }
+
+                            var sourceUrl = NormalizeDeezerCoverUrl(coverUrl);
+                            if (sourceUrl is not null
+                                && !string.Equals(song.CoverSourceUrl, sourceUrl, StringComparison.Ordinal))
+                            {
+                                song.CoverSourceUrl = sourceUrl;
                             }
 
                             covers++;
@@ -704,6 +715,182 @@ public sealed class GenreLookupService(
                 song.Title);
             return (null, null, null, null, false);
         }
+    }
+
+    /// <summary>
+    /// Resolves a public https album-cover URL for a song (used by Discord Rich
+    /// Presence, whose media proxy cannot reach a private server). Returns null
+    /// when Deezer has no match and remembers misses briefly so replays do not
+    /// hammer the API.
+    /// </summary>
+    public Task<string?> ResolveCoverUrlAsync(Guid songId, CancellationToken cancellationToken)
+    {
+        var lazy = coverLookups.GetOrAdd(
+            songId,
+            id => new Lazy<Task<string?>>(() => ResolveCoverUrlCoreAsync(id)));
+        var task = lazy.Value;
+        _ = task.ContinueWith(
+            completed =>
+            {
+                if (coverLookups.TryGetValue(songId, out var current)
+                    && ReferenceEquals(current, lazy))
+                {
+                    coverLookups.TryRemove(songId, out var removed);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+        return task.WaitAsync(cancellationToken);
+    }
+
+    private async Task<string?> ResolveCoverUrlCoreAsync(Guid songId)
+    {
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+            var song = await database.Songs
+                .AsNoTracking()
+                .SingleOrDefaultAsync(item => item.Id == songId);
+            if (song is null)
+            {
+                return null;
+            }
+
+            if (NormalizeDeezerCoverUrl(song.CoverSourceUrl) is { } known)
+            {
+                return known;
+            }
+
+            if (coverMisses.TryGetValue(songId, out var missedAt)
+                && DateTimeOffset.UtcNow - missedAt < CoverMissLifetime)
+            {
+                return null;
+            }
+
+            var client = httpClientFactory.CreateClient(HttpClientName);
+            var delay = TimeSpan.FromMilliseconds(Math.Clamp(
+                configuration.GetValue("Genres:DelayMilliseconds", 250),
+                0,
+                5_000));
+            var (coverUrl, networkFailed) = await LookupCoverUrlAsync(client, song, delay);
+            if (coverUrl is null)
+            {
+                if (!networkFailed)
+                {
+                    coverMisses[songId] = DateTimeOffset.UtcNow;
+                }
+
+                return null;
+            }
+
+            coverMisses.TryRemove(songId, out _);
+            try
+            {
+                await LibrarySync.Gate.WaitAsync();
+                try
+                {
+                    using var writeScope = scopeFactory.CreateScope();
+                    var writeDatabase = writeScope.ServiceProvider.GetRequiredService<MusicDbContext>();
+                    var storedSong = await writeDatabase.Songs
+                        .SingleOrDefaultAsync(item => item.Id == songId);
+                    if (storedSong is not null
+                        && string.IsNullOrWhiteSpace(storedSong.CoverSourceUrl))
+                    {
+                        storedSong.CoverSourceUrl = coverUrl;
+                        await writeDatabase.SaveChangesAsync();
+                    }
+                }
+                finally
+                {
+                    LibrarySync.Gate.Release();
+                }
+            }
+            catch (Exception exception)
+            {
+                logger.LogInformation(
+                    exception,
+                    "Could not remember the cover URL for song {SongId}.",
+                    songId);
+            }
+
+            return coverUrl;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogInformation(
+                exception,
+                "Could not resolve the cover URL for song {SongId}.",
+                songId);
+            return null;
+        }
+    }
+
+    private async Task<(string? CoverUrl, bool NetworkFailed)> LookupCoverUrlAsync(
+        HttpClient client,
+        Song song,
+        TimeSpan delay)
+    {
+        try
+        {
+            foreach (var query in BuildQueries(song))
+            {
+                var match = await FindAlbumIdAsync(client, query, song, delay);
+                if (match is null)
+                {
+                    continue;
+                }
+
+                var album = await GetJsonAsync<DeezerAlbum>(client, $"/album/{match.AlbumId}");
+                await Task.Delay(delay);
+                var cover = NormalizeDeezerCoverUrl(album?.CoverXl)
+                    ?? NormalizeDeezerCoverUrl(album?.CoverBig);
+                if (cover is not null)
+                {
+                    return (cover, false);
+                }
+            }
+
+            return (null, false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        {
+            logger.LogInformation(
+                exception,
+                "Deezer cover lookup failed for {Artist} - {Title}.",
+                song.Artist,
+                song.Title);
+            return (null, true);
+        }
+        catch (JsonException exception)
+        {
+            logger.LogInformation(
+                exception,
+                "Deezer returned an unreadable cover answer for {Artist} - {Title}.",
+                song.Artist,
+                song.Title);
+            return (null, false);
+        }
+    }
+
+    private static string? NormalizeDeezerCoverUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return null;
+        }
+
+        var trimmed = url.Trim();
+        if (trimmed.Length > 500
+            || !Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            || uri.Scheme is not "https"
+            || !IsDeezerImageHost(uri))
+        {
+            return null;
+        }
+
+        return trimmed;
     }
 
     private static IEnumerable<string> BuildQueries(Song song)

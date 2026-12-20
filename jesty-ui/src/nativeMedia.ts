@@ -20,6 +20,8 @@ export interface NativeMediaState {
   title?: string
   artist?: string
   album?: string
+  /** Public image URL for Discord Rich Presence; empty string clears the artwork. */
+  coverUrl?: string
   discordPresence?: boolean
   /** Re-assert commands shortly after playback starts so WKWebView cannot clear them. */
   reassert?: boolean

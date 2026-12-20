@@ -44,6 +44,13 @@ public sealed class Song
     /// </summary>
     [JsonIgnore]
     public DateTimeOffset? MetadataLookupAt { get; set; }
+    /// <summary>
+    /// The public Deezer CDN URL for the album cover, resolved lazily for
+    /// clients that need an image reachable outside the local network (Discord
+    /// Rich Presence). Kept internal so the song payload does not change.
+    /// </summary>
+    [JsonIgnore]
+    public string? CoverSourceUrl { get; set; }
     [JsonIgnore]
     public ICollection<PlaylistSong> Playlists { get; } = new List<PlaylistSong>();
     [JsonIgnore]

@@ -35,7 +35,7 @@ services:
 | **ListenBrainz** (`api.listenbrainz.org`) | Server (opt-in) | Scrobble plays only when a listener saves their own ListenBrainz token | Track metadata, play timestamp, and the user's ListenBrainz token |
 | **Apple Push Notification service (APNs)** | Server (opt-in) | Deliver iOS notifications only when the server operator configures an Apple APNs key | Device push token and notification text |
 | **Cloudflare Tunnel / Tailscale** | Server (opt-in) | Remote access only if enabled by the server operator | Traffic routed through the tunnel configured by the operator |
-| **Discord desktop client (local IPC)** | Desktop (only when **Show what I'm listening to on Discord** is enabled) | Show the currently playing track as Discord Rich Presence | Track title, artist, album, playback position and duration; Discord may display this status to your Discord friends |
+| **Discord desktop client (local IPC)** | Desktop (only when **Show what I'm listening to on Discord** is enabled) | Show the currently playing track as Discord Rich Presence | Track title, artist, album, album cover URL, playback position and duration; Discord may fetch the cover and display this status to your Discord friends |
 
 ## Device permissions
 

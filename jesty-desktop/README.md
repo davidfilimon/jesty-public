@@ -141,7 +141,9 @@ If the key is ever regenerated, update both the config and the secret.
 - Discord Rich Presence talks only to the local Discord desktop client over its
   IPC socket when **Show what I'm listening to on Discord** is enabled in
   Profile → Playback. It publishes a Listening activity with the track title,
-  artist, album and playback timestamps; it does not use Discord OAuth. On
+  artist, album, playback timestamps and, when a public image is available, the
+  album cover (a signed public cover URL when the server has a tunnel, otherwise
+  the Deezer CDN artwork); it does not use Discord OAuth. On
   Linux/macOS the socket is looked up in `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`,
   `TEMP` and `/tmp` (including Flatpak and Snap paths), and on Windows in
   `\\.\pipe\discord-ipc-*`.

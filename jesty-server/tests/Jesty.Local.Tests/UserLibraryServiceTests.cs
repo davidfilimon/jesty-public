@@ -330,6 +330,43 @@ public sealed class UserLibraryServiceTests
         Assert.Equal(songId.ToString(), principal.FindFirst("song_id")?.Value);
     }
 
+    [Fact]
+    public void CoverTicket_IsSignedAndLimitedToOneSong()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Jwt:SigningKey"] = SigningKey,
+                ["Jwt:Issuer"] = "jesty-tests",
+                ["Jwt:Audience"] = "jesty-test-clients"
+            })
+            .Build();
+        var service = new PlaybackTokenService(configuration);
+        var userId = Guid.NewGuid();
+        var songId = Guid.NewGuid();
+
+        var token = service.CreateCoverTicket(userId, songId);
+        var handler = new JwtSecurityTokenHandler();
+        var principal = handler.ValidateToken(
+            token,
+            new TokenValidationParameters
+            {
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SigningKey)),
+                ValidateIssuer = true,
+                ValidIssuer = "jesty-tests",
+                ValidateAudience = true,
+                ValidAudience = "jesty-test-clients",
+                ValidateLifetime = true,
+                ClockSkew = TimeSpan.Zero
+            },
+            out _);
+
+        Assert.Equal(userId.ToString(), principal.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+        Assert.Equal(PlaybackTokenService.CoverScope, principal.FindFirst("scope")?.Value);
+        Assert.Equal(songId.ToString(), principal.FindFirst("song_id")?.Value);
+    }
+
     private static MusicDbContext CreateDatabase() =>
         new(new DbContextOptionsBuilder<MusicDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())

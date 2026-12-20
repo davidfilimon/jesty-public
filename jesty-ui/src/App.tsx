@@ -32,6 +32,7 @@ import {
   getSmartPlaylist,
   getSmartPlaylists,
   getSongs,
+  getSongCoverUrl,
   getUnreadMessageCount,
   playbackUrlFor,
   importSongs,
@@ -147,7 +148,12 @@ import {
   setProtectedAudioSongs,
   storeCachedAudio,
 } from './audioCache'
-import { nativeMediaAvailable, syncNativeMediaPosition, syncNativeMediaState } from './nativeMedia'
+import {
+  desktopShellAvailable,
+  nativeMediaAvailable,
+  syncNativeMediaPosition,
+  syncNativeMediaState,
+} from './nativeMedia'
 import { useMiniPlayerHost } from './miniPlayerHost'
 import { PartyDialog } from './PartyDialog'
 import { useParty } from './useParty'
@@ -1776,6 +1782,8 @@ function LibraryScreen({
   const seekSliderRef = useRef<HTMLInputElement>(null)
   const timeLabelRef = useRef<HTMLSpanElement>(null)
   const mediaPositionRef = useRef(0)
+  const [discordCover, setDiscordCover] = useState<{ songId: string; url: string | null } | null>(null)
+  const discordCoverUrlCacheRef = useRef(new Map<string, string | null>())
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(readVolume)
   const volumeBeforeMute = useRef(1)
@@ -3522,6 +3530,42 @@ function LibraryScreen({
     onPlayQueueIndex(index)
   }
 
+  const discordCoverSongId = currentSong && !isRadio ? currentSong.id : null
+  useEffect(() => {
+    if (!discordCoverSongId
+      || !desktopShellAvailable()
+      || !playbackSettings.discordRichPresence) {
+      setDiscordCover(null)
+      return
+    }
+
+    const cached = discordCoverUrlCacheRef.current.get(discordCoverSongId)
+    if (cached !== undefined) {
+      setDiscordCover({ songId: discordCoverSongId, url: cached })
+      return
+    }
+
+    setDiscordCover(null)
+    let active = true
+    void withAccessToken((token) => getSongCoverUrl(token, discordCoverSongId))
+      .then((url) => {
+        const publicUrl = url && /^https:\/\//i.test(url) ? url : null
+        if (publicUrl) {
+          discordCoverUrlCacheRef.current.set(discordCoverSongId, publicUrl)
+        }
+        if (active) setDiscordCover({ songId: discordCoverSongId, url: publicUrl })
+      })
+      .catch(() => {
+        if (active) setDiscordCover(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [discordCoverSongId, playbackSettings.discordRichPresence, withAccessToken])
+  const discordCoverUrl = discordCover && discordCover.songId === currentSong?.id
+    ? discordCover.url
+    : null
+
   const buildNativeMediaState = useCallback(
     (reassert = false, playingOverride?: boolean) => {
       const hasTrack = Boolean(currentSong && !isRadio)
@@ -3539,6 +3583,9 @@ function LibraryScreen({
         title: currentSong?.title ?? '',
         artist: currentSong?.artist ?? '',
         album: isRadio ? 'Live radio' : (currentSong?.album ?? ''),
+        coverUrl: !isRadio && playbackSettings.discordRichPresence && discordCoverUrl
+          ? discordCoverUrl
+          : '',
         discordPresence: playbackSettings.discordRichPresence,
         reassert,
       }
@@ -3552,6 +3599,7 @@ function LibraryScreen({
       partyFollowing,
       isPlaying,
       duration,
+      discordCoverUrl,
       playbackSettings.discordRichPresence,
     ],
   )

@@ -31,6 +31,7 @@ struct DiscordSnapshot {
     title: String,
     artist: String,
     album: String,
+    cover_url: String,
     position: f64,
     duration: f64,
     updated_at: Instant,
@@ -44,6 +45,7 @@ impl Default for DiscordSnapshot {
             title: String::new(),
             artist: String::new(),
             album: String::new(),
+            cover_url: String::new(),
             position: 0.0,
             duration: 0.0,
             updated_at: Instant::now(),
@@ -56,6 +58,7 @@ struct PublishedActivity {
     title: String,
     artist: String,
     album: String,
+    cover_url: String,
     start_secs: u64,
     duration_secs: f64,
     has_end: bool,
@@ -143,6 +146,13 @@ pub fn sync_state(payload: &Value) {
     if let Some(value) = payload.get("album").and_then(|v| v.as_str()) {
         if snap.album != value {
             snap.album = value.to_string();
+            changed = true;
+        }
+    }
+    if let Some(value) = payload.get("coverUrl").and_then(|v| v.as_str()) {
+        let next = normalize_cover_url(value);
+        if snap.cover_url != next {
+            snap.cover_url = next;
             changed = true;
         }
     }
@@ -349,6 +359,7 @@ fn should_publish(previous: Option<&PublishedActivity>, next: &PublishedActivity
     if prev.title != next.title
         || prev.artist != next.artist
         || prev.album != next.album
+        || prev.cover_url != next.cover_url
         || prev.has_end != next.has_end
     {
         return true;
@@ -378,9 +389,19 @@ fn desired_activity(snapshot: &DiscordSnapshot, now_secs: f64) -> PublishedActiv
         title: snapshot.title.trim().to_string(),
         artist: snapshot.artist.trim().to_string(),
         album: snapshot.album.trim().to_string(),
+        cover_url: snapshot.cover_url.clone(),
         start_secs,
         duration_secs: snapshot.duration.max(0.0),
         has_end,
+    }
+}
+
+fn normalize_cover_url(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() <= 1024 && trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        String::new()
     }
 }
 
@@ -388,6 +409,11 @@ fn build_activity_payload(activity: &PublishedActivity) -> Value {
     let details = clip_field(&activity.title, 128).unwrap_or_else(|| "Jesty".to_string());
     let state = clip_field(&activity.artist, 128);
     let large_text = clip_field(&activity.album, 128).unwrap_or_else(|| "Jesty".to_string());
+    let large_image = if activity.cover_url.is_empty() {
+        DISCORD_ASSET_URL
+    } else {
+        activity.cover_url.as_str()
+    };
 
     let mut timestamps = json!({
         "start": activity.start_secs,
@@ -414,7 +440,7 @@ fn build_activity_payload(activity: &PublishedActivity) -> Value {
     body.insert(
         "assets".to_string(),
         json!({
-            "large_image": DISCORD_ASSET_URL,
+            "large_image": large_image,
             "large_text": large_text,
         }),
     );
@@ -639,6 +665,7 @@ mod tests {
             title: "CIRCUS MAXIMUS".to_string(),
             artist: "Travis Scott, The Weeknd, Swae Lee".to_string(),
             album: "UTOPIA".to_string(),
+            cover_url: String::new(),
             start_secs: 1_700_000_000,
             duration_secs: 258.0,
             has_end: true,
@@ -671,11 +698,37 @@ mod tests {
     }
 
     #[test]
+    fn uses_the_cover_url_when_one_is_published() {
+        let activity = PublishedActivity {
+            title: "Out My Way".to_string(),
+            artist: "Juice WRLD".to_string(),
+            album: "Death Race For Love".to_string(),
+            cover_url: "https://cdn-images.dzcdn.net/images/cover/example/1000x1000.jpg"
+                .to_string(),
+            start_secs: 1_700_000_000,
+            duration_secs: 157.0,
+            has_end: true,
+        };
+        let payload = build_activity_payload(&activity);
+        assert_eq!(
+            payload["args"]["activity"]["assets"]["large_image"],
+            "https://cdn-images.dzcdn.net/images/cover/example/1000x1000.jpg"
+        );
+        assert_eq!(
+            payload["args"]["activity"]["assets"]["large_text"],
+            "Death Race For Love"
+        );
+        assert_eq!(normalize_cover_url("http://example.com/a.jpg"), "");
+        assert_eq!(normalize_cover_url("javascript:alert(1)"), "");
+    }
+
+    #[test]
     fn uses_title_as_status_when_the_artist_is_missing() {
         let activity = PublishedActivity {
             title: "Solo Track".to_string(),
             artist: String::new(),
             album: String::new(),
+            cover_url: String::new(),
             start_secs: 1_700_000_000,
             duration_secs: 0.0,
             has_end: false,
@@ -694,6 +747,7 @@ mod tests {
             title: "Empty".to_string(),
             artist: "Juice WRLD".to_string(),
             album: "Death Race For Love".to_string(),
+            cover_url: String::new(),
             start_secs: 1_700_000_000,
             duration_secs: 248.0,
             has_end: true,

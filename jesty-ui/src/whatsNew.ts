@@ -12,7 +12,7 @@ export const whatsNewFeatures: WhatsNewFeature[] = [
   {
     icon: 'music',
     title: 'Show your music on Discord',
-    detail: 'Desktop can now show what you are listening to on Discord, with track, artist and progress. Toggle it in Playback settings.',
+    detail: 'Desktop can show what you are listening to on Discord, including the album cover, with track, artist and progress. Toggle it in Playback settings.',
   },
   {
     icon: 'keyboard',
@@ -22,7 +22,7 @@ export const whatsNewFeatures: WhatsNewFeature[] = [
   {
     icon: 'party',
     title: 'Listening parties in sync',
-    detail: 'Network delay compensation keeps guests closer to the host when a party starts, seeks or skips.',
+    detail: 'Network delay compensation keeps guests closer to the host, and leaving a party now works reliably on every device.',
   },
   {
     icon: 'search',

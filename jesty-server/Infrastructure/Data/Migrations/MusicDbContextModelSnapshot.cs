@@ -868,6 +868,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("country");
 
+                    b.Property<string>("CoverSourceUrl")
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("cover_source_url");
+
                     b.Property<int?>("DurationSeconds")
                         .HasColumnType("integer")
                         .HasColumnName("duration_seconds");

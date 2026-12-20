@@ -214,6 +214,7 @@ var configuredForwardedProxies = builder.Configuration
     .GetSection("ForwardedHeaders:KnownProxies")
     .Get<string[]>() ?? [];
 builder.Services.AddSingleton<PlaybackTokenService>();
+builder.Services.AddSingleton<CoverUrlService>();
 builder.Services.AddScoped<IPasswordHasher<UserAccount>, PasswordHasher<UserAccount>>();
 var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
 builder.Services.AddCors(options =>
@@ -371,11 +372,20 @@ builder.Services
                     && segments[0] == "api"
                     && segments[1] == "songs"
                     && Guid.TryParse(segments[2], out var songId)
-                    && segments[3] is "stream" or "artwork")
+                    && segments[3] is "stream" or "artwork" or "cover-public")
                 {
+                    if (segments[3] == "cover-public")
+                    {
+                        // Discord's media proxy cannot send a session, so the public cover
+                        // route accepts a signed song-scoped cover token in the query string.
+                        if (context.Request.Query.TryGetValue("token", out var coverToken))
+                        {
+                            context.Token = coverToken.ToString();
+                        }
+                    }
                     // The cookie is used when the UI is served from the same site as the API;
                     // the song-scoped ticket in the query string covers a UI talking to another server.
-                    if (context.Request.Cookies.TryGetValue(
+                    else if (context.Request.Cookies.TryGetValue(
                             PlaybackTokenService.CookieName(songId),
                             out var token))
                     {
@@ -396,13 +406,15 @@ builder.Services.AddAuthorization(options =>
     var userAccessPolicy = new AuthorizationPolicyBuilder()
         .RequireAuthenticatedUser()
         .RequireAssertion(context =>
-            !context.User.HasClaim("scope", PlaybackTokenService.StreamScope))
+            !context.User.HasClaim("scope", PlaybackTokenService.StreamScope)
+            && !context.User.HasClaim("scope", PlaybackTokenService.CoverScope))
         .Build();
     options.AddPolicy("UserAccess", userAccessPolicy);
     options.AddPolicy("Admin", new AuthorizationPolicyBuilder()
         .RequireAuthenticatedUser()
         .RequireAssertion(context =>
             !context.User.HasClaim("scope", PlaybackTokenService.StreamScope)
+            && !context.User.HasClaim("scope", PlaybackTokenService.CoverScope)
             && context.User.Claims.Any(claim =>
                 (claim.Type == "role" || claim.Type == ClaimTypes.Role)
                 && claim.Value == UserRoles.Admin))
@@ -410,6 +422,9 @@ builder.Services.AddAuthorization(options =>
     options.AddPolicy("MediaStream", policy => policy
         .RequireAuthenticatedUser()
         .RequireClaim("scope", PlaybackTokenService.StreamScope));
+    options.AddPolicy("MediaCover", policy => policy
+        .RequireAuthenticatedUser()
+        .RequireClaim("scope", PlaybackTokenService.CoverScope));
 
     if (authenticationEnabled)
     {
@@ -1936,7 +1951,11 @@ app.MapGet("/api/songs/{id:guid}", async (
     return song is null ? Results.NotFound() : Results.Ok(song);
 }).RequireAuthorization("UserAccess");
 
-IResult ServeEmbeddedCover(Song song, ILogger<Program> logger, HttpContext context)
+IResult ServeEmbeddedCover(
+    Song song,
+    ILogger<Program> logger,
+    HttpContext context,
+    bool publicCache = false)
 {
     if (!File.Exists(song.FilePath))
     {
@@ -1958,7 +1977,7 @@ IResult ServeEmbeddedCover(Song song, ILogger<Program> logger, HttpContext conte
             return MissingImage(context);
         }
 
-        return CachedImage(picture.Data.Data, contentType, context);
+        return CachedImage(picture.Data.Data, contentType, context, publicCache);
     }
     catch (Exception exception) when (
         exception is TagLib.CorruptFileException
@@ -1971,12 +1990,21 @@ IResult ServeEmbeddedCover(Song song, ILogger<Program> logger, HttpContext conte
     }
 }
 
-static IResult CachedImage(byte[] data, string contentType, HttpContext context)
+static IResult CachedImage(
+    byte[] data,
+    string contentType,
+    HttpContext context,
+    bool publicCache = false)
 {
     // Store the image but always revalidate: an updated avatar or cover gets a
     // new ETag and the client receives 304 (no body) while it is unchanged.
-    context.Response.Headers["Cache-Control"] = "private, no-cache";
-    context.Response.Headers["Vary"] = "Authorization";
+    context.Response.Headers["Cache-Control"] = publicCache
+        ? "public, max-age=3600"
+        : "private, no-cache";
+    if (!publicCache)
+    {
+        context.Response.Headers["Vary"] = "Authorization";
+    }
     var hash = Convert.ToHexString(SHA256.HashData(data));
     var safeType = ServerSyncService.NormalizePlaylistCoverContentType(contentType)
         ?? "application/octet-stream";
@@ -1998,12 +2026,15 @@ async Task<IResult?> ServeStoredCoverAsync(
     Guid songId,
     MusicDbContext database,
     HttpContext context,
-    CancellationToken cancellationToken)
+    CancellationToken cancellationToken,
+    bool publicCache = false)
 {
     var cover = await database.SongCovers
         .AsNoTracking()
         .SingleOrDefaultAsync(item => item.SongId == songId, cancellationToken);
-    return cover is null ? null : CachedImage(cover.Data, cover.ContentType, context);
+    return cover is null
+        ? null
+        : CachedImage(cover.Data, cover.ContentType, context, publicCache);
 }
 
 app.MapGet("/api/songs/{id:guid}/cover", async (
@@ -2052,6 +2083,69 @@ app.MapGet("/api/songs/{id:guid}/artwork", async (
     var stored = await ServeStoredCoverAsync(id, database, context, cancellationToken);
     return stored ?? ServeEmbeddedCover(song, logger, context);
 }).RequireAuthorization("MediaStream");
+
+// Resolves an image URL Discord can fetch from the public internet. Prefers the
+// Deezer CDN URL, otherwise signs a public cover route when the server is
+// reachable from outside, and resolves the Deezer URL on demand for LAN setups.
+app.MapGet("/api/songs/{id:guid}/cover-url", async (
+    Guid id,
+    HttpContext context,
+    ClaimsPrincipal user,
+    MusicDbContext database,
+    CoverUrlService coverUrls,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var song = await database.Songs
+        .AsNoTracking()
+        .SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+    if (song is null)
+    {
+        return Results.NotFound();
+    }
+
+    context.Response.Headers.CacheControl = "no-store";
+    var url = await coverUrls.ResolveForDiscordAsync(
+        userId.Value,
+        context,
+        song,
+        cancellationToken);
+    return Results.Ok(new { url });
+}).RequireAuthorization("UserAccess");
+
+// The cover URL handed to Discord, authenticated with the song-scoped cover
+// ticket instead of a session so Discord's media proxy can fetch it.
+app.MapGet("/api/songs/{id:guid}/cover-public", async (
+    Guid id,
+    ClaimsPrincipal user,
+    HttpContext context,
+    MusicDbContext database,
+    ILogger<Program> logger,
+    CancellationToken cancellationToken) =>
+{
+    if (!Guid.TryParse(user.FindFirst("song_id")?.Value, out var ticketSongId)
+        || ticketSongId != id)
+    {
+        return Results.Forbid();
+    }
+
+    var song = await database.Songs
+        .AsNoTracking()
+        .SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+    if (song is null)
+    {
+        return MissingImage(context);
+    }
+
+    var stored = await ServeStoredCoverAsync(
+        id, database, context, cancellationToken, publicCache: true);
+    return stored ?? ServeEmbeddedCover(song, logger, context, publicCache: true);
+}).RequireAuthorization("MediaCover").RequireRateLimiting("sync");
 
 app.MapGet("/api/songs/{id:guid}/lyrics", async (
     Guid id,

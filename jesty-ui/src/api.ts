@@ -1387,6 +1387,26 @@ export async function getSongCover(
   return response.blob()
 }
 
+export async function getSongCoverUrl(
+  accessToken: string,
+  songId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const response = await fetch(
+    apiUrl(`/api/songs/${encodeURIComponent(songId)}/cover-url`),
+    { ...authorizedRequest(accessToken), signal },
+  )
+  if (response.status === 404) return null
+  if (!response.ok) {
+    throw new ApiError(
+      await readErrorMessage(response, `Could not resolve the cover URL (${response.status}).`),
+      response.status,
+    )
+  }
+  const result = await response.json() as { url?: string | null }
+  return typeof result.url === 'string' && result.url.length > 0 ? result.url : null
+}
+
 export async function getSongLyrics(
   accessToken: string,
   songId: string,

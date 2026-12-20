@@ -112,7 +112,7 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   ListenBrainz scrobbling.
 - **Desktop extras** — a tray app with a mini player, configurable global keyboard
   shortcuts that work even when Jesty is in the background, and optional Discord
-  Rich Presence showing what you are listening to.
+  Rich Presence showing what you are listening to, including album art.
 - **Admin** — stats, live logs, console, invites, server updates, tunnel setup.
 
 ## Clients

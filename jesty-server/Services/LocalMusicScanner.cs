@@ -71,7 +71,15 @@ public sealed class LocalMusicScanner(
             return new ScanResult(audioPaths.Count, 0, 0, removedCount);
         }
 
-        return await ScanPathsAsync(root, audioPaths, indexedSongs, cancellationToken);
+        // The routine count check only needs metadata for files that are new or
+        // changed on disk; re-reading tags for the whole library held the
+        // library gate long enough to block saves and deletes.
+        return await ScanPathsAsync(
+            root,
+            audioPaths,
+            indexedSongs,
+            cancellationToken,
+            rereadMetadata: false);
     }
 
     private string GetMusicRoot()
@@ -108,7 +116,8 @@ public sealed class LocalMusicScanner(
         string root,
         IReadOnlyCollection<string> audioPaths,
         IReadOnlyCollection<Song> indexedSongs,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool rereadMetadata = true)
     {
         var discoveredCount = audioPaths.Count;
         var addedCount = 0;
@@ -155,6 +164,11 @@ public sealed class LocalMusicScanner(
             }
             else
             {
+                if (!rereadMetadata && !FileChangedSinceIndexed(song, file))
+                {
+                    continue;
+                }
+
                 updatedCount++;
             }
 
@@ -279,6 +293,18 @@ public sealed class LocalMusicScanner(
         database.LikedSongs.RemoveRange(staleLikes);
         database.Songs.RemoveRange(staleSongs);
         return staleSongs.Length;
+    }
+
+    private static bool FileChangedSinceIndexed(Song song, FileInfo file)
+    {
+        if (song.SizeBytes != file.Length || song.ModifiedAt == default)
+        {
+            return true;
+        }
+
+        // Database timestamps keep less precision than the filesystem, so a
+        // sub-second rounding difference must not look like a changed file.
+        return Math.Abs((file.LastWriteTimeUtc - song.ModifiedAt.UtcDateTime).TotalSeconds) >= 1;
     }
 
     private static string Limit(string value, int maxLength) =>

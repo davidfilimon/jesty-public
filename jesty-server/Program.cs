@@ -1115,7 +1115,7 @@ app.MapGet("/api/sync/songs/{id:guid}/file", async (
         return Results.NotFound();
     }
 
-    return Results.File(
+    return ServeSharedReadFile(
         song.FilePath,
         "application/octet-stream",
         Path.GetFileName(song.FilePath),
@@ -2158,9 +2158,10 @@ app.MapGet("/api/songs/{id:guid}/stream", async (
         return Results.NotFound();
     }
 
-    return Results.File(
+    return ServeSharedReadFile(
         song.FilePath,
         AudioContentType(song.Format),
+        fileDownloadName: null,
         enableRangeProcessing: true);
 }).RequireAuthorization("MediaStream");
 
@@ -4010,6 +4011,35 @@ static async Task<string?> EnsureConnectInviteAsync(
     });
     await database.SaveChangesAsync(cancellationToken);
     return code;
+}
+
+// Open media with delete sharing so removing or moving the song from the
+// library succeeds even while a player is streaming it (notably on Windows).
+static IResult ServeSharedReadFile(
+    string path,
+    string contentType,
+    string? fileDownloadName,
+    bool enableRangeProcessing)
+{
+    try
+    {
+        var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read | FileShare.Delete,
+            bufferSize: 64 * 1024,
+            FileOptions.Asynchronous);
+        return Results.File(
+            stream,
+            contentType,
+            fileDownloadName,
+            enableRangeProcessing: enableRangeProcessing);
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+    {
+        return Results.NotFound();
+    }
 }
 
 static string AudioContentType(string format) => format.ToLowerInvariant() switch

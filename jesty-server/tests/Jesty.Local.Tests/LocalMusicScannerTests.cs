@@ -94,7 +94,7 @@ public sealed class LocalMusicScannerTests
             await File.WriteAllBytesAsync(secondFile, CreateWaveFile(1));
             var changedScan = await scanner.ScanIfCountChangedAsync();
 
-            Assert.Equal(new ScanResult(2, 1, 1, 0), changedScan);
+            Assert.Equal(new ScanResult(2, 1, 0, 0), changedScan);
             Assert.Equal(2, await database.Songs.CountAsync());
         }
         finally

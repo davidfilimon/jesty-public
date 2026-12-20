@@ -46,7 +46,7 @@ public sealed class LocalMusicDeleter(
             pendingDeletePath = Path.Combine(
                 Path.GetDirectoryName(filePath)!,
                 $".{Path.GetFileName(filePath)}.{Guid.NewGuid():N}.deleting");
-            File.Move(filePath, pendingDeletePath);
+            MoveWithRetry(filePath, pendingDeletePath);
         }
 
         try
@@ -60,7 +60,7 @@ public sealed class LocalMusicDeleter(
             {
                 try
                 {
-                    File.Move(pendingDeletePath, filePath);
+                    MoveWithRetry(pendingDeletePath, filePath);
                 }
                 catch (IOException restoreException)
                 {
@@ -81,7 +81,7 @@ public sealed class LocalMusicDeleter(
         {
             try
             {
-                File.Delete(pendingDeletePath);
+                DeleteWithRetry(pendingDeletePath);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -94,6 +94,45 @@ public sealed class LocalMusicDeleter(
 
         RemoveEmptyParentDirectories(musicRoot, Path.GetDirectoryName(filePath)!);
         return true;
+    }
+
+    // A metadata lookup or a tag read can hold the file briefly. On Windows a
+    // sharing violation would otherwise fail the whole delete, so retry a few
+    // times before giving up.
+    private static void MoveWithRetry(string source, string destination)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(source, destination);
+                return;
+            }
+            catch (Exception exception) when (
+                (exception is IOException or UnauthorizedAccessException)
+                && attempt < 4)
+            {
+                Thread.Sleep(100 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void DeleteWithRetry(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Delete(path);
+                return;
+            }
+            catch (Exception exception) when (
+                (exception is IOException or UnauthorizedAccessException)
+                && attempt < 4)
+            {
+                Thread.Sleep(100 * (attempt + 1));
+            }
+        }
     }
 
     private static bool IsSafeMusicFilePath(string musicRoot, string filePath)

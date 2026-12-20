@@ -536,11 +536,29 @@ public sealed class GenreLookupService(
         await LibrarySync.Gate.WaitAsync();
         try
         {
-            // A delete or a scan may have removed the row while the lookup was
-            // waiting on the network. Do not move a file for a song that is gone.
-            if (!await database.Songs.AnyAsync(item => item.Id == song.Id))
+            // A delete, a manual edit or a scan may have changed the row while the
+            // lookup was waiting on the network. Do not move a file for a song
+            // that is gone or that the user has edited in the meantime.
+            var tracked = database.ChangeTracker.Entries<Song>()
+                .FirstOrDefault(entry => entry.Entity.Id == song.Id);
+            var originalPath = tracked is null || tracked.State == EntityState.Detached
+                ? song.FilePath
+                : tracked.Property(item => item.FilePath).OriginalValue;
+            var current = await database.Songs
+                .AsNoTracking()
+                .Where(item => item.Id == song.Id)
+                .Select(item => new { item.MetadataEdited, item.FilePath })
+                .SingleOrDefaultAsync();
+            if (current is null)
             {
-                database.Entry(song).State = EntityState.Detached;
+                DetachPendingSongChanges(database, song.Id);
+                return false;
+            }
+
+            if (current.MetadataEdited
+                || !string.Equals(current.FilePath, originalPath, StringComparison.Ordinal))
+            {
+                DetachPendingSongChanges(database, song.Id);
                 return false;
             }
 
@@ -571,9 +589,9 @@ public sealed class GenreLookupService(
 
     private static async Task SaveChangesAsync(MusicDbContext database)
     {
-        // A song (or its cover row) can be deleted by another request while this
-        // job is between batches. Drop those tracked changes instead of failing
-        // the whole run with a concurrency/FK error.
+        // A song (or its cover row) can be deleted or edited by the user while
+        // this job waits on the network. Drop those stale tracked changes
+        // instead of failing the run or overwriting the user's edit.
         var referencedIds = database.ChangeTracker.Entries<Song>()
             .Where(entry => entry.State is EntityState.Modified or EntityState.Added)
             .Select(entry => entry.Entity.Id)
@@ -584,32 +602,63 @@ public sealed class GenreLookupService(
             .ToList();
         if (referencedIds.Count > 0)
         {
-            var existingIds = (await database.Songs
+            var currentRows = await database.Songs
+                .AsNoTracking()
                 .Where(song => referencedIds.Contains(song.Id))
-                .Select(song => song.Id)
-                .ToListAsync())
+                .Select(song => new { song.Id, song.MetadataEdited, song.FilePath })
+                .ToListAsync();
+            var existingIds = currentRows.Select(row => row.Id).ToHashSet();
+            var discardIds = referencedIds
+                .Where(id => !existingIds.Contains(id))
                 .ToHashSet();
-            if (existingIds.Count != referencedIds.Count)
+            foreach (var row in currentRows)
             {
-                foreach (var entry in database.ChangeTracker.Entries<Song>()
-                    .Where(entry => entry.State is EntityState.Modified or EntityState.Added
-                        && !existingIds.Contains(entry.Entity.Id))
-                    .ToList())
+                var tracked = database.ChangeTracker.Entries<Song>()
+                    .FirstOrDefault(entry => entry.Entity.Id == row.Id);
+                if (tracked is null || tracked.State == EntityState.Detached)
                 {
-                    entry.State = EntityState.Detached;
+                    continue;
                 }
 
-                foreach (var entry in database.ChangeTracker.Entries<SongCover>()
-                    .Where(entry => entry.State is EntityState.Modified or EntityState.Added
-                        && !existingIds.Contains(entry.Entity.SongId))
-                    .ToList())
+                var originalEdited = tracked.Property(item => item.MetadataEdited).OriginalValue;
+                var originalPath = tracked.Property(item => item.FilePath).OriginalValue;
+                var editedDuringRun = row.MetadataEdited && !originalEdited;
+                var pathChangedOutside = !string.Equals(
+                    row.FilePath,
+                    originalPath,
+                    StringComparison.Ordinal);
+                if (editedDuringRun || pathChangedOutside)
                 {
-                    entry.State = EntityState.Detached;
+                    discardIds.Add(row.Id);
                 }
+            }
+
+            foreach (var songId in discardIds)
+            {
+                DetachPendingSongChanges(database, songId);
             }
         }
 
         await database.SaveChangesAsync();
+    }
+
+    private static void DetachPendingSongChanges(MusicDbContext database, Guid songId)
+    {
+        foreach (var entry in database.ChangeTracker.Entries<Song>()
+            .Where(entry => entry.State is EntityState.Modified or EntityState.Added
+                && entry.Entity.Id == songId)
+            .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
+        foreach (var entry in database.ChangeTracker.Entries<SongCover>()
+            .Where(entry => entry.State is EntityState.Modified or EntityState.Added
+                && entry.Entity.SongId == songId)
+            .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
     }
 
     private async Task<(string? Genre, string? AlbumTitle, string? CoverUrl, DeezerMatch? Match, bool NetworkFailed)> LookupAsync(

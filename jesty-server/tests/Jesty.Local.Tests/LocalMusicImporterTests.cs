@@ -54,7 +54,7 @@ public sealed class LocalMusicImporterTests
             var songs = await database.Songs.OrderBy(song => song.FilePath).ToArrayAsync();
             var importedPath = Path.Combine(root, "Artist - Existing (1).wav");
 
-            Assert.Equal(new ScanResult(2, 1, 1, 0), result);
+            Assert.Equal(new ScanResult(2, 1, 0, 0), result);
             Assert.Equal(2, songs.Length);
             Assert.Equal(originalBytes, await File.ReadAllBytesAsync(originalPath));
             Assert.Equal(incomingBytes, await File.ReadAllBytesAsync(importedPath));

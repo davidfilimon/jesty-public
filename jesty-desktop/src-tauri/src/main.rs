@@ -474,7 +474,7 @@ fn mini_route(
                 .unwrap_or(380.0);
             let height = offline::query_param(raw_url, "height")
                 .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(118.0);
+                .unwrap_or(116.0);
             mini::resize(app, width, height);
             Some(json_response(200, json!({ "ok": true })))
         }

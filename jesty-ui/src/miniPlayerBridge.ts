@@ -6,7 +6,7 @@ export const miniPlayerChannelName = 'jesty-mini-player'
 export const miniLockedKey = 'jesty-mini-locked'
 
 export const MINI_WIDTH = 380
-export const MINI_COLLAPSED_HEIGHT = 118
+export const MINI_COLLAPSED_HEIGHT = 116
 export const MINI_PANEL_HEIGHT = 560
 
 export type MiniQueueTuner = 'all' | 'similar' | 'same' | 'familiar' | 'discover'

@@ -100,10 +100,12 @@ describe('MiniPlayer', () => {
     expect(channel?.sent).toContainEqual({ type: 'like' })
 
     fireEvent.click(screen.getByRole('button', { name: 'Volume' }))
-    fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), {
-      target: { value: '0.3' },
-    })
-    expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 0.3 })
+    const volumeSlider = screen.getByRole('slider', { name: 'Volume' })
+    expect(volumeSlider.getAttribute('aria-valuenow')).toBe('80')
+    fireEvent.keyDown(volumeSlider, { key: 'ArrowDown' })
+    expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 0.78 })
+    fireEvent.keyDown(volumeSlider, { key: 'End' })
+    expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 1 })
   })
 
   it('shows the queue panel with the tuner and search commands', () => {

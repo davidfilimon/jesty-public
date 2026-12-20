@@ -5,7 +5,9 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { CoverArt } from './CoverArt'
 import { Icon } from './Icon'
@@ -136,6 +138,7 @@ export default function MiniPlayer() {
   const [lyricsError, setLyricsError] = useState('')
   const [lyricsLoading, setLyricsLoading] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [dragVolume, setDragVolume] = useState<number | null>(null)
   const [partyCode, setPartyCode] = useState('')
   const [keybinds] = useKeybindSettings()
 
@@ -149,6 +152,8 @@ export default function MiniPlayer() {
   const headerRef = useRef<HTMLElement>(null)
   const nowRef = useRef<HTMLDivElement>(null)
   const panelContentRef = useRef<HTMLDivElement>(null)
+  const volumeTrackRef = useRef<HTMLDivElement>(null)
+  const draggingVolumeRef = useRef(false)
   const baseRef = useRef({
     position: 0,
     at: Date.now(),
@@ -303,6 +308,10 @@ export default function MiniPlayer() {
   ])
 
   useEffect(() => {
+    if (!draggingVolumeRef.current) setDragVolume(null)
+  }, [state.volume])
+
+  useEffect(() => {
     if (!volumeOpen) return
     function onPointerDown(event: PointerEvent) {
       const target = event.target instanceof HTMLElement ? event.target : null
@@ -441,6 +450,68 @@ export default function MiniPlayer() {
   function openPartyInApp() {
     send({ type: 'openParty' })
     void showMainWindow()
+  }
+
+  const volumeValue = dragVolume ?? state.volume
+
+  function volumeFromClientY(clientY: number): number | null {
+    const rect = volumeTrackRef.current?.getBoundingClientRect()
+    if (!rect || rect.height <= 0) return null
+    const fraction = 1 - (clientY - rect.top) / rect.height
+    return Math.min(1, Math.max(0, Math.round(fraction * 100) / 100))
+  }
+
+  function applyVolume(next: number) {
+    setDragVolume(next)
+    send({ type: 'setVolume', volume: next })
+  }
+
+  function handleVolumePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    draggingVolumeRef.current = true
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Pointer capture is best effort (not available in every test webview).
+    }
+    const next = volumeFromClientY(event.clientY)
+    if (next !== null) applyVolume(next)
+  }
+
+  function handleVolumePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!draggingVolumeRef.current) return
+    const next = volumeFromClientY(event.clientY)
+    if (next !== null) applyVolume(next)
+  }
+
+  function handleVolumePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    draggingVolumeRef.current = false
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    } catch {
+      // Nothing to release.
+    }
+  }
+
+  function adjustVolume(delta: number) {
+    applyVolume(Math.min(1, Math.max(0, Math.round((volumeValue + delta) * 100) / 100)))
+  }
+
+  function handleVolumeKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'ArrowUp' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      adjustVolume(0.02)
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      adjustVolume(-0.02)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      applyVolume(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      applyVolume(1)
+    }
   }
 
   const duration = state.duration > 0 ? state.duration : 0
@@ -584,19 +655,31 @@ export default function MiniPlayer() {
               </button>
               {volumeOpen && (
                 <div className="mini-volume-popover" role="group" aria-label="Volume control">
-                  <input
-                    className="mini-volume-slider mini-volume-slider--vertical"
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={state.volume}
+                  <div
+                    className="mini-volume-track"
+                    ref={volumeTrackRef}
+                    role="slider"
+                    tabIndex={0}
                     aria-label="Volume"
-                    style={{ '--fill': `${state.volume * 100}%` } as CSSProperties}
-                    onChange={(event) => send(
-                      { type: 'setVolume', volume: Number(event.currentTarget.value) },
-                    )}
-                  />
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(volumeValue * 100)}
+                    onPointerDown={handleVolumePointerDown}
+                    onPointerMove={handleVolumePointerMove}
+                    onPointerUp={handleVolumePointerUp}
+                    onPointerCancel={handleVolumePointerUp}
+                    onKeyDown={handleVolumeKey}
+                  >
+                    <span className="mini-volume-rail" />
+                    <span
+                      className="mini-volume-fill"
+                      style={{ height: `${volumeValue * 100}%` }}
+                    />
+                    <span
+                      className="mini-volume-thumb"
+                      style={{ bottom: `${volumeValue * 100}%` }}
+                    />
+                  </div>
                 </div>
               )}
               <button

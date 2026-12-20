@@ -739,11 +739,13 @@ html[data-mini='true'][data-theme='light'] {
   position: absolute;
   z-index: 20;
   bottom: calc(100% + 6px);
-  left: 0;
-  display: grid;
+  /* Sit just left of the track title instead of covering it. */
+  left: -34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 72px;
-  place-items: center;
   padding: 10px 0;
   border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.13));
   border-radius: 12px;

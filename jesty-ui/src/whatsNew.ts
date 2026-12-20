@@ -10,24 +10,24 @@ export interface WhatsNewFeature {
 /** Shown once per installed client version after an update. */
 export const whatsNewFeatures: WhatsNewFeature[] = [
   {
-    icon: 'sparkles',
-    title: 'Recommendations that learn your mood',
-    detail: 'Jesty follows what you play now, keeps scenes like Romanian and Latin together, and never brings back hidden artists.',
+    icon: 'queue',
+    title: 'Mini player on desktop',
+    detail: 'Keep Jesty above your apps with its own small window: artwork, queue, lyrics, listening party and volume. Press F6 to show or hide it.',
   },
   {
-    icon: 'shuffle',
-    title: 'Smoother crossfade',
-    detail: 'The next track takes over as soon as the blend starts. Skip during the fade and it moves straight to the one after.',
-  },
-  {
-    icon: 'search',
-    title: 'Faster search on mobile',
-    detail: 'Instant results even when your library has thousands of songs.',
+    icon: 'keyboard',
+    title: 'Your own shortcuts',
+    detail: 'Pick keys for play/pause, next, previous and volume in Settings, with 2% volume steps you can hold down.',
   },
   {
     icon: 'trash',
-    title: 'Clean up from albums',
-    detail: 'Long-press a song on your phone or right-click it on desktop to delete it.',
+    title: 'Library edits that stick',
+    detail: 'Scans and metadata lookups no longer block or overwrite saving edits and deleting songs.',
+  },
+  {
+    icon: 'sparkles',
+    title: 'Recommendations that learn your mood',
+    detail: 'Jesty follows what you play now, keeps scenes like Romanian and Latin together, and never brings back hidden artists.',
   },
 ]
 

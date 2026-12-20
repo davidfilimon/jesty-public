@@ -361,13 +361,6 @@ export default function MiniPlayer() {
     void startMiniWindowDrag()
   }
 
-  function startGripDrag(event: ReactMouseEvent<HTMLButtonElement>) {
-    if (locked || event.button !== 0) return
-    event.preventDefault()
-    event.stopPropagation()
-    void startMiniWindowDrag()
-  }
-
   function togglePanel(next: MiniPanel) {
     setPanel((current) => (current === next ? null : next))
   }
@@ -441,14 +434,6 @@ export default function MiniPlayer() {
         >
           <JestyLogo size={18} />
         </button>
-        <div className="mini-heading">
-          <strong className="mini-heading__title" title={state.song?.title ?? 'Nothing playing'}>
-            {state.song ? state.song.title : state.authenticated ? 'Nothing playing' : 'Sign in to Jesty'}
-          </strong>
-          <span className="mini-heading__artist">
-            {state.song ? (state.song.artist || 'Unknown artist') : 'Mini player'}
-          </span>
-        </div>
         <div className="mini-window-actions">
           <button
             className="mini-window-button"
@@ -459,16 +444,6 @@ export default function MiniPlayer() {
             onClick={toggleLock}
           >
             <Icon name="lock" size={13} />
-          </button>
-          <button
-            className="mini-window-button mini-window-button--grip"
-            type="button"
-            aria-label="Drag to move"
-            title={locked ? 'Unlock to move' : 'Drag to move'}
-            disabled={locked}
-            onMouseDown={startGripDrag}
-          >
-            <Icon name="dragHandle" size={13} />
           </button>
           <button
             className="mini-window-button"
@@ -491,6 +466,14 @@ export default function MiniPlayer() {
           </span>
         )}
         <div className="mini-now__body">
+          <div className="mini-now__meta">
+            <strong className="mini-now__title" title={state.song?.title ?? 'Nothing playing'}>
+              {state.song ? state.song.title : state.authenticated ? 'Nothing playing' : 'Sign in to Jesty'}
+            </strong>
+            <span className="mini-now__artist">
+              {state.song ? (state.song.artist || 'Unknown artist') : 'Mini player'}
+            </span>
+          </div>
           <div className="mini-progress-row">
             <span className="mini-time">{state.isRadio ? 'Live' : formatTime(clampedPosition)}</span>
             <input

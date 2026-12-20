@@ -13,6 +13,9 @@ import java.io.File
 /// named after the song id, and an index JSON remembers which songs belong to
 /// which playlist.
 class OfflineStore(private val context: Context) {
+    // The files map and index are touched from the main thread (UI, activation)
+    // and from Dispatchers.IO (downloads). Guard the shared state.
+    private val lock = Any()
     private var root: File = File(context.filesDir, "offline")
     private var indexFile: File = File(root, "index.json")
     private var accountKey: String? = null
@@ -33,13 +36,13 @@ class OfflineStore(private val context: Context) {
     var offlineMode by mutableStateOf(false)
         private set
 
-    fun activate(userId: String, serverUrl: String) {
+    fun activate(userId: String, serverUrl: String) = synchronized(lock) {
         val host = serverUrl.substringAfter("://", serverUrl).substringBefore("/").substringBefore(":")
             .ifBlank { "server" }
         val key = ("$host-$userId").map { ch ->
             if (ch.isLetterOrDigit() || ch == '-' || ch == '.') ch else '_'
         }.joinToString("")
-        if (accountKey == key) return
+        if (accountKey == key) return@synchronized
         accountKey = key
         root = File(File(context.filesDir, "offline"), key)
         root.mkdirs()
@@ -53,7 +56,7 @@ class OfflineStore(private val context: Context) {
         load()
     }
 
-    fun deactivate() {
+    fun deactivate() = synchronized(lock) {
         generation++
         accountKey = null
         root = File(context.filesDir, "offline")
@@ -66,7 +69,7 @@ class OfflineStore(private val context: Context) {
         errorMessage = null
     }
 
-    fun currentGeneration(): Int = generation
+    fun currentGeneration(): Int = synchronized(lock) { generation }
 
     fun applyOfflineMode(value: Boolean) {
         offlineMode = value
@@ -118,32 +121,36 @@ class OfflineStore(private val context: Context) {
         }
     }
 
-    fun localFile(songId: String): File? {
-        val path = files[songId] ?: return null
+    fun localFile(songId: String): File? = synchronized(lock) {
+        val path = files[songId] ?: return@synchronized null
         val file = File(path)
         return if (file.exists() && file.length() > 0) file else null
     }
 
-    fun isDownloaded(playlistId: String): Boolean = playlists.any { it.id == playlistId }
+    fun isDownloaded(playlistId: String): Boolean = synchronized(lock) {
+        playlists.any { it.id == playlistId }
+    }
 
-    fun isDownloading(playlistId: String): Boolean = downloadingPlaylistId == playlistId
+    fun isDownloading(playlistId: String): Boolean = synchronized(lock) {
+        downloadingPlaylistId == playlistId
+    }
 
-    fun targetFile(songId: String): File {
+    fun targetFile(songId: String): File = synchronized(lock) {
         root.mkdirs()
         return File(root, "$songId.audio")
     }
 
-    fun registerFile(songId: String, file: File) {
+    fun registerFile(songId: String, file: File) = synchronized(lock) {
         files[songId] = file.absolutePath
     }
 
-    fun setDownloading(playlistId: String?, done: Int, total: Int) {
+    fun setDownloading(playlistId: String?, done: Int, total: Int) = synchronized(lock) {
         downloadingPlaylistId = playlistId
         progressDone = done
         progressTotal = total
     }
 
-    fun savePlaylist(record: OfflinePlaylistRecord) {
+    fun savePlaylist(record: OfflinePlaylistRecord) = synchronized(lock) {
         val previous = playlists.firstOrNull { it.id == record.id }
         playlists = playlists.filterNot { it.id == record.id } + record
         playlists = playlists.sortedByDescending { it.savedAt }
@@ -157,8 +164,8 @@ class OfflineStore(private val context: Context) {
         updateUsage()
     }
 
-    fun removePlaylist(playlistId: String) {
-        val previous = playlists.firstOrNull { it.id == playlistId } ?: return
+    fun removePlaylist(playlistId: String) = synchronized(lock) {
+        val previous = playlists.firstOrNull { it.id == playlistId } ?: return@synchronized
         playlists = playlists.filterNot { it.id == playlistId }
         val needed = playlists.flatMap { item -> item.songs.map { it.id } }.toSet()
         for (song in previous.songs) {
@@ -168,8 +175,8 @@ class OfflineStore(private val context: Context) {
         updateUsage()
     }
 
-    fun removeFile(songId: String) {
-        val path = files.remove(songId) ?: return
+    fun removeFile(songId: String) = synchronized(lock) {
+        val path = files.remove(songId) ?: return@synchronized
         try {
             File(path).delete()
         } catch (_: Exception) {
@@ -177,7 +184,7 @@ class OfflineStore(private val context: Context) {
         }
     }
 
-    fun removeAll() {
+    fun removeAll() = synchronized(lock) {
         for (record in playlists) {
             for (song in record.songs) removeFile(song.id)
         }
@@ -187,7 +194,7 @@ class OfflineStore(private val context: Context) {
         updateUsage()
     }
 
-    fun allSongs(): List<Song> {
+    fun allSongs(): List<Song> = synchronized(lock) {
         val seen = mutableSetOf<String>()
         val result = mutableListOf<Song>()
         for (record in playlists) {
@@ -195,7 +202,7 @@ class OfflineStore(private val context: Context) {
                 if (files.containsKey(song.id) && seen.add(song.id)) result.add(song)
             }
         }
-        return result.sortedBy { it.title.lowercase() }
+        return@synchronized result.sortedBy { it.title.lowercase() }
     }
 
     fun summary(record: OfflinePlaylistRecord): PlaylistSummary = PlaylistSummary(

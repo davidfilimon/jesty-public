@@ -579,6 +579,7 @@ final class LibraryStore: ObservableObject {
         )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
         let directory = support.appendingPathComponent("Jesty", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        excludeFromBackup(directory)
         return directory.appendingPathComponent("library-\(userId.uuidString).json")
     }
 

@@ -399,6 +399,8 @@ public sealed class ServerSyncService(
         using var scope = scopeFactory.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
         var scanner = scope.ServiceProvider.GetRequiredService<LocalMusicScanner>();
+        var downloaded = new Dictionary<Guid, string>();
+        Dictionary<Guid, PeerSong>? mappingsByRemote = null;
         try
         {
             var peer = await database.ServerPeers
@@ -441,7 +443,7 @@ public sealed class ServerSyncService(
 
             // Keep the duplicate mappings the old pass wrote, so shared playlists
             // still point at the local copy.
-            var mappingsByRemote = match.MappingsByRemote;
+            mappingsByRemote = match.MappingsByRemote;
             foreach (var (song, local) in match.Duplicates)
             {
                 var mapped = mappingsByRemote.TryGetValue(song.Id, out var existing)
@@ -473,15 +475,15 @@ public sealed class ServerSyncService(
                     $"Not enough free space: this sync needs {FormatSize(withHeadroom)} but only {FormatSize(available)} is available.");
                 return;
             }
-            var downloaded = new Dictionary<Guid, string>();
             foreach (var song in match.Pending)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (diskSpace.AvailableBytes(root) < RequiredHeadroomBytes)
                 {
-                    // Keep the mappings of the files already copied so the next pass
-                    // recognises them instead of leaving orphaned audio files behind.
-                    await PersistMappingsAsync(database);
+                    // Index the files already copied so the next pass recognises them
+                    // instead of leaving orphaned audio files and downloading them
+                    // again with a numeric suffix.
+                    await TryIndexDownloadedAsync(database, scanner, downloaded, mappingsByRemote);
                     Finish(
                         job,
                         "The disk filled up before the sync finished. Free some space and try again.");
@@ -532,33 +534,7 @@ public sealed class ServerSyncService(
                 }
             }
 
-            if (downloaded.Count > 0)
-            {
-                await database.SaveChangesAsync(cancellationToken);
-                // Index the new files before anything points at their paths.
-                await LibrarySync.Gate.WaitAsync(cancellationToken);
-                try
-                {
-                    await scanner.ScanAsync(CancellationToken.None);
-                }
-                finally
-                {
-                    LibrarySync.Gate.Release();
-                }
-
-                var indexed = await database.Songs
-                    .AsNoTracking()
-                    .ToListAsync(cancellationToken);
-                var byPath = indexed.ToDictionary(song => song.FilePath, StringComparer.Ordinal);
-                foreach (var mapping in mappingsByRemote.Values)
-                {
-                    if (downloaded.TryGetValue(mapping.Id, out var path)
-                        && byPath.TryGetValue(path, out var song))
-                    {
-                        mapping.LocalSongId = song.Id;
-                    }
-                }
-            }
+            await IndexDownloadedAsync(database, scanner, downloaded, mappingsByRemote, cancellationToken);
 
             // Playlists reference remote song ids; make sure every one of them has
             // a mapping row even when its file could not be copied.
@@ -602,7 +578,7 @@ public sealed class ServerSyncService(
         }
         catch (OperationCanceledException)
         {
-            await PersistMappingsAsync(database);
+            await TryIndexDownloadedAsync(database, scanner, downloaded, mappingsByRemote);
             Finish(job, "The sync was cancelled.");
         }
         catch (Exception exception)
@@ -611,6 +587,81 @@ public sealed class ServerSyncService(
             logger.LogWarning(exception, "Sync with the peer failed.");
             Finish(job, "The sync failed. Check the server log for the reason.");
         }
+    }
+
+    /// <summary>
+    /// Saves the mapping rows, indexes the copied files and links each mapping to
+    /// its local song. Best-effort variant for the paths where the sync is stopping
+    /// early (disk full or cancelled).
+    /// </summary>
+    private async Task TryIndexDownloadedAsync(
+        MusicDbContext database,
+        LocalMusicScanner scanner,
+        Dictionary<Guid, string> downloaded,
+        Dictionary<Guid, PeerSong>? mappingsByRemote)
+    {
+        if (downloaded.Count == 0 || mappingsByRemote is null)
+        {
+            await PersistMappingsAsync(database);
+            return;
+        }
+
+        try
+        {
+            await IndexDownloadedAsync(
+                database,
+                scanner,
+                downloaded,
+                mappingsByRemote,
+                CancellationToken.None);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(
+                exception,
+                "Could not index the files copied before the sync stopped.");
+            await PersistMappingsAsync(database);
+        }
+    }
+
+    private async Task IndexDownloadedAsync(
+        MusicDbContext database,
+        LocalMusicScanner scanner,
+        Dictionary<Guid, string> downloaded,
+        Dictionary<Guid, PeerSong> mappingsByRemote,
+        CancellationToken cancellationToken)
+    {
+        if (downloaded.Count == 0)
+        {
+            return;
+        }
+
+        await database.SaveChangesAsync(CancellationToken.None);
+        // Index the new files before anything points at their paths.
+        await LibrarySync.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            await scanner.ScanAsync(CancellationToken.None);
+        }
+        finally
+        {
+            LibrarySync.Gate.Release();
+        }
+
+        var indexed = await database.Songs
+            .AsNoTracking()
+            .ToListAsync(CancellationToken.None);
+        var byPath = indexed.ToDictionary(song => song.FilePath, StringComparer.Ordinal);
+        foreach (var mapping in mappingsByRemote.Values)
+        {
+            if (downloaded.TryGetValue(mapping.Id, out var path)
+                && byPath.TryGetValue(path, out var song))
+            {
+                mapping.LocalSongId = song.Id;
+            }
+        }
+
+        await PersistMappingsAsync(database);
     }
 
     private async Task PersistMappingsAsync(MusicDbContext database)
@@ -758,6 +809,36 @@ public sealed class ServerSyncService(
         {
             TryDelete(temporary);
             throw;
+        }
+
+        var header = new byte[12];
+        var headerLength = 0;
+        await using (var probe = File.OpenRead(temporary))
+        {
+            while (headerLength < header.Length)
+            {
+                var read = await probe.ReadAsync(
+                    header.AsMemory(headerLength, header.Length - headerLength),
+                    cancellationToken);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                headerLength += read;
+            }
+        }
+
+        if (headerLength == 0
+            || !MediaSignatures.AudioMatches(extension, header.AsSpan(0, headerLength)))
+        {
+            TryDelete(temporary);
+            logger.LogInformation(
+                "Ignored {Title} from {Peer}: the file does not look like {Format} audio.",
+                song.Title,
+                peer.BaseUrl,
+                extension);
+            return null;
         }
 
         for (var suffix = 0; suffix < 1_000; suffix++)
@@ -1024,7 +1105,15 @@ public sealed class ServerSyncService(
         }
 
         var data = await ReadBoundedAsync(response.Content, MaxPlaylistCoverBytes, cancellationToken);
-        return data.Length == 0 ? null : (contentType, data);
+        if (data.Length == 0 || !MediaSignatures.ImageMatches(contentType, data))
+        {
+            logger.LogWarning(
+                "Ignored a playlist cover from {Peer} that is not a valid image.",
+                peer.BaseUrl);
+            return null;
+        }
+
+        return (contentType, data);
     }
 
     private static PeerSong AddMapping(

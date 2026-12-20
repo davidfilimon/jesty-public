@@ -76,6 +76,7 @@ struct RootView: View {
         }
         .onChange(of: session.tokens == nil) { _, signedOut in
             configureOffline()
+            session.pendingConnection = nil
             if signedOut {
                 library.reset()
                 home.reset()
@@ -91,9 +92,10 @@ struct RootView: View {
             }
         }
         .onOpenURL { url in
-            // A jesty://connect link (camera app, QR scanner, message) fills in
-            // the server and invite on the login screen instead of leaving the
-            // listener to type them.
+            // A jesty://connect link fills in the server/invite on the login
+            // screen only while signed out; never queue it across an active
+            // session where it would apply silently after sign-out.
+            guard session.tokens == nil else { return }
             guard let link = ServerConnectionLink.parse(url.absoluteString) else { return }
             session.pendingConnection = link
         }

@@ -50,6 +50,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// library is loading before the first list is built.
     private func prepareSharedPlayer() {
         environment.player.attach(environment.session)
+        environment.player.attachOffline(environment.offline)
+        environment.player.attachPendingPlays(environment.pendingPlays)
+        configureOffline(environment.session.tokens)
         if environment.session.tokens != nil {
             Task {
                 await environment.library.loadIfNeeded(session: environment.session)
@@ -68,6 +71,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                         self.activeUserId = userId
                         self.smartPlaylists = []
                         self.hasLoadedSmartPlaylists = false
+                        // CarPlay can run without the phone UI, so it must keep the
+                        // offline and pending-play stores scoped to this account too.
+                        self.configureOffline(tokens)
                     }
                     if tokens != nil {
                         Task {
@@ -102,6 +108,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 Task { @MainActor [weak self] in self?.refreshLibrary() }
             }
             .store(in: &cancellables)
+    }
+
+    private func configureOffline(_ tokens: AuthTokens?) {
+        if let tokens {
+            let server = environment.session.serverURLString
+            environment.offline.activate(accountId: tokens.userId, serverURL: server)
+            environment.pendingPlays.activate(accountId: tokens.userId, serverURL: server)
+        } else {
+            environment.offline.deactivate()
+            environment.pendingPlays.deactivate()
+        }
     }
 
     private func refreshLibrary() {

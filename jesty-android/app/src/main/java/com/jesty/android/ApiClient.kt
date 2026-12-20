@@ -42,7 +42,8 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
     ): String {
-        val url = if (path.startsWith("http://") || path.startsWith("https://")) path else baseUrl() + path
+        val lowerPath = path.lowercase()
+        val url = if (lowerPath.startsWith("http://") || lowerPath.startsWith("https://")) path else baseUrl() + path
         val builder = Request.Builder().url(url)
         if (token != null) {
             builder.header("Authorization", "Bearer $token")

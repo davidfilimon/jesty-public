@@ -963,8 +963,8 @@ fun ReleasesDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable(enabled = !release.url.isNullOrBlank()) {
-                                        release.url?.let { url ->
+                                    .clickable(enabled = isWebUrl(release.url)) {
+                                        release.url?.takeIf { isWebUrl(it) }?.let { url ->
                                             try {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                             } catch (_: Exception) {

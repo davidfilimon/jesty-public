@@ -39,4 +39,78 @@ public static class ForwardedHeaderPolicy
 
         return addresses;
     }
+
+    public static bool IsTrustedProxy(IPAddress? remote, IReadOnlyList<IPAddress> knownProxies) =>
+        remote is not null
+        && knownProxies.Any(proxy => SameAddress(proxy, remote));
+
+    /// <summary>
+    /// The client address from an <c>X-Forwarded-For</c> header. Walks from the
+    /// right, skipping hops that are themselves trusted proxies, so both a single
+    /// reverse proxy and an explicit multi-hop chain resolve to the real client.
+    /// Entries before the last trusted hop are client-supplied and never trusted.
+    /// </summary>
+    public static IPAddress? ResolveClientAddress(
+        string? forwardedFor,
+        IReadOnlyList<IPAddress>? knownProxies = null)
+    {
+        if (string.IsNullOrWhiteSpace(forwardedFor))
+        {
+            return null;
+        }
+
+        var values = forwardedFor.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (values.Length == 0)
+        {
+            return null;
+        }
+
+        for (var index = values.Length - 1; index >= 0; index--)
+        {
+            if (!IPAddress.TryParse(values[index], out var candidate))
+            {
+                return null;
+            }
+
+            var normalized = Normalize(candidate);
+            if (index > 0
+                && knownProxies is { Count: > 0 }
+                && knownProxies.Any(proxy => SameAddress(proxy, normalized)))
+            {
+                continue;
+            }
+
+            return normalized;
+        }
+
+        return null;
+    }
+
+    /// <summary>The scheme from an <c>X-Forwarded-Proto</c> header, or null when unknown.</summary>
+    public static string? ResolveScheme(string? forwardedProto)
+    {
+        if (string.IsNullOrWhiteSpace(forwardedProto))
+        {
+            return null;
+        }
+
+        var values = forwardedProto.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var value = values.Length > 0 ? values[^1] : null;
+        if (string.Equals(value, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            return "https";
+        }
+
+        return string.Equals(value, "http", StringComparison.OrdinalIgnoreCase) ? "http" : null;
+    }
+
+    private static bool SameAddress(IPAddress left, IPAddress right) =>
+        Normalize(left).Equals(Normalize(right));
+
+    private static IPAddress Normalize(IPAddress address) =>
+        address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Jesty.Music.Api.Domain;
 
 public sealed class Song
@@ -11,6 +13,7 @@ public sealed class Song
     /// lookup sets it to false so a rescan does not restore a playlist name that
     /// was wrongly used as the album.
     /// </summary>
+    [JsonIgnore]
     public bool AlbumFromTags { get; set; } = true;
     public string? Genre { get; set; }
     /// <summary>
@@ -18,6 +21,7 @@ public sealed class Song
     /// sets it to false so a later scan does not wipe the looked-up genre just
     /// because the file has no usable tag.
     /// </summary>
+    [JsonIgnore]
     public bool GenreFromTags { get; set; } = true;
     public int? Year { get; set; }
     /// <summary>
@@ -38,7 +42,10 @@ public sealed class Song
     /// Nil means it was never tried; a recent value keeps imports from asking
     /// about the same no-match songs again.
     /// </summary>
+    [JsonIgnore]
     public DateTimeOffset? MetadataLookupAt { get; set; }
+    [JsonIgnore]
     public ICollection<PlaylistSong> Playlists { get; } = new List<PlaylistSong>();
+    [JsonIgnore]
     public ICollection<LikedSong> Likes { get; } = new List<LikedSong>();
 }

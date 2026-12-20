@@ -1478,6 +1478,34 @@ describe('Jesty UI', () => {
     expect(localStorage.getItem('jesty-session')).toContain('new-refresh-token')
   })
 
+  it('accepts a rotated token when two requests refresh at the same time', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    let releaseRefresh: (tokens: AuthTokens) => void = () => undefined
+    vi.mocked(refreshTokens).mockReturnValue(
+      new Promise<AuthTokens>((resolve) => { releaseRefresh = resolve }),
+    )
+    vi.mocked(likeSong)
+      .mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+      .mockRejectedValueOnce(new ApiError('Unauthorized', 401))
+      .mockResolvedValue(undefined)
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Like First Train' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Like Quiet Orbit' }))
+
+    // Both requests saw the expired token and share one refresh. Once it resolves,
+    // the second caller must reuse the rotated pair instead of calling it a sign-out.
+    await waitFor(() => expect(refreshTokens).toHaveBeenCalled())
+    releaseRefresh(refreshedTokens)
+
+    await waitFor(() => expect(likeSong).toHaveBeenCalledWith('new-access-token', 'song-2'))
+    expect(likeSong).toHaveBeenCalledWith('new-access-token', 'song-1')
+    expect(screen.queryByText('Signed out.')).toBeNull()
+    expect(localStorage.getItem('jesty-session')).toContain('new-refresh-token')
+  })
+
   it('loads more duplicate titles and keeps every row searchable', async () => {
     const duplicates = Array.from({ length: 100 }, (_, index): Song => ({
       ...songs[0],
@@ -4351,6 +4379,25 @@ describe('Jesty UI', () => {
     expect(await screen.findByText('First Train')).toBeTruthy()
   })
 
+  it('loads the library without waiting forever for a stuck opening scan', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(scanSongsIfNeeded).mockReturnValue(new Promise(() => {}))
+    vi.useFakeTimers()
+    render(<App />)
+    openLibrary()
+
+    expect(getSongs).not.toHaveBeenCalled()
+    await act(async () => {
+      vi.advanceTimersByTime(3_000)
+    })
+    vi.useRealTimers()
+    // The pending scan promise must not leak into the tests that follow.
+    vi.mocked(scanSongsIfNeeded).mockReset()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+  })
+
   it('shows recommendations with their reason on Home and plays them', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
@@ -5069,6 +5116,61 @@ describe('Jesty UI', () => {
     expect(preparedDeck.getAttribute('src')).toBe('/api/songs/song-2/stream')
     expect(vi.mocked(getPlaybackTicket).mock.calls
       .filter(([, songId]) => songId === 'song-2').length).toBe(ticketsBefore)
+  })
+
+  it('fetches a fresh ticket when the prepared blob URL was evicted', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    localStorage.setItem('jesty-playback-settings', JSON.stringify({
+      normalizeLoudness: false,
+      crossfadeSeconds: 6,
+    }))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
+      streamUrl: `/api/songs/${songId}/stream`,
+      expiresAt: '2026-12-02T15:00:00Z',
+    }))
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const originalCreateObjectUrl = URL.createObjectURL
+    const originalRevokeObjectUrl = URL.revokeObjectURL
+    let counter = 0
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn(() => `blob:cached-${++counter}`),
+    })
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+    restoreUrlMethods = () => {
+      if (originalCreateObjectUrl) {
+        Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: originalCreateObjectUrl })
+      } else {
+        Reflect.deleteProperty(URL, 'createObjectURL')
+      }
+      if (originalRevokeObjectUrl) {
+        Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: originalRevokeObjectUrl })
+      } else {
+        Reflect.deleteProperty(URL, 'revokeObjectURL')
+      }
+    }
+    await storeCachedAudio('song-2', new Blob(['audio'], { type: 'audio/mpeg' }))
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Audio player').getAttribute('src'))
+      .toBe('/api/songs/song-1/stream'))
+    const decks = Array.from(document.querySelectorAll('audio'))
+    await waitFor(() => expect(decks.some((deck) =>
+      (deck.getAttribute('src') ?? '').startsWith('blob:'))).toBe(true))
+
+    // Evicting the cache revokes the blob URL the standby deck still holds.
+    clearAudioCache()
+    fireEvent.click(screen.getByRole('button', { name: 'Next song' }))
+
+    await waitFor(() => expect(screen.getByLabelText('Audio player').getAttribute('src'))
+      .toBe('/api/songs/song-2/stream'))
+    expect(vi.mocked(getPlaybackTicket).mock.calls
+      .filter(([, songId]) => songId === 'song-2').length).toBeGreaterThan(0)
   })
 
   it('shows playlist shelves on Home and opens the chosen collection', async () => {

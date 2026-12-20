@@ -85,6 +85,17 @@ public sealed class SongFileOrganizer(
                 return false;
             }
 
+            if (ContainsReparsePoint(root, targetDirectory))
+            {
+                return false;
+            }
+
+            if (Directory.Exists(targetDirectory)
+                && (File.GetAttributes(targetDirectory) & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
             if (File.Exists(target))
             {
                 logger.LogInformation("Left {Path} in place: {Target} already exists.", source, target);
@@ -92,6 +103,11 @@ public sealed class SongFileOrganizer(
             }
 
             Directory.CreateDirectory(targetDirectory);
+            if ((File.GetAttributes(targetDirectory) & FileAttributes.ReparsePoint) != 0)
+            {
+                return false;
+            }
+
             File.Move(source, target);
             song.FilePath = target;
             logger.LogInformation("Moved {Path} into {Target}.", source, target);
@@ -190,13 +206,24 @@ public sealed class SongFileOrganizer(
     {
         var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var current = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
-        while (current.Length > fullRoot.Length
+        if (!current.Equals(fullRoot, StringComparison.Ordinal)
+            && !current.StartsWith($"{fullRoot}{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        while (current.Length >= fullRoot.Length
             && current.StartsWith(fullRoot, StringComparison.Ordinal))
         {
             if (Directory.Exists(current)
                 && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
             {
                 return true;
+            }
+
+            if (current.Equals(fullRoot, StringComparison.Ordinal))
+            {
+                break;
             }
 
             current = Path.GetDirectoryName(current) ?? fullRoot;

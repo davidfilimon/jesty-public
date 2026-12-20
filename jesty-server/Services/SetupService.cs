@@ -82,14 +82,23 @@ public sealed class SetupService
 
     private readonly ILogger<SetupService> logger;
     private readonly object gate = new();
+    private volatile string currentMode = NetworkModes.Lan;
 
     public SetupService(IConfiguration configuration, ILogger<SetupService> logger)
     {
         this.logger = logger;
         FilePath = ResolveFilePath(configuration);
+        currentMode = ReadUnlocked().Mode;
     }
 
     public string FilePath { get; }
+
+    /// <summary>
+    /// The mode currently saved, without reading the file on every request. Used
+    /// by the forwarded-headers middleware so enabling a tunnel at runtime takes
+    /// effect before any restart.
+    /// </summary>
+    public string CurrentMode => currentMode;
 
     public SetupDocument Read()
     {
@@ -111,16 +120,29 @@ public sealed class SetupService
             }
 
             var temporary = $"{FilePath}.{Guid.NewGuid():N}.tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(document, JsonOptions));
             if (!OperatingSystem.IsWindows())
             {
-                // The file holds the tunnel token, so keep it owner-only.
-                File.SetUnixFileMode(
-                    temporary,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                // The file holds the tunnel token, so create it owner-only from
+                // the first byte instead of tightening the permissions afterwards.
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                };
+                using (var stream = new FileStream(temporary, options))
+                {
+                    JsonSerializer.Serialize(stream, document, JsonOptions);
+                }
+            }
+            else
+            {
+                File.WriteAllText(temporary, JsonSerializer.Serialize(document, JsonOptions));
             }
 
             File.Move(temporary, FilePath, overwrite: true);
+            currentMode = document.Mode;
             logger.LogInformation("Saved server setup to {Path}.", FilePath);
         }
     }
@@ -192,6 +214,8 @@ public sealed class SetupService
         {
             stored.Mode = NetworkModes.Lan;
         }
+
+        currentMode = stored.Mode;
 
         if (!TunnelProviders.IsValid(stored.TunnelProvider))
         {

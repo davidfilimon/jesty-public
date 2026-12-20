@@ -542,7 +542,7 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                         profile?.fans?.takeIf { it > 0 }?.let {
                             Text("${String.format(Locale.US, "%,d", it)} fans on Deezer", color = JestyColors.Secondary, fontSize = 11.sp)
                         }
-                        profile?.deezerUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                        profile?.deezerUrl?.takeIf { isWebUrl(it) }?.let { url ->
                             Text(
                                 "Open on Deezer",
                                 color = JestyColors.Accent,
@@ -656,7 +656,7 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                             items(remoteAlbums, key = { "deezer-${it.title}-${it.recordType}" }) { album ->
                                 Column(
                                     modifier = Modifier.width(120.dp).clickable {
-                                        album.link?.takeIf { it.isNotBlank() }?.let { url ->
+                                        album.link?.takeIf { isWebUrl(it) }?.let { url ->
                                             try {
                                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                                             } catch (_: Exception) {

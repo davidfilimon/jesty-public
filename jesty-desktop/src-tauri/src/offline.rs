@@ -16,6 +16,10 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use tiny_http::{Header, Method, Request, Response, ResponseBox, StatusCode};
 
+/// Serializes choosing a file name and publishing the completed upload, so two
+/// concurrent downloads with the same sanitized name cannot overwrite each other.
+static STORE_GATE: Mutex<()> = Mutex::new(());
+
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     #[serde(default, rename = "downloadDir")]
@@ -27,6 +31,9 @@ struct Entry {
     path: PathBuf,
     name: String,
     size: u64,
+    /// Stable hash of the account + server that downloaded this entry.
+    #[serde(default)]
+    scope: String,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -107,34 +114,45 @@ impl OfflineState {
         Ok(validated)
     }
 
-    fn usage(&self) -> (usize, u64) {
+    fn usage(&self, scope: &str) -> (usize, u64) {
         let index = self.index.lock().expect("offline index lock");
-        (
-            index.songs.len(),
-            index.songs.values().map(|entry| entry.size).sum(),
-        )
+        let mine = index.songs.values().filter(|entry| entry.scope == scope);
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for entry in mine {
+            count += 1;
+            bytes = bytes.saturating_add(entry.size);
+        }
+        (count, bytes)
     }
 
-    fn entry(&self, id: &str) -> Option<Entry> {
+    fn entry(&self, scope: &str, id: &str) -> Option<Entry> {
         self.index
             .lock()
             .expect("offline index lock")
             .songs
-            .get(id)
+            .get(&index_key(scope, id))
             .cloned()
     }
 
-    fn store(&self, id: &str, name: &str, reader: &mut dyn Read, limit: u64) -> io::Result<Entry> {
-        let directory = self.location();
-        fs::create_dir_all(&directory)?;
+    fn store(
+        &self,
+        scope: &str,
+        id: &str,
+        name: &str,
+        reader: &mut dyn Read,
+        limit: u64,
+    ) -> io::Result<Entry> {
+        // Revalidate on every write too: the chosen folder could have been
+        // replaced by a symlink after it was configured.
+        let directory = validate_download_dir(&self.location(), &self.home_dir)
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
 
-        let file_name = unique_file_name(&directory, id, name, &self.index);
-        let target = directory.join(&file_name);
         // A per-upload temporary name so two concurrent uploads of the same song
         // cannot clobber each other's half-written file.
         let temporary = directory.join(format!(".{id}.{}.part", unique_token()));
 
-        let result = (|| -> io::Result<u64> {
+        let result = (|| -> io::Result<(u64, PathBuf, String)> {
             let mut file = File::create(&temporary)?;
             // Read one byte past the limit so an oversized chunked upload is
             // rejected instead of silently stored truncated.
@@ -154,12 +172,30 @@ impl OfflineState {
             }
             file.flush()?;
             drop(file);
+            // Another process could swap the folder for a symlink while the body
+            // was streaming; verify the canonical directory again before publishing.
+            let current = validate_download_dir(&self.location(), &self.home_dir)
+                .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+            if current != directory {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the download folder changed while saving",
+                ));
+            }
+            // Pick the name and publish under one lock so two parallel downloads
+            // with the same sanitized name cannot both claim it and overwrite
+            // each other.
+            let _publish = STORE_GATE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let file_name = unique_file_name(&directory, scope, id, name, &self.index);
+            let target = directory.join(&file_name);
             fs::rename(&temporary, &target)?;
-            Ok(written)
+            Ok((written, target, file_name))
         })();
 
-        let size = match result {
-            Ok(size) => size,
+        let (size, target, file_name) = match result {
+            Ok(published) => published,
             Err(error) => {
                 let _ = fs::remove_file(&temporary);
                 return Err(error);
@@ -170,24 +206,29 @@ impl OfflineState {
             path: target,
             name: file_name,
             size,
+            scope: scope.to_string(),
         };
 
         let mut index = self.index.lock().expect("offline index lock");
-        index.songs.insert(id.to_string(), entry.clone());
+        index.songs.insert(index_key(scope, id), entry.clone());
         write_json(&self.index_path, &*index)?;
         Ok(entry)
     }
 
-    fn remove(&self, id: &str) -> io::Result<()> {
+    fn remove(&self, scope: &str, id: &str) -> io::Result<()> {
         let entry = {
             let mut index = self.index.lock().expect("offline index lock");
-            let entry = index.songs.remove(id);
+            let entry = index.songs.remove(&index_key(scope, id));
             write_json(&self.index_path, &*index)?;
             entry
         };
 
         if let Some(entry) = entry {
-            if entry.path.is_absolute() {
+            if entry.path.is_absolute()
+                && fs::canonicalize(&entry.path)
+                    .ok()
+                    .is_some_and(|path| path.starts_with(&self.home_dir))
+            {
                 let _ = fs::remove_file(&entry.path);
             }
         }
@@ -217,13 +258,23 @@ pub fn route(
         return Some(forbidden());
     }
 
+    let Some(scope) = scope_from_request(raw_url) else {
+        return Some(
+            json(
+                400,
+                serde_json::json!({ "error": "account and server scope are required" }),
+            )
+            .boxed(),
+        );
+    };
+
     let state = app.try_state::<OfflineState>()?;
 
     match (method, path) {
-        (Method::Get, "/__offline/config") => Some(config_response(&state)),
+        (Method::Get, "/__offline/config") => Some(config_response(&state, &scope)),
         (Method::Put, "/__offline/config") => Some(update_config(&state, request)),
         (Method::Get, "/__offline/usage") => {
-            let (count, bytes) = state.usage();
+            let (count, bytes) = state.usage(&scope);
             Some(json(200, serde_json::json!({ "count": count, "bytes": bytes })).boxed())
         }
         _ => {
@@ -235,7 +286,7 @@ pub fn route(
             }
 
             match method {
-                Method::Get | Method::Head => Some(serve_song(&state, id, method, request)),
+                Method::Get | Method::Head => Some(serve_song(&state, &scope, id, method, request)),
                 Method::Post | Method::Put => {
                     let name = query_param(raw_url, "name").unwrap_or_else(|| format!("{id}.bin"));
                     let content_type = request
@@ -255,9 +306,9 @@ pub fn route(
                             .boxed(),
                         );
                     };
-                    Some(upload_song(&state, id, &file_name, request))
+                    Some(upload_song(&state, &scope, id, &file_name, request))
                 }
-                Method::Delete => match state.remove(id) {
+                Method::Delete => match state.remove(&scope, id) {
                     Ok(()) => Some(json(200, serde_json::json!({ "removed": true })).boxed()),
                     Err(error) => {
                         Some(json(500, serde_json::json!({ "error": error.to_string() })).boxed())
@@ -269,9 +320,9 @@ pub fn route(
     }
 }
 
-fn config_response(state: &OfflineState) -> ResponseBox {
+fn config_response(state: &OfflineState, scope: &str) -> ResponseBox {
     let location = state.location();
-    let (count, bytes) = state.usage();
+    let (count, bytes) = state.usage(scope);
     json(
         200,
         serde_json::json!({
@@ -335,7 +386,13 @@ fn update_config(state: &OfflineState, request: &mut Request) -> ResponseBox {
     }
 }
 
-fn upload_song(state: &OfflineState, id: &str, name: &str, request: &mut Request) -> ResponseBox {
+fn upload_song(
+    state: &OfflineState,
+    scope: &str,
+    id: &str,
+    name: &str,
+    request: &mut Request,
+) -> ResponseBox {
     const MAX_BYTES: u64 = 512 * 1024 * 1024;
     if request
         .body_length()
@@ -349,7 +406,7 @@ fn upload_song(state: &OfflineState, id: &str, name: &str, request: &mut Request
     }
 
     let reader = request.as_reader();
-    match state.store(id, name, reader, MAX_BYTES) {
+    match state.store(scope, id, name, reader, MAX_BYTES) {
         Ok(entry) => json(
             201,
             serde_json::json!({
@@ -371,8 +428,14 @@ fn upload_song(state: &OfflineState, id: &str, name: &str, request: &mut Request
     }
 }
 
-fn serve_song(state: &OfflineState, id: &str, method: &Method, request: &Request) -> ResponseBox {
-    let Some(entry) = state.entry(id) else {
+fn serve_song(
+    state: &OfflineState,
+    scope: &str,
+    id: &str,
+    method: &Method,
+    request: &Request,
+) -> ResponseBox {
+    let Some(entry) = state.entry(scope, id) else {
         return json(
             404,
             serde_json::json!({ "error": "song is not downloaded" }),
@@ -395,7 +458,30 @@ fn serve_song(state: &OfflineState, id: &str, method: &Method, request: &Request
         .boxed();
     }
 
-    let metadata = match fs::metadata(&entry.path) {
+    // Resolve the stored path and refuse symlinks or anything outside the home
+    // directory: a planted link or a hand-edited index entry must not expose
+    // arbitrary files on disk through the loopback server.
+    let direct = fs::symlink_metadata(&entry.path);
+    if !direct.is_ok_and(|metadata| metadata.file_type().is_file()) {
+        return json(404, serde_json::json!({ "error": "the file is missing" })).boxed();
+    }
+    let resolved = match fs::canonicalize(&entry.path) {
+        Ok(path) if path.starts_with(&state.home_dir) => path,
+        _ => return json(404, serde_json::json!({ "error": "the file is missing" })).boxed(),
+    };
+    if !resolved
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(allowed_audio_extension)
+    {
+        return json(
+            404,
+            serde_json::json!({ "error": "unsupported audio format" }),
+        )
+        .boxed();
+    }
+
+    let metadata = match fs::metadata(&resolved) {
         Ok(metadata) if metadata.is_file() => metadata,
         _ => return json(404, serde_json::json!({ "error": "the file is missing" })).boxed(),
     };
@@ -426,7 +512,7 @@ fn serve_song(state: &OfflineState, id: &str, method: &Method, request: &Request
     {
         Some(Ok((start, end))) => {
             let count = end - start + 1;
-            let mut file = match File::open(&entry.path) {
+            let mut file = match File::open(&resolved) {
                 Ok(file) => file,
                 Err(error) => {
                     return json(500, serde_json::json!({ "error": error.to_string() })).boxed()
@@ -462,7 +548,7 @@ fn serve_song(state: &OfflineState, id: &str, method: &Method, request: &Request
             serde_json::json!({ "error": "requested range is not available" }),
         )
         .boxed(),
-        None => match File::open(&entry.path) {
+        None => match File::open(&resolved) {
             Ok(file) => Response::new(
                 StatusCode(200),
                 vec![
@@ -516,7 +602,13 @@ fn parse_range(value: &str, length: u64) -> Option<Result<(u64, u64), ()>> {
     Some(Ok((start, end.min(length - 1))))
 }
 
-fn unique_file_name(directory: &Path, id: &str, name: &str, index: &Mutex<Index>) -> String {
+fn unique_file_name(
+    directory: &Path,
+    scope: &str,
+    id: &str,
+    name: &str,
+    index: &Mutex<Index>,
+) -> String {
     let cleaned = sanitize_file_name(name, id);
     let candidate = directory.join(&cleaned);
     if !candidate.exists() {
@@ -526,7 +618,7 @@ fn unique_file_name(directory: &Path, id: &str, name: &str, index: &Mutex<Index>
     let index = index.lock().expect("offline index lock");
     if index
         .songs
-        .get(id)
+        .get(&index_key(scope, id))
         .is_some_and(|entry| entry.path == candidate)
     {
         return cleaned;
@@ -623,6 +715,33 @@ fn valid_id(id: &str) -> bool {
         && id.chars().all(|character| {
             character.is_ascii_alphanumeric() || character == '-' || character == '_'
         })
+}
+
+fn index_key(scope: &str, id: &str) -> String {
+    format!("{scope}:{id}")
+}
+
+/// Derives a stable per-account/per-server key for the desktop offline index.
+/// Returns None when the request lacks the scope or carries an unreasonable one.
+fn scope_from_request(raw_url: &str) -> Option<String> {
+    let account = query_param(raw_url, "account")?;
+    let server = query_param(raw_url, "server")?;
+    if account.is_empty() || account.len() > 128 || server.is_empty() || server.len() > 512 {
+        return None;
+    }
+    let mut first: u64 = 0xcbf29ce484222325;
+    let mut second: u64 = 0x84222325cbf29ce4;
+    for byte in account
+        .bytes()
+        .chain(std::iter::once(0))
+        .chain(server.bytes())
+    {
+        first ^= u64::from(byte);
+        first = first.wrapping_mul(0x100000001b3);
+        second ^= u64::from(byte);
+        second = second.wrapping_mul(0x100000001b3);
+    }
+    Some(format!("{first:016x}{second:016x}"))
 }
 
 pub(crate) fn query_param(raw_url: &str, key: &str) -> Option<String> {
@@ -853,6 +972,26 @@ mod tests {
         assert!(!valid_id("../song"));
         assert!(!valid_id("song/other"));
         assert!(!valid_id(""));
+    }
+
+    #[test]
+    fn offline_index_is_scoped_per_account_and_server() {
+        let a =
+            scope_from_request("/__offline/songs/x?account=user-a&server=https%3A%2F%2Fa.example");
+        let b =
+            scope_from_request("/__offline/songs/x?account=user-b&server=https%3A%2F%2Fa.example");
+        let c =
+            scope_from_request("/__offline/songs/x?account=user-a&server=https%3A%2F%2Fb.example");
+        assert!(a.is_some());
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert_eq!(
+            a,
+            scope_from_request("/__offline/songs/y?server=https%3A%2F%2Fa.example&account=user-a")
+        );
+        assert!(scope_from_request("/__offline/songs/x").is_none());
+        assert!(scope_from_request("/__offline/songs/x?account=&server=s").is_none());
+        assert_ne!(index_key("a", "song"), index_key("b", "song"));
     }
 
     #[test]

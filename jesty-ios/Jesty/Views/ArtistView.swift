@@ -224,7 +224,7 @@ struct ArtistView: View {
                             .font(.caption2)
                             .foregroundStyle(Theme.muted)
                     }
-                    if let deezerUrl = profile?.deezerUrl, let url = URL(string: deezerUrl) {
+                    if let url = validatedWebURL(profile?.deezerUrl) {
                         Link(destination: url) {
                             Text("Open on Deezer")
                                 .font(.caption2.weight(.semibold))
@@ -273,7 +273,7 @@ struct ArtistView: View {
                     song: local.cover,
                     songs: library.songs
                 )
-            } else if let link = card.link, let url = URL(string: link) {
+            } else if let url = validatedWebURL(card.link) {
                 UIApplication.shared.open(url)
             }
         } label: {

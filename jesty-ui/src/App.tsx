@@ -121,6 +121,7 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
+import { useKeybindSettings } from './keybinds'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
 import { UserProfileDialog } from './UserProfileDialog'
@@ -135,12 +136,15 @@ import {
   loadSongCover,
 } from './coverCache'
 import {
+  audioCacheGeneration,
   audioPrefetchAhead,
   audioPrefetchBehind,
   clearAudioCache,
   getCachedAudioUrl,
+  isCachedAudioUrl,
   loadCachedAudioUrl,
   markPlayingSong,
+  setProtectedAudioSongs,
   storeCachedAudio,
 } from './audioCache'
 import { nativeMediaAvailable, syncNativeMediaPosition, syncNativeMediaState } from './nativeMedia'
@@ -149,6 +153,7 @@ import { useParty } from './useParty'
 import { useOfflineDownloads } from './offlineDownloads'
 import { useDismissableMenus } from './menus'
 import {
+  clearOfflineMemoryUrls,
   currentServerKey,
   getOfflinePlaylist,
   getOfflinePlaylists,
@@ -187,6 +192,11 @@ import './App.css'
 
 type SongSortField = 'title' | 'album' | 'added'
 const pageSize = 30
+// Intl.Collator is reused for every comparison instead of building a fresh
+// options object inside localeCompare; sorting thousands of songs on each
+// search keystroke otherwise dominates the interaction time.
+const textCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+const naturalCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
 /** How many recommendations the radio keeps queued after the current song. */
 const RADIO_TAIL = 10
 const defaultHomeFilters: HomeFilters = {
@@ -392,7 +402,7 @@ function getSongBylineParts(
 ): { artist: string; suffix: string } {
   const artist = song.artist || 'Unknown artist'
   const folder = getFolderName(song.filePath)
-  const folderIsAlbum = folder.localeCompare(song.album ?? '', undefined, { sensitivity: 'base' }) === 0
+  const folderIsAlbum = textCollator.compare(folder, song.album ?? '') === 0
   // "Unknown Album" is the neutral folder for untagged files, a folder named
   // after a playlist is what older library layouts produced, and a file
   // loose in the library root has no album folder to name; all three are noise
@@ -417,10 +427,10 @@ function getSongByline(
 }
 
 function compareSongs(left: Song, right: Song): number {
-  return left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
-    || (left.artist ?? '').localeCompare(right.artist ?? '', undefined, { sensitivity: 'base', numeric: true })
-    || (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
-    || left.filePath.localeCompare(right.filePath, undefined, { sensitivity: 'base', numeric: true })
+  return naturalCollator.compare(left.title, right.title)
+    || naturalCollator.compare(left.artist ?? '', right.artist ?? '')
+    || naturalCollator.compare(left.album ?? '', right.album ?? '')
+    || naturalCollator.compare(left.filePath, right.filePath)
 }
 
 function shuffleSongs(songs: Song[]): Song[] {
@@ -841,6 +851,25 @@ async function scanLibraryForSession(tokens: AuthTokens): Promise<AuthTokens> {
     const refreshedTokens = await refreshTokens(tokens.refreshToken)
     await scanAsAdmin(refreshedTokens)
     return refreshedTokens
+  }
+}
+
+/// Opening the library must not hang on the server-side scan. A metadata job or
+/// a big rescan can keep that POST busy for minutes; load what the server has
+/// now and let the next Refresh pick up files the scan eventually finds.
+async function scanLibraryWithTimeout(
+  tokens: AuthTokens,
+  timeoutMs: number,
+): Promise<AuthTokens> {
+  let timer: number | undefined
+  const scan = scanLibraryForSession(tokens).catch(() => null)
+  const timeout = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), timeoutMs)
+  })
+  try {
+    return await Promise.race([scan, timeout]) ?? tokens
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer)
   }
 }
 
@@ -2205,6 +2234,7 @@ function LibraryScreen({
   const smartSummary = smartId ? smartPlaylists.find((item) => item.id === smartId) : undefined
   const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
   const playbackSettings = usePlaybackSettings()[0]
+  const keybindSettings = useKeybindSettings()[0]
   const gainFactor = playbackSettings.normalizeLoudness
     && typeof playbackGainDb === 'number'
     && playbackGainDb !== 0
@@ -2395,7 +2425,7 @@ function LibraryScreen({
     const tracks = songs
       .filter((candidate) => albumKey(candidate.album ?? '') === key)
       .slice()
-      .sort((left, right) => left.filePath.localeCompare(right.filePath, undefined, { sensitivity: 'base' }))
+      .sort((left, right) => textCollator.compare(left.filePath, right.filePath))
     if (tracks.length === 0) return
     setAlbumDialog({
       album: albumName,
@@ -2558,29 +2588,31 @@ function LibraryScreen({
     return [...albums.values()]
       .sort((left, right) => (
         left.byArtist === right.byArtist
-          ? left.name.localeCompare(right.name, undefined, { sensitivity: 'base', numeric: true })
+          ? naturalCollator.compare(left.name, right.name)
           : left.byArtist ? -1 : 1
       ))
       .map((entry) => entry.name)
   }, [songs, editingSong?.artist])
   const filteredSongs = useMemo(() => {
     const searchQuery = prepareSearchQuery(deferredQuery)
-    const scored = orderedCollectionSongs
+    const compareBySort = (left: Song, right: Song) => {
+      const comparison = sortField === 'title'
+        ? naturalCollator.compare(left.title, right.title)
+        : sortField === 'album'
+          ? naturalCollator.compare(left.album ?? '', right.album ?? '')
+          : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
+      return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
+    }
+    if (searchQuery.tokens.length === 0) {
+      return [...orderedCollectionSongs].sort(compareBySort)
+    }
+    return orderedCollectionSongs
       .map((song) => ({
         song,
         score: scoreSongSearch(songSearchIndex.get(song.id) ?? searchRecordFor(song), searchQuery),
       }))
       .filter((item) => item.score > 0)
-    const compareBySort = (left: Song, right: Song) => {
-      const comparison = sortField === 'title'
-        ? left.title.localeCompare(right.title, undefined, { sensitivity: 'base', numeric: true })
-        : sortField === 'album'
-          ? (left.album ?? '').localeCompare(right.album ?? '', undefined, { sensitivity: 'base', numeric: true })
-          : Date.parse(left.indexedAt) - Date.parse(right.indexedAt)
-      return (comparison || compareSongs(left, right)) * (sortDirection === 'asc' ? 1 : -1)
-    }
-    return scored
-      .sort((left, right) => searchQuery.tokens.length > 0 && left.score !== right.score
+      .sort((left, right) => left.score !== right.score
         ? right.score - left.score
         : compareBySort(left.song, right.song))
       .map((item) => item.song)
@@ -2726,6 +2758,7 @@ function LibraryScreen({
       prepared
       && prepared.song.id === currentSong?.id
       && prepared.url === playbackUrl
+      && (!prepared.url.startsWith('blob:') || isCachedAudioUrl(prepared.url))
       && next
       && retiringDeckRef.current !== next
       && deckLoadedUrlRef.current[nextKey] === prepared.url
@@ -3759,6 +3792,59 @@ function LibraryScreen({
     return () => window.removeEventListener('keydown', handleSpacebar)
   }, [currentSong, playbackUrl, togglePlayback])
 
+  useEffect(() => {
+    if (!desktopShell) return
+
+    function handleKeybind(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat) return
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        if (target.isContentEditable) return
+        if (target.closest('input, textarea, select, [contenteditable="true"]')) return
+      }
+
+      const code = event.code
+      if (!code) return
+      if (keybindSettings.playPause && code === keybindSettings.playPause) {
+        event.preventDefault()
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({
+            action: audioRef.current?.paused ? 'play' : 'pause',
+          })
+          return
+        }
+        togglePlayback()
+        return
+      }
+      if (keybindSettings.previous && code === keybindSettings.previous) {
+        event.preventDefault()
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'previous' })
+          return
+        }
+        const audio = audioRef.current
+        if (!isRadioRef.current && audio && audio.currentTime > 5) {
+          seekActiveAudio(0)
+          return
+        }
+        previousTrackRef.current()
+        return
+      }
+      if (keybindSettings.next && code === keybindSettings.next) {
+        event.preventDefault()
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'next' })
+          return
+        }
+        nextTrackRef.current()
+      }
+    }
+
+    window.addEventListener('keydown', handleKeybind)
+    return () => window.removeEventListener('keydown', handleKeybind)
+  }, [keybindSettings, togglePlayback])
+
   async function submitPlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const name = newPlaylistName.trim()
@@ -4525,7 +4611,7 @@ function LibraryScreen({
                                   : ''}
                               </span>
                             </div>
-                            {release.url && (
+                            {release.url && /^https?:\/\//i.test(release.url) && (
                               <a
                                 className="releases-popover__link"
                                 href={release.url}
@@ -4666,6 +4752,7 @@ function LibraryScreen({
               onGenreLookupStatus={handleMetadataStatus}
               onAnalysisStatus={setAnalysisJob}
               onLogout={onLogout}
+              showKeybinds={desktopShell}
             />
           ) : showHome ? (
             <>
@@ -6504,15 +6591,30 @@ function App() {
   const tokensRef = useRef(tokens)
   tokensRef.current = tokens
   setOfflineAccount(tokens?.userId ?? null)
-  const storeRefreshedTokens = useCallback(
-    (refreshed: AuthTokens, expectedRefreshToken: string): boolean => {
-      // A refresh that started before sign-out must not resurrect the session.
-      if (tokensRef.current?.refreshToken !== expectedRefreshToken) return false
+  const acceptRefreshedTokens = useCallback(
+    (refreshed: AuthTokens, expectedRefreshToken: string): AuthTokens | null => {
+      const current = tokensRef.current
+      // A refresh that started before sign-out or an account switch must not
+      // resurrect the old session.
+      if (!current || current.userId !== refreshed.userId) return null
+      // A concurrent refresh may already have stored this exact rotated pair.
+      // Accept it instead of treating the other caller's successful rotation as
+      // a sign-out.
+      if (current.refreshToken !== expectedRefreshToken
+        && current.refreshToken !== refreshed.refreshToken) {
+        return null
+      }
+      if (current.refreshToken === refreshed.refreshToken) return refreshed
       tokensRef.current = refreshed
       setTokens(refreshed)
-      return true
+      return refreshed
     },
     [],
+  )
+  const storeRefreshedTokens = useCallback(
+    (refreshed: AuthTokens, expectedRefreshToken: string): boolean =>
+      acceptRefreshedTokens(refreshed, expectedRefreshToken) !== null,
+    [acceptRefreshedTokens],
   )
   const [booting, setBooting] = useState(true)
   const [songs, setSongs] = useState<Song[]>([])
@@ -6575,6 +6677,10 @@ function App() {
   // a manual skip reuse that stream ticket and already-buffered deck instead of
   // fetching a second one while the listener waits.
   const preparedNextRef = useRef<PreparedCrossfadeTrack | null>(null)
+  // Every startPlayback bumps this so a slow ticket response from an older skip
+  // can never overwrite the track the listener actually selected.
+  const playbackRequestRef = useRef(0)
+  const flushPendingRef = useRef(false)
   const [playbackUrl, setPlaybackUrl] = useState('')
   const [playbackGainDb, setPlaybackGainDb] = useState<number | null>(null)
   const [playbackRevision, setPlaybackRevision] = useState(0)
@@ -6628,8 +6734,25 @@ function App() {
     setPlaybackQueueIndex(-1)
     setPlaybackQueueName('Your library')
     preparedNextRef.current = null
+    playbackRequestRef.current += 1
     playNextLaneRef.current = []
+    // The listening log and the radio queue belong to the previous account too:
+    // a late finishActivePlay must not report its song under the new session.
+    activePlayRef.current = null
+    playSessionRef.current = null
+    listenedSecondsRef.current = 0
+    lastPositionRef.current = 0
+    finishPlayRef.current = null
+    radioReasonsRef.current.clear()
+    radioAppendRef.current = null
+    radioGenerationRef.current += 1
+    radioSeedRef.current = null
+    radioStartedAtRef.current = null
+    radioAvoidRef.current = []
+    radioModeRef.current = false
+    radioTunerRef.current = 'all'
     setRadioStation(null)
+    setRadioTuner('all')
     setShuffleEnabled(false)
     setOfflineMode(false)
     clearMediaSession()
@@ -6640,6 +6763,7 @@ function App() {
     clearCovers()
     clearAudioCache()
     clearAvatarCache()
+    clearOfflineMemoryUrls()
     setOfflineAccount(null)
   }, [])
 
@@ -6838,7 +6962,16 @@ function App() {
       try {
         const next = JSON.parse(event.newValue) as AuthTokens
         rememberAuthTokens(next)
-        setTokens((current) => current?.refreshToken === next.refreshToken ? current : next)
+        const current = tokensRef.current
+        if (current && current.userId !== next.userId) {
+          // Another tab signed in as someone else: drop this tab's library so it
+          // never shows or writes the previous account's data under the new one.
+          tokensRef.current = next
+          setTokens(next)
+          resetSessionState()
+          return
+        }
+        setTokens((latest) => latest?.refreshToken === next.refreshToken ? latest : next)
       } catch {
         // Ignore a payload another build wrote in an unexpected shape.
       }
@@ -6911,7 +7044,7 @@ function App() {
 
     let active = true
 
-    scanLibraryForSession(session)
+    scanLibraryWithTimeout(session, 3_000)
       .then(loadLibraryForSession)
       .then((result) => {
         if (!active) return
@@ -7120,16 +7253,16 @@ function App() {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
         const refreshed = await refreshTokens(current.refreshToken)
         // The session may have been signed out or replaced while the refresh was in
-        // flight; never resurrect a session the user just left.
-        if (tokensRef.current?.refreshToken !== current.refreshToken) {
+        // flight; never resurrect a session the user just left. A concurrent refresh
+        // that already stored this same rotated pair is not a sign-out.
+        const accepted = acceptRefreshedTokens(refreshed, current.refreshToken)
+        if (!accepted) {
           throw new ApiError('Signed out.', 401)
         }
-        tokensRef.current = refreshed
-        setTokens(refreshed)
-        return action(refreshed.accessToken)
+        return action(accepted.accessToken)
       }
     },
-    [],
+    [acceptRefreshedTokens],
   )
 
   // Warm the covers around the active track (previous 2 + current + next 8) so
@@ -7162,20 +7295,33 @@ function App() {
   const flushPendingPlays = useCallback(async () => {
     const current = tokensRef.current
     if (!current) return
-    const server = currentServerKey()
-    for (const entry of pendingPlays(server, current.userId)) {
-      try {
-        await withFreshAccessToken((accessToken) => entry.kind === 'play'
-          ? recordPlay(accessToken, entry.songId, entry.start)
-          : recordListened(accessToken, entry.songId, entry.result))
-        forgetPendingPlays([entry.id])
-      } catch (error) {
-        // Still unreachable: keep this one and the rest for the next attempt.
-        if (error instanceof ApiError && error.status === 0) return
-        // The server rejected it, so it would fail again; drop it instead of
-        // blocking the writes behind it.
-        forgetPendingPlays([entry.id])
+    if (flushPendingRef.current) return
+    flushPendingRef.current = true
+    try {
+      const server = currentServerKey()
+      const userId = current.userId
+      for (const entry of pendingPlays(server, userId)) {
+        // Stop if the signed-in account changed while the queue was replaying.
+        if (tokensRef.current?.userId !== userId) return
+        try {
+          await withFreshAccessToken((accessToken) => entry.kind === 'play'
+            ? recordPlay(accessToken, entry.songId, entry.start)
+            : recordListened(accessToken, entry.songId, entry.result))
+          forgetPendingPlays([entry.id])
+        } catch (error) {
+          const status = error instanceof ApiError ? error.status : 0
+          // Unreachable, signed out, throttled or a server hiccup: keep this one
+          // and the rest for a later attempt instead of losing listens.
+          if (status === 0 || status === 401 || status === 403 || status === 429 || status >= 500) {
+            return
+          }
+          // The request itself is invalid (deleted song, bad payload): drop it
+          // instead of blocking the writes behind it.
+          forgetPendingPlays([entry.id])
+        }
       }
+    } finally {
+      flushPendingRef.current = false
     }
   }, [withFreshAccessToken])
 
@@ -7204,10 +7350,18 @@ function App() {
 
     if (!currentSong || isRadioSong(currentSong)) {
       markPlayingSong(null)
+      setProtectedAudioSongs([])
       return
     }
 
     markPlayingSong(currentSong.id)
+    // The active song, the prepared next track and the previous one all have an
+    // <audio> deck pointing at their blob URL; eviction must never revoke those.
+    setProtectedAudioSongs([
+      currentSong.id,
+      playbackQueue[playbackQueueIndex + 1]?.id,
+      playbackQueue[playbackQueueIndex - 1]?.id,
+    ])
     if (playbackQueue.length === 0 || playbackQueueIndex < 0) return
 
     const upcoming = playbackQueue.slice(
@@ -7238,6 +7392,7 @@ function App() {
     const load = async (track: Song) => {
       if (inFlight.has(track.id)) return
       inFlight.add(track.id)
+      const cacheGeneration = audioCacheGeneration()
       try {
         if (getCachedAudioUrl(track.id)) return
         if (await loadCachedAudioUrl(track.id)) return
@@ -7247,8 +7402,8 @@ function App() {
         const response = await fetch(playbackUrlFor(ticket), { signal: controller.signal })
         if (!response.ok) return
         const blob = await response.blob()
-        if (controller.signal.aborted) return
-        await storeCachedAudio(track.id, blob)
+        if (controller.signal.aborted || audioCacheGeneration() !== cacheGeneration) return
+        await storeCachedAudio(track.id, blob, cacheGeneration)
       } catch {
         // Best effort: the ticketed stream still plays when the track is needed.
       } finally {
@@ -7361,7 +7516,12 @@ function App() {
     try {
       const updatedTokens = await withFreshAccessToken((accessToken) =>
         changeAccountPassword(accessToken, currentPassword, newPassword))
-      setTokens(updatedTokens)
+      const current = tokensRef.current
+      if (!current
+        || current.userId !== updatedTokens.userId
+        || !acceptRefreshedTokens(updatedTokens, current.refreshToken)) {
+        return false
+      }
       setProfileNotice('Password updated. Your other sessions have been signed out.')
       return true
     } catch (error) {
@@ -7448,7 +7608,7 @@ function App() {
   function handleChangeServer(origin: string) {
     if (origin === getServerUrl()) return
     // Accounts and tokens belong to one server, so drop the old session first.
-    const refreshToken = tokens?.refreshToken
+    const refreshToken = tokensRef.current?.refreshToken
     if (refreshToken) void logout(refreshToken).catch(() => undefined)
     setServerUrl(origin)
     setServerUrlState(origin)
@@ -7460,7 +7620,7 @@ function App() {
   // button and by the automatic sign-out when the refresh token is rejected, so
   // neither path leaves covers, audio or a half-playing queue behind.
   async function handleLogout(revoke = true) {
-    const refreshToken = tokens?.refreshToken
+    const refreshToken = tokensRef.current?.refreshToken
     rememberAuthTokens(null)
     tokensRef.current = null
     setTokens(null)
@@ -7477,11 +7637,14 @@ function App() {
   const reloadSongs = useCallback(async () => {
     const session = tokensRef.current
     if (!session) return
+    const sessionUserId = session.userId
     setLoading(true)
     setLibraryError('')
     try {
       const scannedTokens = await scanLibraryForSession(session)
       const result = await loadLibraryForSession(scannedTokens)
+      // The account may have signed out or changed while the library loaded.
+      if (tokensRef.current?.userId !== sessionUserId) return
       setSongs(result.songs)
       setLikedSongs(result.likedSongs)
       setPlaylists(result.playlists)
@@ -7499,6 +7662,7 @@ function App() {
       // must be rebuilt instead of keeping the recommendation set from before it.
       markHomeStale()
     } catch (error) {
+      if (tokensRef.current?.userId !== sessionUserId) return
       if (error instanceof ApiError && error.status === 401) {
         rememberAuthTokens(null)
         tokensRef.current = null
@@ -7821,9 +7985,16 @@ function App() {
 
   async function startPlayback(song: Song) {
     if (!tokens) return
+    const request = playbackRequestRef.current + 1
+    playbackRequestRef.current = request
     const preparedNext = preparedNextRef.current
     preparedNextRef.current = null
-    const preparedForSong = preparedNext?.song.id === song.id ? preparedNext : null
+    // A blob URL evicted from the audio cache is dead: fall back to a fresh
+    // ticket instead of starting the standby deck from a revoked source.
+    const preparedForSong = preparedNext?.song.id === song.id
+      && (!preparedNext.url.startsWith('blob:') || isCachedAudioUrl(preparedNext.url))
+      ? preparedNext
+      : null
     // A normal song always replaces whatever radio station was playing.
     setRadioStation(null)
     // A click that lands while a button is being disabled can leave a text
@@ -7870,6 +8041,7 @@ function App() {
       // the listening log catches up the next time the server answers.
       if (isSongDownloaded(song.id)) {
         const offlineAudio = await offlineSongUrl(song.id)
+        if (playbackRequestRef.current !== request) return
         if (offlineAudio) {
           const sessionId = currentPlaySession()
           activePlayRef.current = { songId: song.id, sessionId }
@@ -7925,6 +8097,8 @@ function App() {
         activeToken = accessToken
         return getPlaybackTicket(accessToken, song.id)
       })
+      // Another skip or a new selection started while this ticket was in flight.
+      if (playbackRequestRef.current !== request) return
       const sessionId = currentPlaySession()
       activePlayRef.current = { songId: song.id, sessionId }
       homeStale.current = true
@@ -7951,9 +8125,11 @@ function App() {
       setPlaybackGainDb(ticket.gainDb ?? null)
       setPlaybackRevision((revision) => revision + 1)
     } catch (error) {
-      setPlaybackError(error instanceof Error ? error.message : 'Could not start playback.')
+      if (playbackRequestRef.current === request) {
+        setPlaybackError(error instanceof Error ? error.message : 'Could not start playback.')
+      }
     } finally {
-      setPlaybackBusy(false)
+      if (playbackRequestRef.current === request) setPlaybackBusy(false)
     }
   }
 
@@ -8591,13 +8767,12 @@ function App() {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
         const expectedRefreshToken = batchTokens.refreshToken
         const refreshed = await refreshTokens(expectedRefreshToken)
-        if (tokensRef.current?.refreshToken !== expectedRefreshToken) {
+        const accepted = acceptRefreshedTokens(refreshed, expectedRefreshToken)
+        if (!accepted) {
           throw new ApiError('Signed out.', 401)
         }
-        batchTokens = refreshed
-        tokensRef.current = refreshed
-        setTokens(refreshed)
-        return request(refreshed.accessToken)
+        batchTokens = accepted
+        return request(accepted.accessToken)
       }
     }
 
@@ -8643,6 +8818,7 @@ function App() {
     }
 
     setActionError('')
+    const sessionUserId = tokens.userId
     let activeTokens = tokens
 
     async function withActiveAccessToken<T>(request: (accessToken: string) => Promise<T>): Promise<T> {
@@ -8652,23 +8828,26 @@ function App() {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
         const expectedRefreshToken = activeTokens.refreshToken
         const refreshed = await refreshTokens(expectedRefreshToken)
-        if (tokensRef.current?.refreshToken !== expectedRefreshToken) {
+        const accepted = acceptRefreshedTokens(refreshed, expectedRefreshToken)
+        if (!accepted) {
           throw new ApiError('Signed out.', 401)
         }
-        activeTokens = refreshed
-        tokensRef.current = refreshed
-        setTokens(refreshed)
-        return request(refreshed.accessToken)
+        activeTokens = accepted
+        return request(accepted.accessToken)
       }
     }
 
     try {
       await withActiveAccessToken((accessToken) => importSongs(accessToken, files))
       const library = await loadLibraryForSession(activeTokens)
+      // The account may have signed out or switched while the files imported.
+      if (tokensRef.current?.userId !== sessionUserId) return true
       setSongs(library.songs)
       setLikedSongs(library.likedSongs)
       setPlaylists(library.playlists)
-      if (library.tokens.accessToken !== activeTokens.accessToken) setTokens(library.tokens)
+      if (library.tokens.accessToken !== activeTokens.accessToken) {
+        acceptRefreshedTokens(library.tokens, activeTokens.refreshToken)
+      }
       return true
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'Could not import these audio files.')

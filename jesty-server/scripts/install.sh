@@ -83,6 +83,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
+  echo "--port must be a number between 1 and 65535." >&2
+  exit 1
+fi
+
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Run with sudo, for example: sudo $0" >&2
   exit 1
@@ -104,7 +109,7 @@ fi
 SETUP_FILE="$DATA_DIR/.local/share/jesty/setup.json"
 if [[ "$PORT_SET" -eq 0 && -f "$SETUP_FILE" ]]; then
   SAVED_PORT="$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' "$SETUP_FILE" | head -n1 || true)"
-  if [[ -n "$SAVED_PORT" ]]; then
+  if [[ "$SAVED_PORT" =~ ^[0-9]+$ ]] && (( 10#$SAVED_PORT >= 1 && 10#$SAVED_PORT <= 65535 )); then
     PORT="$SAVED_PORT"
   fi
 fi
@@ -547,7 +552,11 @@ echo "==> Starting PostgreSQL and MongoDB"
 # The role password is fixed when the data volume is first initialized, so a .env
 # generated (or rotated) later can disagree with it, and every update then ends
 # with "password authentication failed" right after the health check.
-role_password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$ENV_FILE" 2>/dev/null | head -n1)"
+role_password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$ENV_FILE" 2>/dev/null | head -n1 | tr -d '\r')"
+case "$role_password" in
+  \"*\") role_password="${role_password#\"}"; role_password="${role_password%\"}" ;;
+  \'*\') role_password="${role_password#\'}"; role_password="${role_password%\'}" ;;
+esac
 if [[ -z "$role_password" ]]; then
   echo "warning: POSTGRES_PASSWORD is not set in $ENV_FILE; the API will not connect." >&2
 else

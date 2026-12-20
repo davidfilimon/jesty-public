@@ -6,6 +6,7 @@
 use include_dir::{include_dir, Dir};
 use serde_json::json;
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::thread;
 use tauri::menu::{Menu, MenuItem};
@@ -113,6 +114,11 @@ fn main() {
                     .parse()
                     .expect("valid UI URL")
             };
+            let allowed_origin = (
+                url.scheme().to_string(),
+                url.host_str().unwrap_or("").to_string(),
+                url.port_or_known_default(),
+            );
 
             // The macOS-only branch below mutates this; Windows and Linux use it
             // as-is, so silence the unused-mut warning there.
@@ -131,7 +137,29 @@ fn main() {
                 .initialization_script(default_server_script(
                     cfg!(target_os = "macos"),
                     offline_token(),
-                ));
+                ))
+                // The initialization script carries the loopback bridge token;
+                // never let the webview navigate to another origin that could
+                // read it or call the local bridge routes.
+                .on_navigation(move |target| {
+                    if target.as_str() == "about:blank" {
+                        return true;
+                    }
+                    if target.scheme() == "tauri" && target.host_str() == Some("localhost") {
+                        return true;
+                    }
+                    target.scheme() == allowed_origin.0
+                        && target.host_str().unwrap_or("") == allowed_origin.1
+                        && target.port_or_known_default() == allowed_origin.2
+                })
+                // Links with target="_blank" (Deezer, releases, message links) open
+                // in the system browser instead of being silently blocked. The
+                // webview window is denied so a popup can never reuse this webview
+                // configuration and its injected bridge token.
+                .on_new_window(|url, _features| {
+                    open_external_url(url.as_str());
+                    tauri::webview::NewWindowResponse::Deny
+                });
 
             // Let the traffic lights float over the app's own sidebar instead of
             // drawing a system-colored title bar above it.
@@ -291,10 +319,7 @@ pub(crate) fn media_request_allowed(request: &tiny_http::Request) -> bool {
     // DNS rebinding lets an attacker's page keep its own origin while the name
     // resolves to loopback, so require the Host header to name loopback too.
     if let Some(value) = host {
-        let name = value
-            .rsplit_once(':')
-            .map(|(name, _)| name)
-            .unwrap_or(value);
+        let name = host_header_name(value);
         if name != "127.0.0.1" && name != "localhost" && name != "[::1]" {
             return false;
         }
@@ -334,6 +359,20 @@ pub(crate) fn offline_request_allowed(request: &tiny_http::Request, raw_url: &st
     offline_token_matches(header_token, query_token.as_deref(), offline_token())
 }
 
+fn host_header_name(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.starts_with('[') {
+        return trimmed
+            .find(']')
+            .map(|end| &trimmed[..=end])
+            .unwrap_or(trimmed);
+    }
+    match trimmed.rsplit_once(':') {
+        Some((name, _)) if !name.contains(':') => name,
+        _ => trimmed,
+    }
+}
+
 pub(crate) fn offline_token_matches(
     header: Option<&str>,
     query: Option<&str>,
@@ -365,6 +404,7 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 fn media_route(
     method: &Method,
     path: &str,
+    raw_url: &str,
     request: &mut tiny_http::Request,
     app: &tauri::AppHandle,
 ) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
@@ -374,8 +414,8 @@ fn media_route(
     if method != &Method::Post {
         return Some(json_response(405, json!({ "error": "use POST" })));
     }
-    if !media_request_allowed(request) {
-        return Some(json_response(403, json!({ "error": "cross-site request" })));
+    if !offline_request_allowed(request, raw_url) {
+        return Some(json_response(403, json!({ "error": "forbidden" })));
     }
 
     let mut body = Vec::new();
@@ -435,7 +475,70 @@ fn check_updates(app: &tauri::AppHandle) -> serde_json::Value {
     }
 }
 
+static UPDATE_INSTALLING: AtomicBool = AtomicBool::new(false);
+
+fn open_external_url(url: &str) {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://"))
+        || url.contains('"')
+        || url
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    {
+        // ShellExecuteW takes the URL as a plain string, so cmd metacharacters
+        // such as %VAR% in a link can never be expanded by a shell.
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let operation: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(operation.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 fn install_update(app: &tauri::AppHandle) -> serde_json::Value {
+    // Two quick clicks must not start two downloads/installs at once.
+    if UPDATE_INSTALLING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return json!({
+            "installed": false,
+            "error": "An update is already being installed."
+        });
+    }
+
+    let result = install_update_once(app);
+    if !result
+        .get("installed")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    {
+        UPDATE_INSTALLING.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+fn install_update_once(app: &tauri::AppHandle) -> serde_json::Value {
     if tauri::is_dev() {
         return json!({
             "installed": false,
@@ -539,9 +642,11 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
         .unwrap_or("/");
     let method = request.method().clone();
 
-    // The update endpoints restart the app, so they must not be reachable from a
-    // cross-site page on the loopback origin.
-    if path.starts_with("/__update/") && !media_request_allowed(&request) {
+    // The update and media bridge endpoints use the same per-launch token as
+    // offline files, so another local process or tab cannot drive the app.
+    if (path.starts_with("/__update/") || path.starts_with("/__media/"))
+        && !offline_request_allowed(&request, &raw_url)
+    {
         let _ = request.respond(json_response(403, json!({ "error": "forbidden" })));
         return;
     }
@@ -551,7 +656,7 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
         return;
     }
 
-    if let Some(response) = media_route(&method, path, &mut request, app) {
+    if let Some(response) = media_route(&method, path, &raw_url, &mut request, app) {
         let _ = request.respond(response);
         return;
     }
@@ -666,6 +771,15 @@ mod tests {
         let token = offline_token();
         assert_eq!(token.len(), 64);
         assert!(token.chars().all(|character| character.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn parses_ipv6_host_headers() {
+        assert_eq!(host_header_name("[::1]"), "[::1]");
+        assert_eq!(host_header_name("[::1]:43117"), "[::1]");
+        assert_eq!(host_header_name("127.0.0.1:43117"), "127.0.0.1");
+        assert_eq!(host_header_name("localhost"), "localhost");
+        assert_eq!(host_header_name("example.com:80"), "example.com");
     }
 
     #[test]

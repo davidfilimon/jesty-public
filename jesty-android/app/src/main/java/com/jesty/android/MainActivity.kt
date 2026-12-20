@@ -35,7 +35,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleConnectIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "jesty" && data.host == "connect") {
+        if (data.scheme?.lowercase() == "jesty" && data.host?.lowercase() == "connect") {
             val url = data.getQueryParameter("url")
             val invite = data.getQueryParameter("invite")
             if (!url.isNullOrBlank()) {

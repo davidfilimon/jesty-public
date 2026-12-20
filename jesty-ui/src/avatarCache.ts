@@ -14,6 +14,10 @@ const ttlMs = 300_000
 const missTtlMs = 120_000
 const diskCacheName = 'jesty-avatars'
 let version = 0
+// Bumped on sign-out / clear so an in-flight avatar fetch from the previous
+// account cannot repopulate the cache or disk after it was wiped.
+let cacheEpoch = 0
+const userEpochs = new Map<string, number>()
 
 function emit() {
   version += 1
@@ -47,12 +51,15 @@ export function refreshAvatars(): void {
 /** Drops a cached avatar (or all of them) so the next render refetches it. */
 export function clearAvatarCache(userId?: string): void {
   if (userId) {
+    userEpochs.set(userId, (userEpochs.get(userId) ?? 0) + 1)
     const entry = cache.get(userId)
     if (entry?.url) URL.revokeObjectURL(entry.url)
     cache.delete(userId)
     pending.delete(userId)
     void removeImageFromDisk(diskCacheName, diskKey(userId))
   } else {
+    cacheEpoch += 1
+    userEpochs.clear()
     for (const entry of cache.values()) if (entry.url) URL.revokeObjectURL(entry.url)
     cache.clear()
     pending.clear()
@@ -69,12 +76,16 @@ export function loadAvatar(accessToken: string, userId: string): Promise<string 
   const existing = pending.get(userId)
   if (existing) return existing
 
+  const epoch = cacheEpoch
+  const userEpoch = userEpochs.get(userId) ?? 0
+  const isStale = () => epoch !== cacheEpoch || (userEpochs.get(userId) ?? 0) !== userEpoch
   const request = (async () => {
     const key = diskKey(userId)
 
     if (!cached) {
       // Show the photo from the previous session before the server answers.
       const stored = await readImageFromDisk(diskCacheName, key)
+      if (isStale()) return null
       if (stored) {
         const url = URL.createObjectURL(stored)
         cache.set(userId, { url, at: Date.now() })
@@ -84,6 +95,7 @@ export function loadAvatar(accessToken: string, userId: string): Promise<string 
 
     try {
       const blob = await getAvatar(accessToken, userId)
+      if (isStale()) return null
       const url = blob ? URL.createObjectURL(blob) : null
       if (blob) void writeImageToDisk(diskCacheName, key, blob)
       const previous = cache.get(userId)?.url ?? null
@@ -94,10 +106,10 @@ export function loadAvatar(accessToken: string, userId: string): Promise<string 
       emit()
       return url
     } catch {
-      return cache.get(userId)?.url ?? null
+      return isStale() ? null : cache.get(userId)?.url ?? null
     }
   })().finally(() => {
-    pending.delete(userId)
+    if (pending.get(userId) === request) pending.delete(userId)
   })
 
   pending.set(userId, request)

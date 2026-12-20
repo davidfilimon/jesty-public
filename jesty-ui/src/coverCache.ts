@@ -21,6 +21,9 @@ const maxEntries = 400
 const missTtlMs = 60_000
 const diskCacheName = 'jesty-covers'
 let songCoverEpoch = 0
+// Bumped on sign-out/invalidate so a request that started before the clear
+// cannot write the previous account's artwork back into the empty cache.
+let cacheEpoch = 0
 
 export function getCachedCover(key: string): string | null {
   return memory.get(key) ?? null
@@ -100,11 +103,13 @@ export function loadCover(
   if (existing) return existing
 
   const controller = new AbortController()
+  const epoch = cacheEpoch
   const request = (async () => {
     // The disk copy is proof that the artwork exists. Check it before the recent
     // miss, because a miss recorded before the cover was written (or before the
     // metadata job stored it) must not hide a cover that is already downloaded.
     const stored = await readImageFromDisk(diskCacheName, `cover:${key}`)
+    if (epoch !== cacheEpoch) return null
     if (stored) {
       const url = URL.createObjectURL(stored)
       remember(key, url)
@@ -115,6 +120,7 @@ export function loadCover(
 
     try {
       const blob = await fetcher(controller.signal)
+      if (epoch !== cacheEpoch) return null
       if (!blob) {
         misses.set(key, Date.now())
         return null
@@ -127,7 +133,7 @@ export function loadCover(
       return null
     }
   })().finally(() => {
-    pending.delete(key)
+    if (pending.get(key) === request) pending.delete(key)
   })
 
   pending.set(key, request)
@@ -168,21 +174,24 @@ export function loadMediaArtwork(accessToken: string, songId: string): Promise<s
   const existing = mediaArtworkPending.get(key)
   if (existing) return existing
 
+  const epoch = cacheEpoch
   const request = (async () => {
     // The track is starting now, so ask the server even when a recent miss said
     // there was no cover: the metadata job may have stored one since.
     const coverUrl = await loadSongCover(accessToken, songId, { force: true })
-    if (!coverUrl) return null
+    if (!coverUrl || epoch !== cacheEpoch) return null
     try {
       const blob = await fetch(coverUrl).then((response) => response.blob())
+      if (epoch !== cacheEpoch) return null
       const dataUrl = await toMediaDataUrl(blob)
+      if (epoch !== cacheEpoch) return null
       if (dataUrl) mediaArtwork.set(key, dataUrl)
       return dataUrl
     } catch {
       return null
     }
   })().finally(() => {
-    mediaArtworkPending.delete(key)
+    if (mediaArtworkPending.get(key) === request) mediaArtworkPending.delete(key)
   })
 
   mediaArtworkPending.set(key, request)
@@ -227,6 +236,7 @@ export function loadCollectionCover(
 
 /** Drops every cached cover. Used by tests and on sign-out. */
 export function clearCovers(): void {
+  cacheEpoch += 1
   for (const url of memory.values()) URL.revokeObjectURL(url)
   memory.clear()
   mediaArtwork.clear()

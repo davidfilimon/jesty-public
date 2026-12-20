@@ -934,6 +934,8 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
 
                     b.HasIndex("Year");
 
+                    b.HasIndex("Artist", "Title");
+
                     b.ToTable("songs", (string)null);
                 });
 

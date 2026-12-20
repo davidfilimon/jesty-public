@@ -223,6 +223,7 @@ final class PlayerModel: ObservableObject {
         }
         let folder = support.appendingPathComponent("Jesty", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        excludeFromBackup(folder)
         return folder.appendingPathComponent("player-state.json")
     }()
     // The API uses fractional ISO dates; the cache uses the same strategy on both
@@ -846,7 +847,10 @@ final class PlayerModel: ObservableObject {
         updateNowPlayingInfo()
         sendPresence()
 
-        guard let url = URL(string: station.streamUrl) else {
+        guard let url = URL(string: station.streamUrl),
+              let streamScheme = url.scheme?.lowercased(),
+              streamScheme == "http" || streamScheme == "https",
+              url.host != nil else {
             isPlaying = false
             errorMessage = "This station has an invalid stream address."
             return
@@ -1495,7 +1499,7 @@ final class PlayerModel: ObservableObject {
                 // a host-less URL when the components are rebuilt.
                 guard
                     let baseURL = session.api?.baseURL,
-                    let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+                    let resolved = resolvedStreamURL(ticket.streamUrl, base: baseURL),
                     var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
                     components.host != nil
                 else {
@@ -1653,7 +1657,7 @@ final class PlayerModel: ObservableObject {
         guard generation == loadGeneration else { return nil }
         guard
             let baseURL = session.api?.baseURL,
-            let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+            let resolved = resolvedStreamURL(ticket.streamUrl, base: baseURL),
             var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
             components.host != nil
         else { return nil }
@@ -1863,7 +1867,7 @@ final class PlayerModel: ObservableObject {
                 self.queue.indices.contains(nextIndex),
                 self.queue[nextIndex].song.id == nextSong.id,
                 let baseURL = session.api?.baseURL,
-                let resolved = URL(string: ticket.streamUrl, relativeTo: baseURL)?.absoluteURL,
+                let resolved = resolvedStreamURL(ticket.streamUrl, base: baseURL),
                 var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
                 components.host != nil
             else { return }
@@ -1888,6 +1892,7 @@ final class PlayerModel: ObservableObject {
         let entry = queue.indices.contains(queueIndex) ? queue[queueIndex] : nil
         let recommendationReason = entry?.song.id == song.id ? entry?.reason : nil
         let playSession = currentPlaySession()
+        let pendingGeneration = pendingPlays?.currentGeneration
         activePlay = ActivePlay(
             songId: song.id,
             sessionId: playSession,
@@ -1912,7 +1917,11 @@ final class PlayerModel: ObservableObject {
                 // A downloaded track plays without the server, so a play heard
                 // offline is kept on the phone instead of being dropped.
                 if PendingPlayStore.isConnectionFailure(error) {
-                    self.pendingPlays?.queuePlay(songId: song.id, sessionId: playSession)
+                    self.pendingPlays?.queuePlay(
+                        songId: song.id,
+                        sessionId: playSession,
+                        generation: pendingGeneration
+                    )
                 }
             }
         }
@@ -1960,6 +1969,7 @@ final class PlayerModel: ObservableObject {
             return
         }
         let completed = listened >= 30
+        let pendingGeneration = pendingPlays?.currentGeneration
         do {
             try await session.authorized { api, token in
                 try await api.recordListened(
@@ -1981,7 +1991,8 @@ final class PlayerModel: ObservableObject {
                     songId: play.songId,
                     sessionId: play.sessionId,
                     listenedSeconds: listened,
-                    completed: completed
+                    completed: completed,
+                    generation: pendingGeneration
                 )
             }
         }

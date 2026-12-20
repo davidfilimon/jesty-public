@@ -55,11 +55,11 @@ final class LoginFormModel {
     }
 
     func apiForTypedServer() -> JestyAPI? {
-        var trimmed = serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
-        }
-        guard let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+        let trimmed = normalizeServerAddress(serverAddress)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              url.host != nil else {
             return nil
         }
         return JestyAPI(baseURL: url)
@@ -77,6 +77,7 @@ struct LoginView: View {
     @State private var form = LoginFormModel()
     @State private var showScanner = false
     @State private var showServerSheet = false
+    @State private var pendingLink: ServerConnectionLink?
     @State private var serverError: String?
     @State private var checkingServer = false
     @FocusState private var focusedField: Field?
@@ -180,16 +181,35 @@ struct LoginView: View {
             )
         }
         .sheet(isPresented: $showServerSheet) {
-            ServerBookmarkSheet(
-                form: form,
-                onApplyLink: { link in apply(link) }
-            )
-            .environmentObject(session)
+            ServerBookmarkSheet(form: form)
+                .environmentObject(session)
+        }
+        .alert(
+            "Connect to this server?",
+            isPresented: Binding(
+                get: { pendingLink != nil },
+                set: { if !$0 { pendingLink = nil } }
+            ),
+            presenting: pendingLink
+        ) { link in
+            Button("Connect") {
+                apply(link)
+                pendingLink = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingLink = nil
+            }
+        } message: { link in
+            if let invite = link.inviteCode, !invite.isEmpty {
+                Text("\(link.serverURL)\nInvite code: \(invite)")
+            } else {
+                Text(link.serverURL)
+            }
         }
     }
 
     private func saveSetupServer() {
-        let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeServerAddress(form.serverAddress)
         guard !trimmed.isEmpty, !checkingServer else { return }
         focusedField = nil
         serverError = nil
@@ -221,7 +241,7 @@ struct LoginView: View {
     private func applyPendingConnection() {
         guard let link = session.pendingConnection else { return }
         session.pendingConnection = nil
-        apply(link)
+        pendingLink = link
     }
 
     private func applyScannedCode(_ raw: String) {
@@ -229,13 +249,13 @@ struct LoginView: View {
             session.errorMessage = "That QR code is not a Jesty pairing code."
             return
         }
-        apply(link)
+        pendingLink = link
     }
 
     private func submit() {
         guard form.canSubmit(signingIn: session.isSigningIn) else { return }
         focusedField = nil
-        let trimmed = form.serverAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeServerAddress(form.serverAddress)
         session.rememberServer(trimmed, name: form.serverName.isEmpty ? nil : form.serverName)
         session.serverURLString = trimmed
         let trimmedUsername = form.username.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -395,7 +415,6 @@ private struct ServerBookmarkSheet: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
     let form: LoginFormModel
-    let onApplyLink: (ServerConnectionLink) -> Void
     @State private var adding = false
     @State private var addAddress = ""
     @State private var addName = ""
@@ -406,15 +425,18 @@ private struct ServerBookmarkSheet: View {
     @State private var editingName = ""
 
     private var canAdd: Bool {
-        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme != nil, url.host != nil else {
+        let trimmed = normalizeServerAddress(addAddress)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              url.host != nil else {
             return false
         }
         return true
     }
 
     private func addServer() async {
-        let trimmed = addAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeServerAddress(addAddress)
         guard !trimmed.isEmpty, !checkingAdd else { return }
         addError = nil
         checkingAdd = true
@@ -629,9 +651,9 @@ private struct ServerBookmarkSheet: View {
                 onCode: { raw in
                     showScanner = false
                     guard let link = ServerConnectionLink.parse(raw) else { return }
-                    addAddress = link.serverURL
-                    adding = true
-                    onApplyLink(link)
+                    // Ask for confirmation through the login screen's alert.
+                    session.pendingConnection = link
+                    dismiss()
                 },
                 onClose: { showScanner = false }
             )

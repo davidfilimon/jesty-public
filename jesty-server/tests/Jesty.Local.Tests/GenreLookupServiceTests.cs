@@ -506,6 +506,117 @@ public sealed class GenreLookupServiceTests
     }
 
     [Fact]
+    public async Task RunDoesNotOverwriteASongEditedWhileTheLookupWasRunning()
+    {
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var database = new MusicDbContext(options);
+        var song = AddSong(database, "Orasul Incriminarii", "Solomon", null);
+        await database.SaveChangesAsync();
+
+        var handler = new DeezerHandler
+        {
+            OnSearch = () =>
+            {
+                using var edit = new MusicDbContext(options);
+                var row = edit.Songs.Single(item => item.Id == song.Id);
+                row.Title = "My Edited Title";
+                row.Album = "My Album";
+                row.Genre = "My Genre";
+                row.MetadataEdited = true;
+                edit.SaveChanges();
+            }
+        };
+        using var http = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://api.deezer.com")
+        };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Genres:DelayMilliseconds"] = "0"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new MusicDbContext(options));
+        using var provider = services.BuildServiceProvider();
+        var service = new GenreLookupService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new StubFactory(http),
+            configuration,
+            new SongFileOrganizer(
+                configuration,
+                new TestHostEnvironment(Path.GetTempPath()),
+                NullLogger<SongFileOrganizer>.Instance),
+            NullLogger<GenreLookupService>.Instance);
+
+        Assert.True(service.TryStart(out _, out _));
+        await WaitForCompletion(service);
+
+        database.ChangeTracker.Clear();
+        var stored = await database.Songs.SingleAsync(item => item.Id == song.Id);
+        Assert.Equal("My Edited Title", stored.Title);
+        Assert.Equal("My Album", stored.Album);
+        Assert.Equal("My Genre", stored.Genre);
+        Assert.True(stored.MetadataEdited);
+    }
+
+    [Fact]
+    public async Task RunFinishesWhenASongIsDeletedWhileTheLookupWasRunning()
+    {
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var database = new MusicDbContext(options);
+        var song = AddSong(database, "Orasul Incriminarii", "Solomon", null);
+        await database.SaveChangesAsync();
+
+        var deleted = false;
+        var handler = new DeezerHandler
+        {
+            OnSearch = () =>
+            {
+                if (deleted) return;
+                using var edit = new MusicDbContext(options);
+                var row = edit.Songs.Single(item => item.Id == song.Id);
+                edit.Songs.Remove(row);
+                edit.SaveChanges();
+                deleted = true;
+            }
+        };
+        using var http = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://api.deezer.com")
+        };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Genres:DelayMilliseconds"] = "0"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new MusicDbContext(options));
+        using var provider = services.BuildServiceProvider();
+        var service = new GenreLookupService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new StubFactory(http),
+            configuration,
+            new SongFileOrganizer(
+                configuration,
+                new TestHostEnvironment(Path.GetTempPath()),
+                NullLogger<SongFileOrganizer>.Instance),
+            NullLogger<GenreLookupService>.Instance);
+
+        Assert.True(service.TryStart(out _, out _));
+        var status = await WaitForCompletion(service);
+
+        Assert.False(status.Running);
+        database.ChangeTracker.Clear();
+        Assert.Null(await database.Songs.SingleOrDefaultAsync(item => item.Id == song.Id));
+    }
+
+    [Fact]
     public async Task RunDetectsTheArtistsOriginAndStoresItOnEverySong()
     {
         var options = new DbContextOptionsBuilder<MusicDbContext>()
@@ -647,12 +758,19 @@ public sealed class GenreLookupServiceTests
         /// <summary>Overrides what every search returns, to simulate a bad match.</summary>
         public (string Title, string Artist)? FixedTrack { get; set; }
 
+        /// <summary>Runs while a lookup request is in flight, to simulate concurrent edits.</summary>
+        public Action? OnSearch { get; set; }
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.AbsolutePath;
             Paths.Add(path);
+            if (path == "/search")
+            {
+                OnSearch?.Invoke();
+            }
             if (path == "/genre")
             {
                 var english = request.Headers.TryGetValues("Accept-Language", out var values)

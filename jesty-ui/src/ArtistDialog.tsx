@@ -246,7 +246,7 @@ export function ArtistDialog({
                 </p>
               )}
               {!loading && error && <p className="artist-dialog__note">{error}</p>}
-              {profile?.deezerUrl && (
+              {profile?.deezerUrl && /^https?:\/\//i.test(profile.deezerUrl) && (
                 <a
                   className="artist-dialog__link"
                   href={profile.deezerUrl}

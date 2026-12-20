@@ -31,6 +31,9 @@ class PendingPlays(private val context: Context) {
     var entries by mutableStateOf<List<PendingPlayEntry>>(emptyList())
         private set
 
+    val currentGeneration: Int
+        get() = generation
+
     fun activate(userId: String, serverUrl: String) {
         val host = serverUrl.substringAfter("://", serverUrl).substringBefore("/").substringBefore(":")
             .ifBlank { "server" }
@@ -54,18 +57,25 @@ class PendingPlays(private val context: Context) {
         entries = emptyList()
     }
 
-    fun queuePlay(songId: String, sessionId: String) {
+    fun queuePlay(songId: String, sessionId: String, entryGeneration: Int = generation) {
         append(
             PendingPlayEntry(
                 id = UUID.randomUUID().toString(),
                 kind = "play",
                 songId = songId,
                 sessionId = sessionId,
-            )
+            ),
+            entryGeneration,
         )
     }
 
-    fun queueResult(songId: String, sessionId: String, listenedSeconds: Int, completed: Boolean) {
+    fun queueResult(
+        songId: String,
+        sessionId: String,
+        listenedSeconds: Int,
+        completed: Boolean,
+        entryGeneration: Int = generation,
+    ) {
         append(
             PendingPlayEntry(
                 id = UUID.randomUUID().toString(),
@@ -75,7 +85,8 @@ class PendingPlays(private val context: Context) {
                 listenedSeconds = listenedSeconds,
                 completed = completed,
                 skipped = !completed,
-            )
+            ),
+            entryGeneration,
         )
     }
 
@@ -85,8 +96,11 @@ class PendingPlays(private val context: Context) {
         save()
     }
 
-    private fun append(entry: PendingPlayEntry) {
+    private fun append(entry: PendingPlayEntry, entryGeneration: Int) {
         if (accountKey == null) return
+        // A timeout from the previous account must not land in the new account's
+        // queue after a sign-out or account switch.
+        if (entryGeneration != generation) return
         val next = (entries + entry).takeLast(500)
         entries = next
         save()

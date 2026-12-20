@@ -22,7 +22,19 @@ const pending = new Map<string, Promise<string | null>>()
 const storing = new Set<string>()
 const order: string[] = []
 let playingSongId: string | null = null
+// Tracks the player currently holds loaded in a deck: the active song and the
+// neighbours (previous and prepared next). Evicting one of these would revoke a
+// blob URL an <audio> element still points at, which made a skipped track start
+// silently from a dead source.
+const protectedSongs = new Set<string>()
 let prunedDisk = false
+// Bumped when the cache is cleared on sign-out so an in-flight load or store
+// from the previous account cannot re-insert its entry afterwards.
+let cacheEpoch = 0
+
+export function audioCacheGeneration(): number {
+  return cacheEpoch
+}
 
 function diskKey(songId: string): string {
   return `song:${songId}`
@@ -52,6 +64,13 @@ function remember(songId: string, url: string) {
 
     if (oldest === playingSongId) {
       // Never pull the file out from under the player; try the next one instead.
+      order.push(oldest)
+      continue
+    }
+
+    // Protected tracks include the prepared next deck, whose <audio> already
+    // has this URL loaded; revoking it left that deck silent.
+    if (protectedSongs.has(oldest)) {
       order.push(oldest)
       continue
     }
@@ -100,8 +119,27 @@ export function markPlayingSong(songId: string | null): void {
   playingSongId = songId
 }
 
+/**
+ * Tells the cache which tracks the player has loaded or prepared (the current
+ * song and its neighbours) so eviction never revokes one of their blob URLs.
+ */
+export function setProtectedAudioSongs(songIds: Array<string | null | undefined>): void {
+  protectedSongs.clear()
+  for (const songId of songIds) {
+    if (songId) protectedSongs.add(songId)
+  }
+}
+
 export function getCachedAudioUrl(songId: string): string | null {
   return memory.get(songId) ?? null
+}
+
+/** Whether a cached blob URL is still alive in memory. */
+export function isCachedAudioUrl(url: string): boolean {
+  for (const cached of memory.values()) {
+    if (cached === url) return true
+  }
+  return false
 }
 
 /** Blob URL for a song, from memory or from the disk cache. */
@@ -116,8 +154,10 @@ export function loadCachedAudioUrl(songId: string): Promise<string | null> {
     return existing
   }
 
+  const epoch = cacheEpoch
   const request = (async () => {
     const blob = await readImageFromDisk(cacheName, diskKey(songId))
+    if (epoch !== cacheEpoch) return null
     if (!blob || blob.size === 0) {
       return null
     }
@@ -126,7 +166,7 @@ export function loadCachedAudioUrl(songId: string): Promise<string | null> {
     remember(songId, url)
     return url
   })().finally(() => {
-    pending.delete(songId)
+    if (pending.get(songId) === request) pending.delete(songId)
   })
 
   pending.set(songId, request)
@@ -134,8 +174,15 @@ export function loadCachedAudioUrl(songId: string): Promise<string | null> {
 }
 
 /** Stores a downloaded track, both for this session and for the next one. */
-export async function storeCachedAudio(songId: string, blob: Blob): Promise<void> {
+export async function storeCachedAudio(
+  songId: string,
+  blob: Blob,
+  expectedEpoch?: number,
+): Promise<void> {
   if (blob.size === 0) {
+    return
+  }
+  if (expectedEpoch !== undefined && expectedEpoch !== cacheEpoch) {
     return
   }
 
@@ -143,10 +190,12 @@ export async function storeCachedAudio(songId: string, blob: Blob): Promise<void
     return
   }
 
+  const epoch = cacheEpoch
   storing.add(songId)
   try {
     remember(songId, URL.createObjectURL(blob))
     await writeImageToDisk(cacheName, diskKey(songId), blob)
+    if (epoch !== cacheEpoch) return
     await pruneDisk()
   } finally {
     storing.delete(songId)
@@ -154,6 +203,7 @@ export async function storeCachedAudio(songId: string, blob: Blob): Promise<void
 }
 
 export function clearAudioCache(): void {
+  cacheEpoch += 1
   for (const url of memory.values()) {
     URL.revokeObjectURL(url)
   }
@@ -161,6 +211,7 @@ export function clearAudioCache(): void {
   order.length = 0
   pending.clear()
   storing.clear()
+  protectedSongs.clear()
   playingSongId = null
   prunedDisk = false
   void clearImageDisk(cacheName)

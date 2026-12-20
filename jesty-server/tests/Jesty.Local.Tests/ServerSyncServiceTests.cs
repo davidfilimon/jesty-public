@@ -79,7 +79,7 @@ public sealed class ServerSyncServiceTests
                 new SyncManifestSong(duplicateId, "Already Here", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)
             ],
             [new SyncManifestPlaylist(playlistId, "Road trip", DateTimeOffset.UtcNow, [newId, duplicateId], HasCover: true)]);
-        var cover = new byte[] { 1, 2, 3 };
+        var cover = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3 };
         using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav", cover);
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http);

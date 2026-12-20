@@ -734,8 +734,8 @@ html[data-mini='true'][data-theme='light'] {
   position: absolute;
   z-index: 20;
   bottom: calc(100% + 6px);
-  /* Sit just left of the track title instead of covering it. */
-  left: -34px;
+  /* Center the 32px popover over the 28px volume button. */
+  left: -2px;
   display: flex;
   align-items: center;
   justify-content: center;

@@ -37,8 +37,8 @@ html[data-mini='true'][data-theme='light'] {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 4px 6px 2px 8px;
+  height: 28px;
+  padding: 3px 6px 2px 8px;
   flex: none;
   background: var(--canvas, #121214);
 }
@@ -105,9 +105,9 @@ html[data-mini='true'][data-theme='light'] {
 
 .mini-now {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
-  padding: 5px 10px 8px;
+  padding: 1px 10px 6px;
   flex: none;
   background: var(--canvas, #121214);
 }
@@ -128,12 +128,16 @@ html[data-mini='true'][data-theme='light'] {
   color: var(--text-muted, #6e6e77);
 }
 
+.mini-cover {
+  margin-top: 1px;
+}
+
 .mini-now__body {
   min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .mini-now__meta {
@@ -283,10 +287,12 @@ html[data-mini='true'][data-theme='light'] {
 
 .mini-controls__side--left {
   justify-self: start;
+  gap: 2px;
 }
 
 .mini-controls__side--right {
   justify-self: end;
+  gap: 2px;
 }
 
 .mini-controls__transport {

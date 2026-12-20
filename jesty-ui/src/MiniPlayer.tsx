@@ -533,6 +533,17 @@ export default function MiniPlayer() {
               >
                 <Icon name={state.volume === 0 ? 'volumeMute' : 'volume'} size={16} />
               </button>
+              <button
+                className={`mini-control${panel === 'party' || state.party ? ' mini-control--active' : ''}`}
+                type="button"
+                aria-label="Listening party"
+                title={state.party ? `Party ${state.party.code}` : 'Start a listening party'}
+                aria-pressed={panel === 'party'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => togglePanel('party')}
+              >
+                <Icon name="party" size={15} />
+              </button>
             </div>
             <div className="mini-controls__transport">
               <button
@@ -588,17 +599,6 @@ export default function MiniPlayer() {
                 onClick={() => togglePanel('lyrics')}
               >
                 <Icon name="lyrics" size={15} />
-              </button>
-              <button
-                className={`mini-control${panel === 'party' || state.party ? ' mini-control--active' : ''}`}
-                type="button"
-                aria-label="Listening party"
-                title={state.party ? `Party ${state.party.code}` : 'Start a listening party'}
-                aria-pressed={panel === 'party'}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => togglePanel('party')}
-              >
-                <Icon name="party" size={15} />
               </button>
             </div>
           </div>

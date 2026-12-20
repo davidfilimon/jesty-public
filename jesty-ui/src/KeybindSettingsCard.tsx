@@ -1,0 +1,124 @@
+import { useEffect, useState } from 'react'
+import {
+  defaultKeybindSettings,
+  keybindActions,
+  keybindLabel,
+  recordableKeyCode,
+  useKeybindSettings,
+  type KeybindAction,
+} from './keybinds'
+
+/**
+ * Desktop-only keyboard shortcut preferences. Bindings are stored per device in
+ * local storage, like the playback settings, because they belong to this
+ * keyboard and not to the account.
+ */
+export function KeybindSettingsCard() {
+  const [settings, update] = useKeybindSettings()
+  const [recording, setRecording] = useState<KeybindAction | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!recording) return
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (!recording) return
+      // Keep the recording key from reaching playback shortcuts or the page.
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat) return
+
+      if (event.code === 'Escape') {
+        setRecording(null)
+        setError('')
+        return
+      }
+      if (event.code === 'Backspace' || event.code === 'Delete') {
+        update({ [recording]: null })
+        setRecording(null)
+        setError('')
+        return
+      }
+
+      const code = recordableKeyCode(event)
+      if (!code) {
+        setError('Use a letter, number, function or media key. Escape cancels and Backspace clears.')
+        return
+      }
+      const conflict = keybindActions.find((action) =>
+        action.id !== recording && settings[action.id] === code)
+      if (conflict) {
+        setError(`${keybindLabel(code)} is already used for “${conflict.label}”.`)
+        return
+      }
+
+      update({ [recording]: code })
+      setRecording(null)
+      setError('')
+    }
+
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [recording, settings, update])
+
+  return (
+    <section
+      className="profile-card profile-form playback-settings keybind-settings"
+      aria-labelledby="keybind-settings-heading"
+    >
+      <div className="playback-settings__intro">
+        <h2 id="keybind-settings-heading">Keyboard shortcuts</h2>
+        <p>
+          Control playback from anywhere in the app. These shortcuts work only in
+          the Jesty desktop app and are saved on this computer.
+        </p>
+      </div>
+      <div className="keybind-list">
+        {keybindActions.map((action) => {
+          const active = recording === action.id
+          return (
+            <div className="keybind-row" key={action.id}>
+              <span className="keybind-row__label">{action.label}</span>
+              <button
+                className={`keybind-key${active ? ' keybind-key--recording' : ''}`}
+                type="button"
+                aria-label={`Change shortcut for ${action.label}`}
+                aria-pressed={active}
+                onClick={() => {
+                  setError('')
+                  setRecording(active ? null : action.id)
+                }}
+              >
+                {active ? 'Press a key…' : keybindLabel(settings[action.id])}
+              </button>
+            </div>
+          )
+        })}
+      </div>
+      {recording && (
+        <p className="keybind-hint" role="status">
+          Press a key to assign it. Escape cancels, Backspace clears the shortcut.
+        </p>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="keybind-settings__footer">
+        <button
+          className="dialog-secondary"
+          type="button"
+          onClick={() => {
+            update(defaultKeybindSettings)
+            setRecording(null)
+            setError('')
+          }}
+        >
+          Reset to defaults
+        </button>
+        <span className="keybind-settings__defaults">
+          Defaults: {keybindLabel(defaultKeybindSettings.previous)} previous,{' '}
+          {keybindLabel(defaultKeybindSettings.playPause)} play/pause,{' '}
+          {keybindLabel(defaultKeybindSettings.next)} next
+        </span>
+      </div>
+    </section>
+  )
+}

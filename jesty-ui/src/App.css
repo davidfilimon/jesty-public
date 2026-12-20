@@ -4715,6 +4715,76 @@ button,
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- Keybind settings card ---------- */
+
+.keybind-list {
+  display: grid;
+  gap: 0;
+  max-width: 460px;
+}
+
+.keybind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+
+.keybind-row__label {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.keybind-key {
+  min-width: 92px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.keybind-key:hover {
+  border-color: var(--accent);
+}
+
+.keybind-key--recording {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.keybind-hint {
+  max-width: 460px;
+  margin: 10px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.keybind-settings__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.keybind-settings__defaults {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .audio-analysis-card > .audio-analysis-card__status {
   margin-top: 10px;
 }

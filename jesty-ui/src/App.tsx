@@ -121,6 +121,7 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
+import { useKeybindSettings } from './keybinds'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
 import { UserProfileDialog } from './UserProfileDialog'
@@ -2209,6 +2210,7 @@ function LibraryScreen({
   const smartSummary = smartId ? smartPlaylists.find((item) => item.id === smartId) : undefined
   const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
   const playbackSettings = usePlaybackSettings()[0]
+  const keybindSettings = useKeybindSettings()[0]
   const gainFactor = playbackSettings.normalizeLoudness
     && typeof playbackGainDb === 'number'
     && playbackGainDb !== 0
@@ -3764,6 +3766,59 @@ function LibraryScreen({
     return () => window.removeEventListener('keydown', handleSpacebar)
   }, [currentSong, playbackUrl, togglePlayback])
 
+  useEffect(() => {
+    if (!desktopShell) return
+
+    function handleKeybind(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat) return
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        if (target.isContentEditable) return
+        if (target.closest('input, textarea, select, [contenteditable="true"]')) return
+      }
+
+      const code = event.code
+      if (!code) return
+      if (keybindSettings.playPause && code === keybindSettings.playPause) {
+        event.preventDefault()
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({
+            action: audioRef.current?.paused ? 'play' : 'pause',
+          })
+          return
+        }
+        togglePlayback()
+        return
+      }
+      if (keybindSettings.previous && code === keybindSettings.previous) {
+        event.preventDefault()
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'previous' })
+          return
+        }
+        const audio = audioRef.current
+        if (!isRadioRef.current && audio && audio.currentTime > 5) {
+          seekActiveAudio(0)
+          return
+        }
+        previousTrackRef.current()
+        return
+      }
+      if (keybindSettings.next && code === keybindSettings.next) {
+        event.preventDefault()
+        if (partyFollowingRef.current) {
+          partyTransportRef.current({ action: 'next' })
+          return
+        }
+        nextTrackRef.current()
+      }
+    }
+
+    window.addEventListener('keydown', handleKeybind)
+    return () => window.removeEventListener('keydown', handleKeybind)
+  }, [keybindSettings, togglePlayback])
+
   async function submitPlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const name = newPlaylistName.trim()
@@ -4671,6 +4726,7 @@ function LibraryScreen({
               onGenreLookupStatus={handleMetadataStatus}
               onAnalysisStatus={setAnalysisJob}
               onLogout={onLogout}
+              showKeybinds={desktopShell}
             />
           ) : showHome ? (
             <>

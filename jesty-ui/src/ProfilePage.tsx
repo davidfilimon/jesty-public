@@ -14,8 +14,9 @@ import { ConnectDeviceCard } from './ConnectDeviceCard'
 import { SessionsCard } from './SessionsCard'
 import { ScrobblingCard } from './ScrobblingCard'
 import { PlaybackSettingsCard } from './PlaybackSettingsCard'
+import { KeybindSettingsCard } from './KeybindSettingsCard'
 
-type ProfileTab = 'account' | 'downloads' | 'library' | 'server'
+type ProfileTab = 'account' | 'downloads' | 'keybinds' | 'library' | 'server'
 
 function tabIcon(name: ProfileTab): IconName {
   switch (name) {
@@ -23,6 +24,8 @@ function tabIcon(name: ProfileTab): IconName {
       return 'users'
     case 'downloads':
       return 'download'
+    case 'keybinds':
+      return 'keyboard'
     case 'library':
       return 'music'
     case 'server':
@@ -36,6 +39,8 @@ function tabLabel(name: ProfileTab): string {
       return 'Account'
     case 'downloads':
       return 'Downloads'
+    case 'keybinds':
+      return 'Keybinds'
     case 'library':
       return 'Library'
     case 'server':
@@ -61,6 +66,7 @@ export function ProfilePage({
   onUpdateRunning,
   onLogout,
   onDeleteAccount,
+  showKeybinds = false,
 }: {
   profile: AccountProfile | null
   loading: boolean
@@ -79,6 +85,8 @@ export function ProfilePage({
   onUpdateRunning?: (running: boolean) => void
   onLogout?: () => void
   onDeleteAccount: () => Promise<boolean>
+  /** Desktop shell only: keyboard shortcuts are stored per device. */
+  showKeybinds?: boolean
 }) {
   const [email, setEmail] = useState(profile?.email ?? '')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -101,6 +109,7 @@ export function ProfilePage({
   const tabs: ProfileTab[] = [
     'account',
     ...(showDownloads ? (['downloads'] as const) : []),
+    ...(showKeybinds ? (['keybinds'] as const) : []),
     ...(isAdmin ? (['library', 'server'] as const) : []),
   ]
   // The profile can arrive after the page rendered; never leave the panel on a
@@ -405,6 +414,8 @@ export function ProfilePage({
             )}
 
             {activeTab === 'downloads' && <OfflineDownloadsCard />}
+
+            {profile && activeTab === 'keybinds' && <KeybindSettingsCard />}
 
             {profile && isAdmin && activeTab === 'library' && (
               <>

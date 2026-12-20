@@ -490,7 +490,7 @@ final class PlayerModel: ObservableObject {
         // published, or a slow poll leaves the two streams drifting apart.
         let elapsed = playing ? max(0, Date().timeIntervalSince(receivedAt)) : 0
         let expected = position.isFinite ? position + elapsed : clock.position
-        if abs(clock.position - expected) > 0.75 {
+        if abs(clock.position - expected) > 0.35 {
             seekLocally(to: expected)
         }
         applyFollowPlayState(playing)
@@ -2081,7 +2081,7 @@ final class PlayerModel: ObservableObject {
         partySyncAnchor = nil
         guard isPlaying, anchor.position.isFinite else { return }
         let expected = anchor.position + max(0, Date().timeIntervalSince(anchor.receivedAt))
-        if abs(clock.position - expected) > 0.6 {
+        if abs(clock.position - expected) > 0.35 {
             seekLocally(to: expected)
         }
     }

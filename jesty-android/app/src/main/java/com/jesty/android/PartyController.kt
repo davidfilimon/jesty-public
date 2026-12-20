@@ -41,6 +41,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
     private val handledRequests = mutableSetOf<String>()
     private val handledCommands = mutableSetOf<String>()
     private var lastPublishAt = 0L
+    private var publishLeadMs = 0.0
 
     private var cachedClientId: String? = null
 
@@ -227,7 +228,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
                 val id = next.id
                 while (isActive && state?.id == id) {
                     if (isHost) publish(id) else poll(id)
-                    delay(2000)
+                    delay(if (isHost) 1000 else 500)
                 }
             }
         }
@@ -235,8 +236,11 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
 
     private suspend fun publish(id: String) {
         if (!isHost) return
-        lastPublishAt = System.currentTimeMillis()
+        val startedAt = System.currentTimeMillis()
+        lastPublishAt = startedAt
         val player = vm.player
+        val playing = player.isPlaying && !player.isRadio
+        val leadSeconds = if (playing) minOf(1500.0, publishLeadMs) / 1000.0 else 0.0
         val body = buildJsonObject {
             val songId = if (player.isRadio) null else player.currentSong?.id
             if (songId != null) put("songId", songId)
@@ -248,8 +252,8 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
             )
             put("queueIndex", if (player.isRadio) 0 else player.queueIndex)
             put("queueName", if (player.isRadio) "Radio" else "")
-            put("positionSeconds", player.position)
-            put("isPlaying", player.isPlaying && !player.isRadio)
+            put("positionSeconds", player.position + leadSeconds)
+            put("isPlaying", playing)
         }.toString()
         try {
             val updated = vm.withApi { api, token ->
@@ -260,6 +264,11 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
                     body,
                     mapOf("X-Jesty-Party-Client" to clientId),
                 )
+            }
+            val rtt = (System.currentTimeMillis() - startedAt).toDouble()
+            if (rtt >= 0 && rtt < 2000) {
+                val oneWay = minOf(1500.0, rtt / 2)
+                publishLeadMs = if (publishLeadMs == 0.0) oneWay else publishLeadMs * 0.7 + oneWay * 0.3
             }
             val state = JestyJson.decodeFromString<PartyState>(updated)
             if (this.state?.id != state.id) return
@@ -365,13 +374,15 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
 
     private suspend fun poll(id: String) {
         try {
+            val startedAt = System.currentTimeMillis()
             val updated = vm.withApi { api, token ->
                 api.raw("GET", "/api/parties/$id", token)
             }
+            val rtt = (System.currentTimeMillis() - startedAt).toDouble()
             val state = JestyJson.decodeFromString<PartyState>(updated)
             if (this.state?.id != state.id) return
             applyState(state)
-            follow(state)
+            follow(state, rtt / 2)
         } catch (error: ApiException) {
             if (error.status == 404) finish("The host ended the party.")
         } catch (_: Exception) {
@@ -379,9 +390,10 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
         }
     }
 
-    private fun follow(state: PartyState) {
+    private fun follow(state: PartyState, networkLagMs: Double = 0.0) {
         if (isHost) return
-        val receivedAt = System.currentTimeMillis()
+        val receivedAt = System.currentTimeMillis() -
+            minOf(1500.0, networkLagMs.coerceAtLeast(0.0)).toLong()
         val songId = state.songId ?: return
         val byId = vm.songs.associateBy { it.id }
         val song = byId[songId] ?: return
@@ -404,7 +416,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
     fun playbackChanged() {
         if (!isHost) return
         val now = System.currentTimeMillis()
-        if (now - lastPublishAt < 1000) return
+        if (now - lastPublishAt < 500) return
         val id = state?.id ?: return
         scope.launch { publish(id) }
     }

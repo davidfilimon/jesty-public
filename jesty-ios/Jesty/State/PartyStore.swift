@@ -19,8 +19,11 @@ final class PartyStore: ObservableObject {
     private var handledRequests: Set<UUID> = []
     private var handledCommands: Set<UUID> = []
     private var lastPublishAt = Date.distantPast
+    private var publishLeadMs = 0.0
 
-    private static let interval: Duration = .seconds(2)
+    private static let hostPublishInterval: Duration = .seconds(1)
+    private static let guestPollInterval: Duration = .milliseconds(500)
+    private static let maxLatencyCompensationMs = 1_500.0
 
     /// A per-install id used only to decide which client is hosting. It is
     /// deliberately separate from the presence `clientId`, because two clients
@@ -97,12 +100,15 @@ final class PartyStore: ObservableObject {
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let id = self.party?.id else { return }
+                let delay: Duration
                 if self.isHost {
                     await self.publish(id)
+                    delay = Self.hostPublishInterval
                 } else {
                     await self.poll(id)
+                    delay = Self.guestPollInterval
                 }
-                try? await Task.sleep(for: Self.interval)
+                try? await Task.sleep(for: delay)
             }
         }
     }
@@ -111,15 +117,20 @@ final class PartyStore: ObservableObject {
 
     private func publish(_ id: UUID) async {
         guard isHost, let session, let player else { return }
-        lastPublishAt = Date()
+        let startedAt = Date()
+        lastPublishAt = startedAt
+        let playing = player.isPlaying && !player.isRadio
+        let leadSeconds = playing
+            ? min(Self.maxLatencyCompensationMs, publishLeadMs) / 1000
+            : 0
 
         let snapshot = PartyPlaybackUpdate(
             songId: player.isRadio ? nil : player.currentSong?.id,
             queue: player.isRadio ? [] : player.queue.map(\.song.id),
             queueIndex: player.isRadio ? 0 : player.queueIndex,
             queueName: player.isRadio ? "Radio" : nil,
-            positionSeconds: player.clock.position,
-            isPlaying: player.isPlaying && !player.isRadio
+            positionSeconds: player.clock.position + leadSeconds,
+            isPlaying: playing
         )
 
         do {
@@ -130,6 +141,13 @@ final class PartyStore: ObservableObject {
                     clientId: clientId,
                     token: token
                 )
+            }
+            let rttMs = Date().timeIntervalSince(startedAt) * 1000
+            if rttMs >= 0 && rttMs < 2_000 {
+                let oneWay = min(Self.maxLatencyCompensationMs, rttMs / 2)
+                publishLeadMs = publishLeadMs == 0
+                    ? oneWay
+                    : publishLeadMs * 0.7 + oneWay * 0.3
             }
             guard party?.id == state.id else { return }
             setParty(state)
@@ -331,12 +349,14 @@ final class PartyStore: ObservableObject {
     private func poll(_ id: UUID) async {
         guard let session else { return }
         do {
+            let startedAt = Date()
             let state = try await session.authorized { api, token in
                 try await api.party(id: id, token: token)
             }
+            let rttMs = Date().timeIntervalSince(startedAt) * 1000
             guard party?.id == state.id else { return }
             setParty(state)
-            await follow(state)
+            await follow(state, networkLagMs: rttMs / 2)
         } catch let error as APIError {
             if case .http(404, _) = error {
                 finish("The host ended the party.")
@@ -346,11 +366,14 @@ final class PartyStore: ObservableObject {
         }
     }
 
-    private func follow(_ state: PartyState) async {
+    private func follow(_ state: PartyState, networkLagMs: Double = 0) async {
         guard !isHost, let player, let library else { return }
         // When the snapshot landed. A guest still has to open the stream, so the
-        // player adds this elapsed time back when it aligns playback.
-        let receivedAt = Date()
+        // player adds this elapsed time back when it aligns playback. The server
+        // took the snapshot before its response travelled back, so shift the
+        // anchor back by the estimated download leg.
+        let lagMs = min(Self.maxLatencyCompensationMs, max(0, networkLagMs))
+        let receivedAt = Date().addingTimeInterval(-lagMs / 1000)
         guard let songId = state.songId else { return }
         // One lookup table instead of scanning the whole library for every queue
         // item (the cross product was O(library × queue) on the main actor).
@@ -511,7 +534,7 @@ final class PartyStore: ObservableObject {
     func playbackChanged() {
         guard isHost else { return }
         let now = Date()
-        guard now.timeIntervalSince(lastPublishAt) > 1 else { return }
+        guard now.timeIntervalSince(lastPublishAt) > 0.5 else { return }
         Task { [weak self] in
             guard let self, let id = self.party?.id else { return }
             await self.publish(id)

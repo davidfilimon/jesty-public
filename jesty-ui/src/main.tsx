@@ -27,6 +27,12 @@ const miniWindow = isMiniPlayerWindow()
 if (miniWindow) {
   document.documentElement.dataset.mini = 'true'
   document.documentElement.dataset.desktop = 'true'
+  try {
+    document.documentElement.dataset.theme =
+      localStorage.getItem('jesty-theme') === 'light' ? 'light' : 'dark'
+  } catch {
+    document.documentElement.dataset.theme = 'dark'
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

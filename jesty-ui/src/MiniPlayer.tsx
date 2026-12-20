@@ -6,9 +6,11 @@ import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
+import { CoverArt } from './CoverArt'
 import { Icon } from './Icon'
 import { JestyLogo } from './Logo'
 import { coverKeys, getCachedCover, loadSongCover } from './coverCache'
+import type { Song } from './api'
 import { parseLrc } from './lrc'
 import { useKeybindSettings } from './keybinds'
 import {
@@ -85,6 +87,38 @@ function searchSongLabel(song: MiniSong): string {
   return song.artist ? `${song.title} — ${song.artist}` : song.title
 }
 
+function miniSongAsSong(song: MiniSong): Song {
+  return {
+    id: song.id,
+    title: song.title,
+    artist: song.artist,
+    album: song.album,
+    filePath: '',
+    format: '',
+    durationSeconds: song.durationSeconds,
+    sizeBytes: 0,
+    modifiedAt: '',
+    indexedAt: '',
+  }
+}
+
+function MiniSongCover({
+  song,
+  accessToken,
+}: {
+  song: MiniSong
+  accessToken: string | null
+}) {
+  if (!accessToken) {
+    return (
+      <span className="mini-queue-cover" aria-hidden="true">
+        <Icon name="music" size={16} />
+      </span>
+    )
+  }
+  return <CoverArt song={miniSongAsSong(song)} accessToken={accessToken} size="sm" />
+}
+
 export default function MiniPlayer() {
   const [state, setState] = useState<MiniPlaybackState>(emptyMiniPlaybackState)
   const [queue, setQueue] = useState<MiniSong[]>([])
@@ -124,6 +158,20 @@ export default function MiniPlayer() {
       // The main window may be restarting; the channel reconnects on reload.
     }
   }
+
+  useEffect(() => {
+    const applyTheme = () => {
+      try {
+        document.documentElement.dataset.theme =
+          localStorage.getItem('jesty-theme') === 'light' ? 'light' : 'dark'
+      } catch {
+        document.documentElement.dataset.theme = 'dark'
+      }
+    }
+    applyTheme()
+    window.addEventListener('storage', applyTheme)
+    return () => window.removeEventListener('storage', applyTheme)
+  }, [])
 
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
@@ -580,6 +628,7 @@ export default function MiniPlayer() {
                     <p className="mini-empty">No songs found.</p>
                   ) : results.map((song) => (
                     <div className="mini-result" key={song.id}>
+                      <MiniSongCover song={song} accessToken={state.accessToken} />
                       <span className="mini-result__text" title={searchSongLabel(song)}>
                         <strong>{song.title}</strong>
                         <small>{song.artist || 'Unknown artist'}</small>
@@ -623,6 +672,7 @@ export default function MiniPlayer() {
                           ? <Icon name={state.isPlaying ? 'pause' : 'play'} size={12} />
                           : index + 1}
                       </span>
+                      <MiniSongCover song={song} accessToken={state.accessToken} />
                       <span className="mini-queue-row__text">
                         <strong>{song.title}</strong>
                         <small>{song.artist || 'Unknown artist'}</small>

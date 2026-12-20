@@ -16,6 +16,9 @@ export interface NativeMediaState {
   playing: boolean
   position?: number
   duration?: number
+  /** Shown as the taskbar thumbnail title/caption while a track is active. */
+  title?: string
+  artist?: string
   /** Re-assert commands shortly after playback starts so WKWebView cannot clear them. */
   reassert?: boolean
 }

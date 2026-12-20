@@ -116,7 +116,8 @@ export function KeybindSettingsCard() {
         <span className="keybind-settings__defaults">
           Defaults: {keybindLabel(defaultKeybindSettings.previous)} previous,{' '}
           {keybindLabel(defaultKeybindSettings.playPause)} play/pause,{' '}
-          {keybindLabel(defaultKeybindSettings.next)} next
+          {keybindLabel(defaultKeybindSettings.next)} next,{' '}
+          {keybindLabel(defaultKeybindSettings.toggleMiniPlayer)} mini player
         </span>
       </div>
     </section>

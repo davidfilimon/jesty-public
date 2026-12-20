@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export type IconName = 'arrow' | 'bell' | 'check' | 'chevronDown' | 'chevronUp' | 'clock' | 'close' | 'recap'  | 'devices' | 'download' | 'dragHandle' | 'eye' | 'eyeOff' | 'filter' | 'globe' | 'heart' | 'home' | 'keyboard' | 'library' | 'lock' | 'message' | 'monitor' | 'more' | 'moon' | 'music' | 'next' | 'party' | 'pause' | 'pencil' | 'phone' | 'play' | 'plus' | 'previous' | 'queue' | 'radio' | 'refresh' | 'repeat' | 'search' | 'share' | 'shuffle' | 'sidebar' | 'skipNext' | 'skipPrevious' | 'sparkles' | 'star' | 'sun' | 'signout' | 'trash' | 'update' | 'upload' | 'users' | 'volume' | 'volumeMute'
+export type IconName = 'arrow' | 'bell' | 'check' | 'chevronDown' | 'chevronUp' | 'clock' | 'close' | 'recap'  | 'devices' | 'download' | 'dragHandle' | 'eye' | 'eyeOff' | 'filter' | 'globe' | 'heart' | 'home' | 'keyboard' | 'library' | 'lock' | 'lyrics' | 'message' | 'monitor' | 'more' | 'moon' | 'music' | 'next' | 'party' | 'pause' | 'pencil' | 'phone' | 'play' | 'plus' | 'previous' | 'queue' | 'radio' | 'refresh' | 'repeat' | 'search' | 'share' | 'shuffle' | 'sidebar' | 'skipNext' | 'skipPrevious' | 'sparkles' | 'star' | 'sun' | 'signout' | 'trash' | 'update' | 'upload' | 'users' | 'volume' | 'volumeMute'
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -30,6 +30,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     pencil: <><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" /><path d="m13.5 6.5 4 4" /></>,
     library: <><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H20" /><path d="M4 5.5v13A1.5 1.5 0 0 0 5.5 20H20V6H5.5A1.5 1.5 0 0 0 4 7.5" /><path d="M8 9h8M8 12h6" /></>,
     keyboard: <><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7 14h10" /></>,
+    lyrics: <><path d="M4 6h12M4 11h9M4 16h6" /><path d="M18 5v8a2 2 0 1 1-2-2" /></>,
     moon: <path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5a8.6 8.6 0 1 0 12 12Z" />,
     more: <><circle cx="5" cy="12" r="1.6" fill="currentColor" /><circle cx="12" cy="12" r="1.6" fill="currentColor" /><circle cx="19" cy="12" r="1.6" fill="currentColor" /></>,
     music: <><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></>,

@@ -105,10 +105,10 @@ If the key is ever regenerated, update both the config and the secret.
 ## How it works
 
 - Closing the window does not quit: it hides Jesty to the system tray and keeps
-  the webview (and playback) alive. The tray menu has **Show Jesty** and **Quit
-  Jesty**; only Quit exits the process. A second launch is caught by
-  `tauri-plugin-single-instance` and just re-shows the running window, so it never
-  starts a second copy on a different loopback origin.
+  the webview (and playback) alive. The tray menu has **Show Jesty**, **Show /
+  hide mini player** and **Quit Jesty**; only Quit exits the process. A second
+  launch is caught by `tauri-plugin-single-instance` and just re-shows the running
+  window, so it never starts a second copy on a different loopback origin.
 - In release builds the UI is embedded in the binary and served from a tiny
   loopback HTTP server (`http://127.0.0.1:43117`, fixed so the webview keeps its
   selected server, theme and saved sessions between launches).
@@ -121,8 +121,17 @@ If the key is ever regenerated, update both the config and the secret.
   be selected on the sign-in screen, including a remote one on the LAN.
 - Release builds expose `/__update/check` and `/__update/install` on the same
   loopback origin, so the UI can offer updates without needing Tauri IPC
-  permissions. Development builds (`tauri dev`) have neither endpoint and the
-  button stays hidden.
+  permissions. The bridge also starts during `tauri dev` and Vite proxies the
+  `/__*` routes to it, so the same desktop features work in development.
+- A second, frameless always-on-top window (`?mini=1`) is toggled with the
+  *Show / hide mini player* keybind (F6 by default, configurable in Profile →
+  Keybinds). It can be dragged from its header or top-right grip, locked in
+  place, and remembers its position in `mini-player.json` in the app config
+  directory. Playback state is synced with the main window over a same-origin
+  `BroadcastChannel`; queue search, listening-party controls and lyrics are
+  available from its compact panels.
+- On Windows the taskbar thumbnail toolbar also shows the current track's title
+  and artist as the window title/tooltip above the previous/play/next buttons.
 - On macOS the shell also registers the `nextTrack` and `previousTrack` media
   commands through `MPRemoteCommandCenter`, because WKWebView never exposes them
   to the system (the notch shows only pause otherwise). A click is forwarded to

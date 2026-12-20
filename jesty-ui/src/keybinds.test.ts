@@ -12,21 +12,28 @@ afterEach(() => {
 })
 
 describe('keybinds', () => {
-  it('uses F7/F8/F9 as defaults', () => {
+  it('uses F7/F8/F9/F6 as defaults', () => {
     expect(readKeybindSettings()).toEqual({
       playPause: 'F8',
       previous: 'F7',
       next: 'F9',
+      toggleMiniPlayer: 'F6',
     })
   })
 
   it('round-trips custom bindings and cleared actions', () => {
-    writeKeybindSettings({ playPause: 'KeyP', previous: null, next: 'MediaTrackNext' })
+    writeKeybindSettings({
+      playPause: 'KeyP',
+      previous: null,
+      next: 'MediaTrackNext',
+      toggleMiniPlayer: 'KeyM',
+    })
 
     expect(readKeybindSettings()).toEqual({
       playPause: 'KeyP',
       previous: null,
       next: 'MediaTrackNext',
+      toggleMiniPlayer: 'KeyM',
     })
   })
 
@@ -40,6 +47,7 @@ describe('keybinds', () => {
       playPause: 'F8',
       previous: 'F7',
       next: 'F1',
+      toggleMiniPlayer: 'F6',
     })
   })
 
@@ -48,6 +56,7 @@ describe('keybinds', () => {
       playPause: 'F8',
       previous: 'F7',
       next: 'F10',
+      toggleMiniPlayer: 'F6',
     })
   })
 

@@ -1,0 +1,779 @@
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+} from 'react'
+import { Icon } from './Icon'
+import { JestyLogo } from './Logo'
+import { coverKeys, getCachedCover, loadSongCover } from './coverCache'
+import { parseLrc } from './lrc'
+import { useKeybindSettings } from './keybinds'
+import {
+  emptyMiniPlaybackState,
+  MINI_COLLAPSED_HEIGHT,
+  MINI_PANEL_HEIGHT,
+  MINI_WIDTH,
+  miniPlayerChannelName,
+  readMiniLocked,
+  resizeMiniPlayer,
+  showMainWindow,
+  startMiniWindowDrag,
+  toggleMiniPlayerWindow,
+  writeMiniLocked,
+  type HostToMiniMessage,
+  type MiniLyricsPayload,
+  type MiniPlaybackState,
+  type MiniQueueTuner,
+  type MiniSong,
+  type MiniToHostMessage,
+} from './miniPlayerBridge'
+import './MiniPlayer.css'
+
+type MiniPanel = 'queue' | 'lyrics' | 'party' | null
+
+const tuners: Array<{ id: MiniQueueTuner; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'similar', label: 'Similar' },
+  { id: 'same', label: 'Same type' },
+  { id: 'familiar', label: 'Familiar' },
+  { id: 'discover', label: 'Discover' },
+]
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
+  const total = Math.floor(seconds)
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  return `${minutes}:${rest.toString().padStart(2, '0')}`
+}
+
+function MiniCover({
+  songId,
+  accessToken,
+}: {
+  songId: string
+  accessToken: string | null
+}) {
+  const key = coverKeys.song(songId)
+  const [url, setUrl] = useState<string | null>(() => getCachedCover(key))
+
+  useEffect(() => {
+    setUrl(getCachedCover(key))
+    if (!accessToken) return
+    let active = true
+    void loadSongCover(accessToken, songId).then((resolved) => {
+      if (active && resolved) setUrl(resolved)
+    })
+    return () => {
+      active = false
+    }
+  }, [accessToken, key, songId])
+
+  return url
+    ? <img className="mini-cover" src={url} alt="" draggable={false} />
+    : (
+      <span className="mini-cover mini-cover--empty" aria-hidden="true">
+        <Icon name="music" size={22} />
+      </span>
+    )
+}
+
+function searchSongLabel(song: MiniSong): string {
+  return song.artist ? `${song.title} — ${song.artist}` : song.title
+}
+
+export default function MiniPlayer() {
+  const [state, setState] = useState<MiniPlaybackState>(emptyMiniPlaybackState)
+  const [queue, setQueue] = useState<MiniSong[]>([])
+  const [queueIndex, setQueueIndex] = useState(-1)
+  const [queueName, setQueueName] = useState('')
+  const [panel, setPanel] = useState<MiniPanel>(null)
+  const [locked, setLocked] = useState(readMiniLocked)
+  const [position, setPosition] = useState(0)
+  const [search, setSearch] = useState('')
+  const [results, setResults] = useState<MiniSong[]>([])
+  const [searching, setSearching] = useState(false)
+  const [lyrics, setLyrics] = useState<MiniLyricsPayload | null>(null)
+  const [lyricsError, setLyricsError] = useState('')
+  const [lyricsLoading, setLyricsLoading] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [partyCode, setPartyCode] = useState('')
+  const [keybinds] = useKeybindSettings()
+
+  const channelRef = useRef<BroadcastChannel | null>(null)
+  const currentSongId = state.song?.id ?? null
+  const currentSongIdRef = useRef<string | null>(currentSongId)
+  currentSongIdRef.current = currentSongId
+  const searchRequestRef = useRef(0)
+  const copiedTimerRef = useRef<number | null>(null)
+  const lyricsScrollRef = useRef<HTMLDivElement>(null)
+  const baseRef = useRef({
+    position: 0,
+    at: Date.now(),
+    playing: false,
+    duration: 0,
+  })
+
+  function send(message: MiniToHostMessage) {
+    try {
+      channelRef.current?.postMessage(message)
+    } catch {
+      // The main window may be restarting; the channel reconnects on reload.
+    }
+  }
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel(miniPlayerChannelName)
+    channelRef.current = channel
+    channel.onmessage = (event: MessageEvent<HostToMiniMessage>) => {
+      const message = event.data
+      if (!message || typeof message !== 'object') return
+      switch (message.type) {
+        case 'state': {
+          const next = message.state
+          setState(next)
+          if (!next.authenticated) {
+            setQueue([])
+            setQueueIndex(-1)
+            setQueueName('')
+          }
+          const at = Date.now()
+          baseRef.current = {
+            position: next.position,
+            at,
+            playing: next.isPlaying,
+            duration: next.duration,
+          }
+          setPosition(next.position)
+          break
+        }
+        case 'position': {
+          const at = Date.now()
+          baseRef.current = {
+            position: message.position,
+            at,
+            playing: message.playing,
+            duration: message.duration,
+          }
+          setPosition(message.position)
+          break
+        }
+        case 'queue':
+          setQueue(message.queue)
+          setQueueIndex(message.index)
+          setQueueName(message.name)
+          break
+        case 'search-results':
+          if (message.requestId === searchRequestRef.current) {
+            setResults(message.results)
+            setSearching(false)
+          }
+          break
+        case 'lyrics':
+          if (message.songId === currentSongIdRef.current) {
+            setLyrics(message.lyrics)
+            setLyricsError(message.error ?? '')
+            setLyricsLoading(false)
+          }
+          break
+      }
+    }
+    channel.postMessage({ type: 'hello' } satisfies MiniToHostMessage)
+    const hello = () => {
+      try {
+        channel.postMessage({ type: 'hello' } satisfies MiniToHostMessage)
+      } catch {
+        // ignore
+      }
+    }
+    window.addEventListener('focus', hello)
+    return () => {
+      window.removeEventListener('focus', hello)
+      channel.onmessage = null
+      channel.close()
+      channelRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const base = baseRef.current
+      if (!base.playing) return
+      const elapsed = Math.max(0, (Date.now() - base.at) / 1000)
+      const next = base.duration > 0
+        ? Math.min(base.duration, base.position + elapsed)
+        : base.position + elapsed
+      setPosition(next)
+    }, 250)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  useEffect(() => {
+    void resizeMiniPlayer(MINI_WIDTH, panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT)
+  }, [panel])
+
+  useEffect(() => {
+    if (panel !== 'lyrics') return
+    if (!currentSongId) {
+      setLyrics(null)
+      setLyricsError('')
+      setLyricsLoading(false)
+      return
+    }
+    setLyrics(null)
+    setLyricsError('')
+    setLyricsLoading(true)
+    send({ type: 'requestLyrics', songId: currentSongId })
+  }, [panel, currentSongId])
+
+  useEffect(() => {
+    const query = search.trim()
+    if (!query) {
+      setResults([])
+      setSearching(false)
+      return
+    }
+    setSearching(true)
+    const timer = window.setTimeout(() => {
+      const requestId = searchRequestRef.current + 1
+      searchRequestRef.current = requestId
+      send({ type: 'search', requestId, query })
+    }, 140)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
+  }, [])
+
+  useEffect(() => {
+    function handleKeys(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat) return
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target
+      if (target instanceof HTMLElement) {
+        if (target.isContentEditable) return
+        if (target.closest('input, textarea, select, [contenteditable="true"]')) return
+      }
+      const code = event.code
+      if (!code) return
+      if (keybinds.toggleMiniPlayer && code === keybinds.toggleMiniPlayer) {
+        event.preventDefault()
+        void toggleMiniPlayerWindow()
+        return
+      }
+      if (keybinds.playPause && code === keybinds.playPause) {
+        event.preventDefault()
+        send({ type: 'toggle' })
+        return
+      }
+      if (keybinds.previous && code === keybinds.previous) {
+        event.preventDefault()
+        send({ type: 'previous' })
+        return
+      }
+      if (keybinds.next && code === keybinds.next) {
+        event.preventDefault()
+        send({ type: 'next' })
+      }
+    }
+    window.addEventListener('keydown', handleKeys)
+    return () => window.removeEventListener('keydown', handleKeys)
+  }, [keybinds])
+
+  function seek(value: number) {
+    const duration = state.duration > 0 ? state.duration : Number.POSITIVE_INFINITY
+    const clamped = Math.min(Math.max(value, 0), duration)
+    baseRef.current = {
+      ...baseRef.current,
+      position: clamped,
+      at: Date.now(),
+    }
+    setPosition(clamped)
+    send({ type: 'seek', position: clamped })
+  }
+
+  function toggleLock() {
+    setLocked((current) => {
+      const next = !current
+      writeMiniLocked(next)
+      return next
+    })
+  }
+
+  function startDrag(event: ReactMouseEvent<HTMLElement>) {
+    if (locked || event.button !== 0) return
+    const target = event.target
+    if (target instanceof HTMLElement && target.closest('button, input, select, textarea')) return
+    event.preventDefault()
+    void startMiniWindowDrag()
+  }
+
+  function startGripDrag(event: ReactMouseEvent<HTMLButtonElement>) {
+    if (locked || event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    void startMiniWindowDrag()
+  }
+
+  function togglePanel(next: MiniPanel) {
+    setPanel((current) => (current === next ? null : next))
+  }
+
+  async function copyPartyCode() {
+    if (!state.party) return
+    try {
+      await navigator.clipboard.writeText(state.party.code)
+      setCopied(true)
+      if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
+      copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2_000)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  function openPartyInApp() {
+    send({ type: 'openParty' })
+    void showMainWindow()
+  }
+
+  const duration = state.duration > 0 ? state.duration : 0
+  const clampedPosition = duration > 0 ? Math.min(position, duration) : position
+  const progressPercent = duration > 0 ? Math.min(100, (clampedPosition / duration) * 100) : 0
+
+  const queueWindow = useMemo(() => {
+    if (queue.length === 0) return []
+    const start = Math.max(0, (queueIndex < 0 ? 0 : queueIndex) - 20)
+    const end = Math.min(queue.length, start + 160)
+    return queue.slice(start, end).map((song, offset) => ({ song, index: start + offset }))
+  }, [queue, queueIndex])
+
+  const syncedLines = useMemo(
+    () => (lyrics?.syncedLyrics ? parseLrc(lyrics.syncedLyrics) : []),
+    [lyrics],
+  )
+  const plainLines = useMemo(
+    () => (lyrics?.plainLyrics
+      ? lyrics.plainLyrics
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+      : []),
+    [lyrics],
+  )
+  const activeLyricIndex = useMemo(() => {
+    if (syncedLines.length === 0) return -1
+    let index = -1
+    for (let i = 0; i < syncedLines.length; i += 1) {
+      const line = syncedLines[i]
+      if (!line || line.time > clampedPosition + 0.2) break
+      index = i
+    }
+    return index
+  }, [syncedLines, clampedPosition])
+
+  useEffect(() => {
+    const node = lyricsScrollRef.current?.querySelector<HTMLElement>('.mini-lyric--active')
+    node?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  }, [activeLyricIndex])
+
+  return (
+    <div className="mini-player" data-locked={locked ? 'true' : undefined}>
+      <header className="mini-header" onMouseDown={startDrag}>
+        <button
+          className="mini-brand"
+          type="button"
+          onClick={() => void showMainWindow()}
+          title="Open Jesty"
+          aria-label="Open Jesty"
+        >
+          <JestyLogo size={18} />
+        </button>
+        <div className="mini-heading">
+          <strong className="mini-heading__title" title={state.song?.title ?? 'Nothing playing'}>
+            {state.song ? state.song.title : state.authenticated ? 'Nothing playing' : 'Sign in to Jesty'}
+          </strong>
+          <span className="mini-heading__artist">
+            {state.song ? (state.song.artist || 'Unknown artist') : 'Mini player'}
+          </span>
+        </div>
+        <div className="mini-window-actions">
+          <button
+            className="mini-window-button"
+            type="button"
+            aria-label={locked ? 'Unlock position' : 'Lock position'}
+            title={locked ? 'Unlock position' : 'Lock position'}
+            aria-pressed={locked}
+            onClick={toggleLock}
+          >
+            <Icon name="lock" size={13} />
+          </button>
+          <button
+            className="mini-window-button mini-window-button--grip"
+            type="button"
+            aria-label="Drag to move"
+            title={locked ? 'Unlock to move' : 'Drag to move'}
+            disabled={locked}
+            onMouseDown={startGripDrag}
+          >
+            <Icon name="dragHandle" size={13} />
+          </button>
+          <button
+            className="mini-window-button"
+            type="button"
+            aria-label="Hide mini player"
+            title="Hide mini player"
+            onClick={() => void toggleMiniPlayerWindow()}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      </header>
+
+      <div className="mini-now">
+        {state.song ? (
+          <MiniCover songId={state.song.id} accessToken={state.accessToken} />
+        ) : (
+          <span className="mini-cover mini-cover--empty" aria-hidden="true">
+            <Icon name="music" size={22} />
+          </span>
+        )}
+        <div className="mini-now__body">
+          <div className="mini-progress-row">
+            <span className="mini-time">{state.isRadio ? 'Live' : formatTime(clampedPosition)}</span>
+            <input
+              className="mini-progress"
+              type="range"
+              min={0}
+              max={Math.max(1, duration)}
+              step={1}
+              value={duration > 0 ? Math.min(clampedPosition, duration) : 0}
+              disabled={!state.canSeek || duration <= 0}
+              aria-label="Seek"
+              style={{ '--fill': `${progressPercent}%` } as CSSProperties}
+              onChange={(event) => seek(Number(event.currentTarget.value))}
+            />
+            <span className="mini-time">
+              {state.isRadio ? 'Radio' : formatTime(duration)}
+            </span>
+          </div>
+          <div className="mini-controls">
+            <button
+              className="mini-control"
+              type="button"
+              aria-label="Previous track"
+              title="Previous"
+              disabled={!state.canPrevious}
+              onClick={() => send({ type: 'previous' })}
+            >
+              <Icon name="skipPrevious" size={17} />
+            </button>
+            <button
+              className="mini-control mini-control--primary"
+              type="button"
+              aria-label={state.isPlaying ? 'Pause' : 'Play'}
+              title={state.isPlaying ? 'Pause' : 'Play'}
+              disabled={!state.song}
+              onClick={() => send({ type: 'toggle' })}
+            >
+              <Icon name={state.isPlaying ? 'pause' : 'play'} size={18} />
+            </button>
+            <button
+              className="mini-control"
+              type="button"
+              aria-label="Next track"
+              title="Next"
+              disabled={!state.canNext}
+              onClick={() => send({ type: 'next' })}
+            >
+              <Icon name="skipNext" size={17} />
+            </button>
+            <span className="mini-controls__spacer" />
+            <button
+              className={`mini-control${panel === 'queue' ? ' mini-control--active' : ''}`}
+              type="button"
+              aria-label="Queue"
+              title="Queue"
+              aria-pressed={panel === 'queue'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => togglePanel('queue')}
+            >
+              <Icon name="queue" size={16} />
+            </button>
+            <button
+              className={`mini-control${panel === 'lyrics' ? ' mini-control--active' : ''}`}
+              type="button"
+              aria-label="Lyrics"
+              title="Lyrics"
+              aria-pressed={panel === 'lyrics'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => togglePanel('lyrics')}
+            >
+              <Icon name="lyrics" size={16} />
+            </button>
+            <button
+              className={`mini-control${panel === 'party' || state.party ? ' mini-control--active' : ''}`}
+              type="button"
+              aria-label="Listening party"
+              title={state.party ? `Party ${state.party.code}` : 'Start a listening party'}
+              aria-pressed={panel === 'party'}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => togglePanel('party')}
+            >
+              <Icon name="party" size={16} />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {panel && (
+        <section className={`mini-panel mini-panel--${panel}`} aria-label={
+          panel === 'queue' ? 'Queue' : panel === 'lyrics' ? 'Lyrics' : 'Listening party'
+        }>
+          {panel === 'queue' && (
+            <>
+              <div className="mini-panel__head">
+                <strong>Up next</strong>
+                <span className="mini-panel__meta">
+                  {queue.length > 0
+                    ? `${queueName || 'Queue'} · ${queue.length} song${queue.length === 1 ? '' : 's'}`
+                    : 'Queue is empty'}
+                </span>
+              </div>
+              {state.tunerAvailable && (
+                <div className="mini-tuners" role="group" aria-label="Queue type">
+                  {tuners.map((tuner) => (
+                    <button
+                      key={tuner.id}
+                      className={`mini-tuner${state.tuner === tuner.id ? ' mini-tuner--active' : ''}`}
+                      type="button"
+                      aria-pressed={state.tuner === tuner.id}
+                      onClick={() => send({ type: 'setTuner', tuner: tuner.id })}
+                    >
+                      {tuner.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <label className="mini-search">
+                <Icon name="search" size={13} />
+                <input
+                  type="search"
+                  value={search}
+                  placeholder="Search songs to add…"
+                  aria-label="Search songs to add to the queue"
+                  onChange={(event) => {
+                    setSearch(event.target.value)
+                    setResults([])
+                  }}
+                />
+              </label>
+              {search.trim().length > 0 && (
+                <div className="mini-search-results">
+                  {searching && results.length === 0 ? (
+                    <p className="mini-empty">Searching…</p>
+                  ) : results.length === 0 ? (
+                    <p className="mini-empty">No songs found.</p>
+                  ) : results.map((song) => (
+                    <div className="mini-result" key={song.id}>
+                      <span className="mini-result__text" title={searchSongLabel(song)}>
+                        <strong>{song.title}</strong>
+                        <small>{song.artist || 'Unknown artist'}</small>
+                      </span>
+                      <button
+                        className="mini-result__action"
+                        type="button"
+                        title="Play next"
+                        onClick={() => send({ type: 'playNext', songId: song.id })}
+                      >
+                        Next
+                      </button>
+                      <button
+                        className="mini-result__action"
+                        type="button"
+                        title="Add to queue"
+                        onClick={() => send({ type: 'addToQueue', songId: song.id })}
+                      >
+                        + Queue
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="mini-queue-list">
+                {queueWindow.length === 0 ? (
+                  <p className="mini-empty">Search above to add a song to the queue.</p>
+                ) : queueWindow.map(({ song, index }) => (
+                  <div
+                    key={`${song.id}-${index}`}
+                    className={`mini-queue-row${index === queueIndex ? ' mini-queue-row--current' : ''}`}
+                  >
+                    <button
+                      className="mini-queue-row__play"
+                      type="button"
+                      title={`Play ${song.title}`}
+                      onClick={() => send({ type: 'playIndex', index })}
+                    >
+                      <span className="mini-queue-row__index">
+                        {index === queueIndex
+                          ? <Icon name={state.isPlaying ? 'pause' : 'play'} size={12} />
+                          : index + 1}
+                      </span>
+                      <span className="mini-queue-row__text">
+                        <strong>{song.title}</strong>
+                        <small>{song.artist || 'Unknown artist'}</small>
+                      </span>
+                    </button>
+                    {index !== queueIndex && !state.party?.isFollowing && (
+                      <button
+                        className="mini-queue-row__remove"
+                        type="button"
+                        aria-label={`Remove ${song.title} from the queue`}
+                        title="Remove from queue"
+                        onClick={() => send({ type: 'removeQueueItem', index })}
+                      >
+                        <Icon name="close" size={12} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {panel === 'lyrics' && (
+            <>
+              <div className="mini-panel__head">
+                <strong>Lyrics</strong>
+                <span className="mini-panel__meta">
+                  {state.song ? state.song.title : 'Nothing playing'}
+                </span>
+              </div>
+              <div className="mini-lyrics" ref={lyricsScrollRef}>
+                {!state.song ? (
+                  <p className="mini-empty">Play a song to see its lyrics.</p>
+                ) : lyricsLoading ? (
+                  <p className="mini-empty" role="status">Loading lyrics…</p>
+                ) : lyrics?.instrumental ? (
+                  <p className="mini-empty">Instrumental track.</p>
+                ) : lyricsError ? (
+                  <p className="mini-empty">{lyricsError}</p>
+                ) : syncedLines.length > 0 ? (
+                  syncedLines.map((line, index) => (
+                    <p
+                      key={`${line.time}-${index}`}
+                      className={`mini-lyric${index === activeLyricIndex ? ' mini-lyric--active' : ''}`}
+                    >
+                      {line.text || '\u00a0'}
+                    </p>
+                  ))
+                ) : plainLines.length > 0 ? (
+                  plainLines.map((line, index) => (
+                    <p key={`${index}-${line}`} className="mini-lyric mini-lyric--plain">{line}</p>
+                  ))
+                ) : (
+                  <p className="mini-empty">No lyrics available for this song yet.</p>
+                )}
+              </div>
+            </>
+          )}
+
+          {panel === 'party' && (
+            <>
+              <div className="mini-panel__head">
+                <strong>Listening party</strong>
+                <span className="mini-panel__meta">
+                  {state.party
+                    ? state.party.isHost ? 'You host' : `Following ${state.party.hostUsername}`
+                    : 'Quick party'}
+                </span>
+              </div>
+              {state.party ? (
+                <div className="mini-party">
+                  <button
+                    className="mini-party-code"
+                    type="button"
+                    onClick={() => void copyPartyCode()}
+                    title="Copy party code"
+                  >
+                    <span>{state.party.code}</span>
+                    <small>{copied ? 'Copied' : 'Click to copy'}</small>
+                  </button>
+                  <p className="mini-party-meta">
+                    {state.party.memberCount} listener{state.party.memberCount === 1 ? '' : 's'} in the party
+                  </p>
+                  <div className="mini-party-actions">
+                    <button className="mini-party-button" type="button" onClick={openPartyInApp}>
+                      Open in Jesty
+                    </button>
+                    <button
+                      className="mini-party-button mini-party-button--danger"
+                      type="button"
+                      disabled={state.partyBusy}
+                      onClick={() => send({ type: 'leaveParty' })}
+                    >
+                      {state.party.isHost ? 'End party' : 'Leave'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mini-party">
+                  <p className="mini-party-meta">
+                    Start a listening party and friends follow your player with a code.
+                  </p>
+                  <div className="mini-party-actions">
+                    <button
+                      className="mini-party-button mini-party-button--primary"
+                      type="button"
+                      disabled={state.partyBusy || !state.authenticated}
+                      onClick={() => send({ type: 'startParty' })}
+                    >
+                      {state.partyBusy ? 'Starting…' : 'Start party'}
+                    </button>
+                    <button className="mini-party-button" type="button" onClick={openPartyInApp}>
+                      Open in Jesty
+                    </button>
+                  </div>
+                  <div className="mini-party-join">
+                    <input
+                      type="text"
+                      value={partyCode}
+                      maxLength={12}
+                      placeholder="Party code"
+                      aria-label="Party code"
+                      onChange={(event) => {
+                        setPartyCode(event.target.value
+                          .toUpperCase()
+                          .replace(/[^A-Z0-9]/g, '')
+                          .slice(0, 12))
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && partyCode.trim().length >= 4) {
+                          send({ type: 'joinParty', code: partyCode.trim() })
+                        }
+                      }}
+                    />
+                    <button
+                      className="mini-party-button"
+                      type="button"
+                      disabled={state.partyBusy || partyCode.trim().length < 4}
+                      onClick={() => send({ type: 'joinParty', code: partyCode.trim() })}
+                    >
+                      Join
+                    </button>
+                  </div>
+                </div>
+              )}
+              {state.partyNotice && <p className="mini-party-note">{state.partyNotice}</p>}
+              {state.partyError && <p className="mini-party-error" role="alert">{state.partyError}</p>}
+            </>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}

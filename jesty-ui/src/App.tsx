@@ -1780,14 +1780,17 @@ function LibraryScreen({
 
   function changeVolume(direction: 1 | -1) {
     setVolume((current) => {
-      const step = 0.05
+      const step = 2
+      const currentPercent = Math.round(current * 100)
       if (direction > 0) {
-        const base = current === 0 ? Math.min(volumeBeforeMute.current || 0, 0.95) : current
-        const next = Math.min(1, Math.round((base + step) * 100) / 100)
+        const basePercent = current === 0
+          ? Math.min(Math.round((volumeBeforeMute.current || 0) * 100), 95)
+          : currentPercent
+        const next = Math.min(100, basePercent + step) / 100
         if (next > 0) volumeBeforeMute.current = next
         return next
       }
-      const next = Math.max(0, Math.round((current - step) * 100) / 100)
+      const next = Math.max(0, currentPercent - step) / 100
       if (current > 0 && next === 0) volumeBeforeMute.current = current
       return next
     })
@@ -4199,6 +4202,11 @@ function LibraryScreen({
           isFollowing: partyFollowing,
           hostUsername: partySession.party.hostUsername,
           memberCount: partySession.party.members.length,
+          members: partySession.party.members.map((member) => ({
+            username: member.username,
+            isHost: member.isHost,
+            isYou: member.userId === tokens.userId,
+          })),
         }
       : null,
     partyBusy: partySession.busy,

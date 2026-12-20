@@ -274,6 +274,7 @@ export function useMiniPlayerHost(input: MiniPlayerHostInput): void {
     input.party?.isFollowing,
     input.party?.hostUsername,
     input.party?.memberCount,
+    input.party?.members.length,
     input.partyBusy,
     input.partyError,
     input.partyNotice,

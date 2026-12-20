@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +18,6 @@ import {
   emptyMiniPlaybackState,
   MINI_COLLAPSED_HEIGHT,
   MINI_PANEL_HEIGHT,
-  MINI_VOLUME_HEIGHT,
   MINI_WIDTH,
   miniPlayerChannelName,
   readMiniLocked,
@@ -35,7 +35,7 @@ import {
 } from './miniPlayerBridge'
 import './MiniPlayer.css'
 
-type MiniPanel = 'queue' | 'lyrics' | 'party' | 'volume' | null
+type MiniPanel = 'queue' | 'lyrics' | 'party' | null
 
 const tuners: Array<{ id: MiniQueueTuner; label: string }> = [
   { id: 'all', label: 'All' },
@@ -126,6 +126,7 @@ export default function MiniPlayer() {
   const [queueIndex, setQueueIndex] = useState(-1)
   const [queueName, setQueueName] = useState('')
   const [panel, setPanel] = useState<MiniPanel>(null)
+  const [volumeOpen, setVolumeOpen] = useState(false)
   const [locked, setLocked] = useState(readMiniLocked)
   const [position, setPosition] = useState(0)
   const [search, setSearch] = useState('')
@@ -145,6 +146,9 @@ export default function MiniPlayer() {
   const searchRequestRef = useRef(0)
   const copiedTimerRef = useRef<number | null>(null)
   const lyricsScrollRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const nowRef = useRef<HTMLDivElement>(null)
+  const panelContentRef = useRef<HTMLDivElement>(null)
   const baseRef = useRef({
     position: 0,
     at: Date.now(),
@@ -262,11 +266,52 @@ export default function MiniPlayer() {
   }, [])
 
   useEffect(() => {
-    const height = panel === 'volume'
-      ? MINI_VOLUME_HEIGHT
-      : panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT
-    void resizeMiniPlayer(MINI_WIDTH, height)
+    if (panel === 'party') return
+    void resizeMiniPlayer(MINI_WIDTH, panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT)
   }, [panel])
+
+  // The party panel grows with its content instead of always reserving the
+  // tall queue/lyrics height; its member list caps and scrolls inside it.
+  useLayoutEffect(() => {
+    if (panel !== 'party') return
+    const measure = () => {
+      const content = panelContentRef.current
+      if (!content) return
+      const children = Array.from(content.children) as HTMLElement[]
+      const contentHeight = children.reduce(
+        (total, child) => total + child.getBoundingClientRect().height,
+        0,
+      ) + 8 * Math.max(0, children.length - 1)
+      const chromeHeight = (headerRef.current?.offsetHeight ?? 28)
+        + (nowRef.current?.offsetHeight ?? 90)
+      const desired = Math.min(
+        MINI_PANEL_HEIGHT,
+        Math.max(MINI_COLLAPSED_HEIGHT + 60, Math.ceil(chromeHeight + 1 + 20 + contentHeight) + 2),
+      )
+      void resizeMiniPlayer(MINI_WIDTH, desired)
+    }
+    measure()
+    const timer = window.setTimeout(measure, 0)
+    return () => window.clearTimeout(timer)
+  }, [
+    panel,
+    state.party?.code,
+    state.party?.members.length,
+    state.partyBusy,
+    state.partyError,
+    state.partyNotice,
+  ])
+
+  useEffect(() => {
+    if (!volumeOpen) return
+    function onPointerDown(event: PointerEvent) {
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target?.closest('.mini-volume-popover, .mini-control--volume')) return
+      setVolumeOpen(false)
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    return () => window.removeEventListener('pointerdown', onPointerDown)
+  }, [volumeOpen])
 
   useEffect(() => {
     if (panel !== 'lyrics') return
@@ -377,6 +422,7 @@ export default function MiniPlayer() {
   }
 
   function togglePanel(next: MiniPanel) {
+    setVolumeOpen(false)
     setPanel((current) => (current === next ? null : next))
   }
 
@@ -439,7 +485,7 @@ export default function MiniPlayer() {
 
   return (
     <div className="mini-player" data-locked={locked ? 'true' : undefined}>
-      <header className="mini-header" onMouseDown={startDrag}>
+      <header className="mini-header" ref={headerRef} onMouseDown={startDrag}>
         <button
           className="mini-brand"
           type="button"
@@ -472,7 +518,7 @@ export default function MiniPlayer() {
         </div>
       </header>
 
-      <div className="mini-now">
+      <div className="mini-now" ref={nowRef}>
         {state.song ? (
           <MiniCover songId={state.song.id} accessToken={state.accessToken} />
         ) : (
@@ -523,16 +569,36 @@ export default function MiniPlayer() {
           <div className="mini-controls">
             <div className="mini-controls__side mini-controls__side--left">
               <button
-                className={`mini-control${panel === 'volume' ? ' mini-control--active' : ''}`}
+                className={`mini-control mini-control--volume${volumeOpen ? ' mini-control--active' : ''}`}
                 type="button"
                 aria-label="Volume"
                 title={state.volume === 0 ? 'Muted' : `Volume ${Math.round(state.volume * 100)}%`}
-                aria-pressed={panel === 'volume'}
+                aria-expanded={volumeOpen}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => togglePanel('volume')}
+                onClick={() => {
+                  setPanel(null)
+                  setVolumeOpen((current) => !current)
+                }}
               >
                 <Icon name={state.volume === 0 ? 'volumeMute' : 'volume'} size={16} />
               </button>
+              {volumeOpen && (
+                <div className="mini-volume-popover" role="group" aria-label="Volume control">
+                  <input
+                    className="mini-volume-slider mini-volume-slider--vertical"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={state.volume}
+                    aria-label="Volume"
+                    style={{ '--fill': `${state.volume * 100}%` } as CSSProperties}
+                    onChange={(event) => send(
+                      { type: 'setVolume', volume: Number(event.currentTarget.value) },
+                    )}
+                  />
+                </div>
+              )}
               <button
                 className={`mini-control${panel === 'party' || state.party ? ' mini-control--active' : ''}`}
                 type="button"
@@ -609,10 +675,9 @@ export default function MiniPlayer() {
         <section className={`mini-panel mini-panel--${panel}`} aria-label={
           panel === 'queue'
             ? 'Queue'
-            : panel === 'lyrics'
-              ? 'Lyrics'
-              : panel === 'party' ? 'Listening party' : 'Volume'
+            : panel === 'lyrics' ? 'Lyrics' : 'Listening party'
         }>
+          <div className="mini-panel__content" ref={panelContentRef}>
           {panel === 'queue' && (
             <>
               <div className="mini-panel__head">
@@ -763,41 +828,6 @@ export default function MiniPlayer() {
             </>
           )}
 
-          {panel === 'volume' && (
-            <>
-              <div className="mini-panel__head">
-                <strong>Volume</strong>
-                <span className="mini-panel__meta">
-                  {state.volume === 0 ? 'Muted' : `${Math.round(state.volume * 100)}%`}
-                </span>
-              </div>
-              <div className="mini-volume">
-                <button
-                  className="mini-control"
-                  type="button"
-                  aria-label={state.volume === 0 ? 'Unmute' : 'Mute'}
-                  title={state.volume === 0 ? 'Unmute' : 'Mute'}
-                  onClick={() => send({ type: 'toggleMute' })}
-                >
-                  <Icon name={state.volume === 0 ? 'volumeMute' : 'volume'} size={17} />
-                </button>
-                <input
-                  className="mini-volume-slider"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={state.volume}
-                  aria-label="Volume"
-                  style={{ '--fill': `${state.volume * 100}%` } as CSSProperties}
-                  onChange={(event) => send(
-                    { type: 'setVolume', volume: Number(event.currentTarget.value) },
-                  )}
-                />
-              </div>
-            </>
-          )}
-
           {panel === 'party' && (
             <>
               <div className="mini-panel__head">
@@ -822,6 +852,19 @@ export default function MiniPlayer() {
                   <p className="mini-party-meta">
                     {state.party.memberCount} listener{state.party.memberCount === 1 ? '' : 's'} in the party
                   </p>
+                  {state.party.members.length > 0 && (
+                    <ul className="mini-party-members" aria-label="Party members">
+                      {state.party.members.map((member, index) => (
+                        <li key={`${member.username}-${index}`} className="mini-party-member">
+                          <span className="mini-party-member__name">{member.username}</span>
+                          {member.isHost && <span className="mini-party-badge">Host</span>}
+                          {member.isYou && (
+                            <span className="mini-party-badge mini-party-badge--you">You</span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   <div className="mini-party-actions">
                     <button className="mini-party-button" type="button" onClick={openPartyInApp}>
                       Open in Jesty
@@ -888,6 +931,7 @@ export default function MiniPlayer() {
               {state.partyError && <p className="mini-party-error" role="alert">{state.partyError}</p>}
             </>
           )}
+          </div>
         </section>
       )}
     </div>

@@ -6,9 +6,8 @@ export const miniPlayerChannelName = 'jesty-mini-player'
 export const miniLockedKey = 'jesty-mini-locked'
 
 export const MINI_WIDTH = 380
-export const MINI_COLLAPSED_HEIGHT = 126
+export const MINI_COLLAPSED_HEIGHT = 118
 export const MINI_PANEL_HEIGHT = 560
-export const MINI_VOLUME_HEIGHT = 212
 
 export type MiniQueueTuner = 'all' | 'similar' | 'same' | 'familiar' | 'discover'
 
@@ -26,12 +25,19 @@ export interface MiniLyricsPayload {
   instrumental: boolean
 }
 
+export interface MiniPartyMember {
+  username: string
+  isHost: boolean
+  isYou: boolean
+}
+
 export interface MiniPartyState {
   code: string
   isHost: boolean
   isFollowing: boolean
   hostUsername: string
   memberCount: number
+  members: MiniPartyMember[]
 }
 
 export interface MiniPlaybackState {

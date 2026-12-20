@@ -48,6 +48,9 @@ function emit(state: Partial<MiniPlaybackState>) {
           canPrevious: true,
           canNext: true,
           canSeek: true,
+          liked: false,
+          canLike: true,
+          volume: 0.8,
           tuner: 'all',
           tunerAvailable: true,
           party: null,
@@ -92,6 +95,15 @@ describe('MiniPlayer', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Previous track' }))
     expect(channel?.sent).toContainEqual({ type: 'previous' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Like song' }))
+    expect(channel?.sent).toContainEqual({ type: 'like' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Volume' }))
+    fireEvent.change(screen.getByRole('slider', { name: 'Volume' }), {
+      target: { value: '0.3' },
+    })
+    expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 0.3 })
   })
 
   it('shows the queue panel with the tuner and search commands', () => {

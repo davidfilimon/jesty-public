@@ -15,7 +15,7 @@ use tauri::{
 };
 
 const MINI_WIDTH: f64 = 380.0;
-const MINI_HEIGHT: f64 = 136.0;
+const MINI_HEIGHT: f64 = 132.0;
 const MINI_MIN_WIDTH: f64 = 320.0;
 const MINI_MAX_WIDTH: f64 = 600.0;
 const MINI_MIN_HEIGHT: f64 = 120.0;

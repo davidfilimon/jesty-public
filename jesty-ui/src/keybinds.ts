@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 
-export type KeybindAction = 'playPause' | 'previous' | 'next' | 'toggleMiniPlayer'
+export type KeybindAction =
+  | 'playPause'
+  | 'previous'
+  | 'next'
+  | 'toggleMiniPlayer'
+  | 'volumeUp'
+  | 'volumeDown'
 
 export interface KeybindSettings {
   /** KeyboardEvent.code for the action, or null when disabled. */
@@ -8,6 +14,8 @@ export interface KeybindSettings {
   previous: string | null
   next: string | null
   toggleMiniPlayer: string | null
+  volumeUp: string | null
+  volumeDown: string | null
 }
 
 export const keybindActions: ReadonlyArray<{ id: KeybindAction; label: string }> = [
@@ -15,6 +23,8 @@ export const keybindActions: ReadonlyArray<{ id: KeybindAction; label: string }>
   { id: 'previous', label: 'Previous track' },
   { id: 'next', label: 'Next track' },
   { id: 'toggleMiniPlayer', label: 'Show / hide mini player' },
+  { id: 'volumeUp', label: 'Volume up' },
+  { id: 'volumeDown', label: 'Volume down' },
 ]
 
 const storageKey = 'jesty-keybinds'
@@ -26,6 +36,8 @@ export const defaultKeybindSettings: KeybindSettings = {
   previous: 'F7',
   next: 'F9',
   toggleMiniPlayer: 'F6',
+  volumeUp: 'F11',
+  volumeDown: 'F10',
 }
 
 const normalizeBinding = (value: unknown, fallback: string | null): string | null => {
@@ -50,6 +62,12 @@ export function normalizeKeybindSettings(value: unknown): KeybindSettings {
     toggleMiniPlayer: raw.toggleMiniPlayer === undefined
       ? defaultKeybindSettings.toggleMiniPlayer
       : normalizeBinding(raw.toggleMiniPlayer, defaultKeybindSettings.toggleMiniPlayer),
+    volumeUp: raw.volumeUp === undefined
+      ? defaultKeybindSettings.volumeUp
+      : normalizeBinding(raw.volumeUp, defaultKeybindSettings.volumeUp),
+    volumeDown: raw.volumeDown === undefined
+      ? defaultKeybindSettings.volumeDown
+      : normalizeBinding(raw.volumeDown, defaultKeybindSettings.volumeDown),
   }
 }
 

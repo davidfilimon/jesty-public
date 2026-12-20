@@ -1777,6 +1777,21 @@ function LibraryScreen({
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(readVolume)
   const volumeBeforeMute = useRef(1)
+
+  function changeVolume(direction: 1 | -1) {
+    setVolume((current) => {
+      const step = 0.05
+      if (direction > 0) {
+        const base = current === 0 ? Math.min(volumeBeforeMute.current || 0, 0.95) : current
+        const next = Math.min(1, Math.round((base + step) * 100) / 100)
+        if (next > 0) volumeBeforeMute.current = next
+        return next
+      }
+      const next = Math.max(0, Math.round((current - step) * 100) / 100)
+      if (current > 0 && next === 0) volumeBeforeMute.current = current
+      return next
+    })
+  }
   const [devices, setDevices] = useState<DevicesResponse | null>(null)
   const [devicesOpen, setDevicesOpen] = useState(false)
   const isPlayingRef = useRef(isPlaying)
@@ -3800,7 +3815,7 @@ function LibraryScreen({
     if (!desktopShell) return
 
     function handleKeybind(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat) return
+      if (event.defaultPrevented) return
       if (event.ctrlKey || event.metaKey || event.altKey) return
       const target = event.target
       if (target instanceof HTMLElement) {
@@ -3810,6 +3825,19 @@ function LibraryScreen({
 
       const code = event.code
       if (!code) return
+      // Volume keys repeat while held, unlike transport keys which would skip
+      // through the whole queue on a long press.
+      if (keybindSettings.volumeUp && code === keybindSettings.volumeUp) {
+        event.preventDefault()
+        changeVolume(1)
+        return
+      }
+      if (keybindSettings.volumeDown && code === keybindSettings.volumeDown) {
+        event.preventDefault()
+        changeVolume(-1)
+        return
+      }
+      if (event.repeat) return
       if (keybindSettings.toggleMiniPlayer && code === keybindSettings.toggleMiniPlayer) {
         event.preventDefault()
         void toggleMiniPlayerWindow()
@@ -4156,6 +4184,8 @@ function LibraryScreen({
     isRadio,
     isPlaying,
     duration: Number.isFinite(duration) && duration > 0 ? duration : 0,
+    liked: currentLiked,
+    volume,
     getPosition: () => audioRef.current?.currentTime ?? 0,
     queue: playbackQueue,
     queueIndex: playbackQueueIndex,
@@ -4231,6 +4261,17 @@ function LibraryScreen({
           return
         }
         seekActiveAudio(position)
+      },
+      toggleLike: () => {
+        if (currentSong && !isRadio) onToggleLike(currentSong)
+      },
+      setVolume: (nextVolume) => setVolume(Math.min(1, Math.max(0, nextVolume))),
+      volumeUp: () => changeVolume(1),
+      volumeDown: () => changeVolume(-1),
+      toggleMute: () => {
+        const next = volume === 0 ? (volumeBeforeMute.current || 0.7) : 0
+        if (volume > 0) volumeBeforeMute.current = volume
+        setVolume(next)
       },
       playIndex: (index) => partyPlayQueueIndex(index),
       playNext: (song) => changePartyQueue(song, 'next'),

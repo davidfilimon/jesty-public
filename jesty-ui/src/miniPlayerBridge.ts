@@ -6,8 +6,9 @@ export const miniPlayerChannelName = 'jesty-mini-player'
 export const miniLockedKey = 'jesty-mini-locked'
 
 export const MINI_WIDTH = 380
-export const MINI_COLLAPSED_HEIGHT = 136
+export const MINI_COLLAPSED_HEIGHT = 132
 export const MINI_PANEL_HEIGHT = 560
+export const MINI_VOLUME_HEIGHT = 212
 
 export type MiniQueueTuner = 'all' | 'similar' | 'same' | 'familiar' | 'discover'
 
@@ -45,6 +46,9 @@ export interface MiniPlaybackState {
   canPrevious: boolean
   canNext: boolean
   canSeek: boolean
+  liked: boolean
+  canLike: boolean
+  volume: number
   tuner: MiniQueueTuner
   tunerAvailable: boolean
   party: MiniPartyState | null
@@ -65,6 +69,9 @@ export const emptyMiniPlaybackState: MiniPlaybackState = {
   canPrevious: false,
   canNext: false,
   canSeek: false,
+  liked: false,
+  canLike: false,
+  volume: 1,
   tuner: 'all',
   tunerAvailable: false,
   party: null,
@@ -89,6 +96,11 @@ export type MiniToHostMessage =
   | { type: 'next' }
   | { type: 'previous' }
   | { type: 'seek'; position: number }
+  | { type: 'like' }
+  | { type: 'setVolume'; volume: number }
+  | { type: 'volumeUp' }
+  | { type: 'volumeDown' }
+  | { type: 'toggleMute' }
   | { type: 'playIndex'; index: number }
   | { type: 'playNext'; songId: string }
   | { type: 'addToQueue'; songId: string }

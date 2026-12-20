@@ -20,6 +20,11 @@ export interface MiniPlayerActions {
   previous: () => void
   next: () => void
   seek: (position: number) => void
+  toggleLike: () => void
+  setVolume: (volume: number) => void
+  volumeUp: () => void
+  volumeDown: () => void
+  toggleMute: () => void
   playIndex: (index: number) => void
   playNext: (song: Song) => void
   addToQueue: (song: Song) => void
@@ -38,6 +43,8 @@ export interface MiniPlayerHostInput {
   isRadio: boolean
   isPlaying: boolean
   duration: number
+  liked: boolean
+  volume: number
   getPosition: () => number
   queue: Song[]
   queueIndex: number
@@ -78,6 +85,9 @@ function snapshot(input: MiniPlayerHostInput): MiniPlaybackState {
     canPrevious: hasTrack,
     canNext: hasTrack,
     canSeek: hasTrack && duration > 0,
+    liked: hasTrack && input.liked,
+    canLike: hasTrack,
+    volume: Number.isFinite(input.volume) ? Math.min(1, Math.max(0, input.volume)) : 1,
     tuner: input.tuner,
     tunerAvailable: input.tunerAvailable,
     party: input.party,
@@ -139,6 +149,23 @@ export function useMiniPlayerHost(input: MiniPlayerHostInput): void {
           if (Number.isFinite(message.position)) {
             current.actions.seek(Math.max(0, message.position))
           }
+          break
+        case 'like':
+          current.actions.toggleLike()
+          break
+        case 'setVolume':
+          if (Number.isFinite(message.volume)) {
+            current.actions.setVolume(Math.min(1, Math.max(0, message.volume)))
+          }
+          break
+        case 'volumeUp':
+          current.actions.volumeUp()
+          break
+        case 'volumeDown':
+          current.actions.volumeDown()
+          break
+        case 'toggleMute':
+          current.actions.toggleMute()
           break
         case 'playIndex':
           current.actions.playIndex(message.index)
@@ -237,6 +264,8 @@ export function useMiniPlayerHost(input: MiniPlayerHostInput): void {
     input.isRadio,
     input.isPlaying,
     input.duration,
+    input.liked,
+    input.volume,
     input.queueName,
     input.tuner,
     input.tunerAvailable,

@@ -117,7 +117,8 @@ export function KeybindSettingsCard() {
           Defaults: {keybindLabel(defaultKeybindSettings.previous)} previous,{' '}
           {keybindLabel(defaultKeybindSettings.playPause)} play/pause,{' '}
           {keybindLabel(defaultKeybindSettings.next)} next,{' '}
-          {keybindLabel(defaultKeybindSettings.toggleMiniPlayer)} mini player
+          {keybindLabel(defaultKeybindSettings.toggleMiniPlayer)} mini player,{' '}
+          {keybindLabel(defaultKeybindSettings.volumeDown)}/{keybindLabel(defaultKeybindSettings.volumeUp)} volume
         </span>
       </div>
     </section>

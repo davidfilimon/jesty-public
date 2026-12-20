@@ -17,6 +17,7 @@ import {
   emptyMiniPlaybackState,
   MINI_COLLAPSED_HEIGHT,
   MINI_PANEL_HEIGHT,
+  MINI_VOLUME_HEIGHT,
   MINI_WIDTH,
   miniPlayerChannelName,
   readMiniLocked,
@@ -34,7 +35,7 @@ import {
 } from './miniPlayerBridge'
 import './MiniPlayer.css'
 
-type MiniPanel = 'queue' | 'lyrics' | 'party' | null
+type MiniPanel = 'queue' | 'lyrics' | 'party' | 'volume' | null
 
 const tuners: Array<{ id: MiniQueueTuner; label: string }> = [
   { id: 'all', label: 'All' },
@@ -261,7 +262,10 @@ export default function MiniPlayer() {
   }, [])
 
   useEffect(() => {
-    void resizeMiniPlayer(MINI_WIDTH, panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT)
+    const height = panel === 'volume'
+      ? MINI_VOLUME_HEIGHT
+      : panel ? MINI_PANEL_HEIGHT : MINI_COLLAPSED_HEIGHT
+    void resizeMiniPlayer(MINI_WIDTH, height)
   }, [panel])
 
   useEffect(() => {
@@ -300,7 +304,7 @@ export default function MiniPlayer() {
 
   useEffect(() => {
     function handleKeys(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat) return
+      if (event.defaultPrevented) return
       if (event.ctrlKey || event.metaKey || event.altKey) return
       const target = event.target
       if (target instanceof HTMLElement) {
@@ -309,6 +313,17 @@ export default function MiniPlayer() {
       }
       const code = event.code
       if (!code) return
+      if (keybinds.volumeUp && code === keybinds.volumeUp) {
+        event.preventDefault()
+        send({ type: 'volumeUp' })
+        return
+      }
+      if (keybinds.volumeDown && code === keybinds.volumeDown) {
+        event.preventDefault()
+        send({ type: 'volumeDown' })
+        return
+      }
+      if (event.repeat) return
       if (keybinds.toggleMiniPlayer && code === keybinds.toggleMiniPlayer) {
         event.preventDefault()
         void toggleMiniPlayerWindow()
@@ -467,12 +482,25 @@ export default function MiniPlayer() {
         )}
         <div className="mini-now__body">
           <div className="mini-now__meta">
-            <strong className="mini-now__title" title={state.song?.title ?? 'Nothing playing'}>
-              {state.song ? state.song.title : state.authenticated ? 'Nothing playing' : 'Sign in to Jesty'}
-            </strong>
-            <span className="mini-now__artist">
-              {state.song ? (state.song.artist || 'Unknown artist') : 'Mini player'}
+            <span className="mini-now__meta-text">
+              <strong className="mini-now__title" title={state.song?.title ?? 'Nothing playing'}>
+                {state.song ? state.song.title : state.authenticated ? 'Nothing playing' : 'Sign in to Jesty'}
+              </strong>
+              <span className="mini-now__artist">
+                {state.song ? (state.song.artist || 'Unknown artist') : 'Mini player'}
+              </span>
             </span>
+            <button
+              className={`mini-like${state.liked ? ' mini-like--active' : ''}`}
+              type="button"
+              aria-label={state.liked ? 'Unlike song' : 'Like song'}
+              title={state.liked ? 'Unlike' : 'Like'}
+              aria-pressed={state.liked}
+              disabled={!state.canLike}
+              onClick={() => send({ type: 'like' })}
+            >
+              <Icon name="heart" size={15} />
+            </button>
           </div>
           <div className="mini-progress-row">
             <span className="mini-time">{state.isRadio ? 'Live' : formatTime(clampedPosition)}</span>
@@ -493,77 +521,97 @@ export default function MiniPlayer() {
             </span>
           </div>
           <div className="mini-controls">
-            <button
-              className="mini-control"
-              type="button"
-              aria-label="Previous track"
-              title="Previous"
-              disabled={!state.canPrevious}
-              onClick={() => send({ type: 'previous' })}
-            >
-              <Icon name="skipPrevious" size={17} />
-            </button>
-            <button
-              className="mini-control mini-control--primary"
-              type="button"
-              aria-label={state.isPlaying ? 'Pause' : 'Play'}
-              title={state.isPlaying ? 'Pause' : 'Play'}
-              disabled={!state.song}
-              onClick={() => send({ type: 'toggle' })}
-            >
-              <Icon name={state.isPlaying ? 'pause' : 'play'} size={18} />
-            </button>
-            <button
-              className="mini-control"
-              type="button"
-              aria-label="Next track"
-              title="Next"
-              disabled={!state.canNext}
-              onClick={() => send({ type: 'next' })}
-            >
-              <Icon name="skipNext" size={17} />
-            </button>
-            <span className="mini-controls__spacer" />
-            <button
-              className={`mini-control${panel === 'queue' ? ' mini-control--active' : ''}`}
-              type="button"
-              aria-label="Queue"
-              title="Queue"
-              aria-pressed={panel === 'queue'}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => togglePanel('queue')}
-            >
-              <Icon name="queue" size={16} />
-            </button>
-            <button
-              className={`mini-control${panel === 'lyrics' ? ' mini-control--active' : ''}`}
-              type="button"
-              aria-label="Lyrics"
-              title="Lyrics"
-              aria-pressed={panel === 'lyrics'}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => togglePanel('lyrics')}
-            >
-              <Icon name="lyrics" size={16} />
-            </button>
-            <button
-              className={`mini-control${panel === 'party' || state.party ? ' mini-control--active' : ''}`}
-              type="button"
-              aria-label="Listening party"
-              title={state.party ? `Party ${state.party.code}` : 'Start a listening party'}
-              aria-pressed={panel === 'party'}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => togglePanel('party')}
-            >
-              <Icon name="party" size={16} />
-            </button>
+            <div className="mini-controls__side mini-controls__side--left">
+              <button
+                className={`mini-control${panel === 'volume' ? ' mini-control--active' : ''}`}
+                type="button"
+                aria-label="Volume"
+                title={state.volume === 0 ? 'Muted' : `Volume ${Math.round(state.volume * 100)}%`}
+                aria-pressed={panel === 'volume'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => togglePanel('volume')}
+              >
+                <Icon name={state.volume === 0 ? 'volumeMute' : 'volume'} size={16} />
+              </button>
+            </div>
+            <div className="mini-controls__transport">
+              <button
+                className="mini-control"
+                type="button"
+                aria-label="Previous track"
+                title="Previous"
+                disabled={!state.canPrevious}
+                onClick={() => send({ type: 'previous' })}
+              >
+                <Icon name="skipPrevious" size={16} />
+              </button>
+              <button
+                className="mini-control mini-control--primary"
+                type="button"
+                aria-label={state.isPlaying ? 'Pause' : 'Play'}
+                title={state.isPlaying ? 'Pause' : 'Play'}
+                disabled={!state.song}
+                onClick={() => send({ type: 'toggle' })}
+              >
+                <Icon name={state.isPlaying ? 'pause' : 'play'} size={17} />
+              </button>
+              <button
+                className="mini-control"
+                type="button"
+                aria-label="Next track"
+                title="Next"
+                disabled={!state.canNext}
+                onClick={() => send({ type: 'next' })}
+              >
+                <Icon name="skipNext" size={16} />
+              </button>
+            </div>
+            <div className="mini-controls__side mini-controls__side--right">
+              <button
+                className={`mini-control${panel === 'queue' ? ' mini-control--active' : ''}`}
+                type="button"
+                aria-label="Queue"
+                title="Queue"
+                aria-pressed={panel === 'queue'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => togglePanel('queue')}
+              >
+                <Icon name="queue" size={15} />
+              </button>
+              <button
+                className={`mini-control${panel === 'lyrics' ? ' mini-control--active' : ''}`}
+                type="button"
+                aria-label="Lyrics"
+                title="Lyrics"
+                aria-pressed={panel === 'lyrics'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => togglePanel('lyrics')}
+              >
+                <Icon name="lyrics" size={15} />
+              </button>
+              <button
+                className={`mini-control${panel === 'party' || state.party ? ' mini-control--active' : ''}`}
+                type="button"
+                aria-label="Listening party"
+                title={state.party ? `Party ${state.party.code}` : 'Start a listening party'}
+                aria-pressed={panel === 'party'}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => togglePanel('party')}
+              >
+                <Icon name="party" size={15} />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       {panel && (
         <section className={`mini-panel mini-panel--${panel}`} aria-label={
-          panel === 'queue' ? 'Queue' : panel === 'lyrics' ? 'Lyrics' : 'Listening party'
+          panel === 'queue'
+            ? 'Queue'
+            : panel === 'lyrics'
+              ? 'Lyrics'
+              : panel === 'party' ? 'Listening party' : 'Volume'
         }>
           {panel === 'queue' && (
             <>
@@ -711,6 +759,41 @@ export default function MiniPlayer() {
                 ) : (
                   <p className="mini-empty">No lyrics available for this song yet.</p>
                 )}
+              </div>
+            </>
+          )}
+
+          {panel === 'volume' && (
+            <>
+              <div className="mini-panel__head">
+                <strong>Volume</strong>
+                <span className="mini-panel__meta">
+                  {state.volume === 0 ? 'Muted' : `${Math.round(state.volume * 100)}%`}
+                </span>
+              </div>
+              <div className="mini-volume">
+                <button
+                  className="mini-control"
+                  type="button"
+                  aria-label={state.volume === 0 ? 'Unmute' : 'Mute'}
+                  title={state.volume === 0 ? 'Unmute' : 'Mute'}
+                  onClick={() => send({ type: 'toggleMute' })}
+                >
+                  <Icon name={state.volume === 0 ? 'volumeMute' : 'volume'} size={17} />
+                </button>
+                <input
+                  className="mini-volume-slider"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={state.volume}
+                  aria-label="Volume"
+                  style={{ '--fill': `${state.volume * 100}%` } as CSSProperties}
+                  onChange={(event) => send(
+                    { type: 'setVolume', volume: Number(event.currentTarget.value) },
+                  )}
+                />
               </div>
             </>
           )}

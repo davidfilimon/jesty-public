@@ -17,13 +17,13 @@ describe('EqualizerCard', () => {
     expect(screen.getByRole('heading', { name: 'Equalizer' })).toBeTruthy()
     const toggle = screen.getByLabelText('Enable equalizer') as HTMLInputElement
     expect(toggle.checked).toBe(false)
-    expect((screen.getByLabelText('1 kHz') as HTMLInputElement).disabled).toBe(true)
+    expect((screen.getByLabelText(/High mids/) as HTMLInputElement).disabled).toBe(true)
     expect((screen.getByRole('combobox', { name: 'Equalizer preset' }) as HTMLButtonElement).disabled)
       .toBe(true)
 
     fireEvent.click(toggle)
     expect(readEqualizerSettings().enabled).toBe(true)
-    expect((screen.getByLabelText('1 kHz') as HTMLInputElement).disabled).toBe(false)
+    expect((screen.getByLabelText(/High mids/) as HTMLInputElement).disabled).toBe(false)
     expect((screen.getByRole('combobox', { name: 'Equalizer preset' }) as HTMLButtonElement).disabled)
       .toBe(false)
   })
@@ -52,7 +52,7 @@ describe('EqualizerCard', () => {
     })
     render(<EqualizerCard />)
 
-    fireEvent.change(screen.getByLabelText('1 kHz'), { target: { value: '4' } })
+    fireEvent.change(screen.getByLabelText(/High mids/), { target: { value: '4' } })
     let settings = readEqualizerSettings()
     expect(settings.preset).toBe('custom')
     expect(settings.gains[5]).toBe(4)

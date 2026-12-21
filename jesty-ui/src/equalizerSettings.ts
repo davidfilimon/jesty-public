@@ -9,16 +9,37 @@ export const EQ_PREAMP_MIN = -12
 
 export interface EqualizerBand {
   frequency: number
+  /** What this band controls, shown in place of a bare frequency number. */
   label: string
+  /** Technical frequency, kept as a quiet secondary hint. */
+  frequencyLabel: string
   index: number
 }
+
+const bandNames: readonly string[] = [
+  'Sub-bass',
+  'Bass',
+  'Upper bass',
+  'Low mids',
+  'Mids',
+  'High mids',
+  'Presence',
+  'Clarity',
+  'Brilliance',
+  'Air',
+]
 
 function frequencyLabel(frequency: number): string {
   return frequency >= 1000 ? `${frequency / 1000} kHz` : `${frequency} Hz`
 }
 
 export const EQ_BANDS: readonly EqualizerBand[] = EQ_BAND_FREQUENCIES.map(
-  (frequency, index) => ({ frequency, label: frequencyLabel(frequency), index }),
+  (frequency, index) => ({
+    frequency,
+    label: bandNames[index] ?? frequencyLabel(frequency),
+    frequencyLabel: frequencyLabel(frequency),
+    index,
+  }),
 )
 
 export type EqualizerPresetId =

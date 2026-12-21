@@ -28,6 +28,10 @@ describe('equalizerSettings', () => {
 
   it('exposes ten labelled bands and valid presets', () => {
     expect(EQ_BANDS.map((band) => band.label)).toEqual([
+      'Sub-bass', 'Bass', 'Upper bass', 'Low mids', 'Mids',
+      'High mids', 'Presence', 'Clarity', 'Brilliance', 'Air',
+    ])
+    expect(EQ_BANDS.map((band) => band.frequencyLabel)).toEqual([
       '31 Hz', '62 Hz', '125 Hz', '250 Hz', '500 Hz',
       '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz',
     ])

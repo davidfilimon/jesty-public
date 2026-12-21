@@ -135,7 +135,10 @@ export function EqualizerCard() {
             const fill = bandFillPercent(gain)
             return (
               <div className={`equalizer-band${enabled ? '' : ' equalizer-band--disabled'}`} key={band.frequency}>
-                <label htmlFor={`equalizer-band-${band.index}`}>{band.label}</label>
+                <label htmlFor={`equalizer-band-${band.index}`}>
+                  <span className="equalizer-band__name">{band.label}</span>
+                  <span className="equalizer-band__frequency">{band.frequencyLabel}</span>
+                </label>
                 <input
                   aria-valuetext={formatEqualizerGain(gain)}
                   className="equalizer-band__slider"

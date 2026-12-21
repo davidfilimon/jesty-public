@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { desktopBridgeAvailable, desktopBridgeHeaders } from './desktopBridge'
 import {
   headphoneProfileById,
@@ -20,10 +20,10 @@ export const defaultHeadphoneCorrectionSettings: HeadphoneCorrectionSettings = {
   profileSource: 'auto',
 }
 
-const settingsKey = 'jesty-headphone-correction'
-const settingsEvent = 'jesty-headphone-correction'
+export const headphoneCorrectionSettingsKey = 'jesty-headphone-correction'
+export const headphoneCorrectionSettingsEvent = 'jesty-headphone-correction'
 
-function normalize(value: unknown): HeadphoneCorrectionSettings {
+export function normalizeHeadphoneCorrectionSettings(value: unknown): HeadphoneCorrectionSettings {
   if (!value || typeof value !== 'object') return { ...defaultHeadphoneCorrectionSettings }
   const raw = value as Partial<Record<keyof HeadphoneCorrectionSettings, unknown>>
   const profileId = typeof raw.profileId === 'string' && headphoneProfileById.has(raw.profileId)
@@ -39,8 +39,10 @@ function normalize(value: unknown): HeadphoneCorrectionSettings {
 
 export function readHeadphoneCorrectionSettings(): HeadphoneCorrectionSettings {
   try {
-    const raw = localStorage.getItem(settingsKey)
-    return raw ? normalize(JSON.parse(raw)) : { ...defaultHeadphoneCorrectionSettings }
+    const raw = localStorage.getItem(headphoneCorrectionSettingsKey)
+    return raw
+      ? normalizeHeadphoneCorrectionSettings(JSON.parse(raw))
+      : { ...defaultHeadphoneCorrectionSettings }
   } catch {
     return { ...defaultHeadphoneCorrectionSettings }
   }
@@ -48,11 +50,14 @@ export function readHeadphoneCorrectionSettings(): HeadphoneCorrectionSettings {
 
 export function writeHeadphoneCorrectionSettings(settings: HeadphoneCorrectionSettings): void {
   try {
-    localStorage.setItem(settingsKey, JSON.stringify(normalize(settings)))
+    localStorage.setItem(
+      headphoneCorrectionSettingsKey,
+      JSON.stringify(normalizeHeadphoneCorrectionSettings(settings)),
+    )
   } catch {
     // Storage can be unavailable (private mode); the change lasts for the session.
   }
-  window.dispatchEvent(new Event(settingsEvent))
+  window.dispatchEvent(new Event(headphoneCorrectionSettingsEvent))
 }
 
 export function useHeadphoneCorrectionSettings(): [
@@ -63,10 +68,10 @@ export function useHeadphoneCorrectionSettings(): [
 
   useEffect(() => {
     const refresh = () => setSettings(readHeadphoneCorrectionSettings())
-    window.addEventListener(settingsEvent, refresh)
+    window.addEventListener(headphoneCorrectionSettingsEvent, refresh)
     window.addEventListener('storage', refresh)
     return () => {
-      window.removeEventListener(settingsEvent, refresh)
+      window.removeEventListener(headphoneCorrectionSettingsEvent, refresh)
       window.removeEventListener('storage', refresh)
     }
   }, [])
@@ -83,8 +88,13 @@ export function useHeadphoneCorrectionSettings(): [
  * applies without opening Settings) and the equalizer card (to show the current
  * output and offer the detected model).
  */
+export interface AudioOutputDevice {
+  id: string | null
+  name: string
+}
+
 const deviceListeners = new Set<() => void>()
-let currentDevice: string | null = null
+let currentDevice: AudioOutputDevice | null = null
 let deviceFetchInFlight = false
 let deviceTimer: number | null = null
 let deviceGeneration = 0
@@ -103,13 +113,19 @@ async function refreshAudioOutput(): Promise<void> {
       headers: desktopBridgeHeaders(),
     })
     if (!response.ok || generation !== deviceGeneration) return
-    const payload = await response.json() as { name?: unknown } | null
+    const payload = await response.json() as { id?: unknown; name?: unknown } | null
     if (generation !== deviceGeneration) return
     const name = typeof payload?.name === 'string' && payload.name.trim()
       ? payload.name.trim()
       : null
-    if (name !== currentDevice) {
-      currentDevice = name
+    const next = name
+      ? {
+          id: typeof payload?.id === 'string' && payload.id.trim() ? payload.id.trim() : null,
+          name,
+        }
+      : null
+    if (next?.name !== currentDevice?.name || next?.id !== currentDevice?.id) {
+      currentDevice = next
       notifyDevice()
     }
   } catch {
@@ -127,7 +143,7 @@ function handleDeviceVisibility(): void {
   if (document.visibilityState === 'visible') void refreshAudioOutput()
 }
 
-export function useAudioOutputDevice(): string | null {
+export function useAudioOutputDevice(): AudioOutputDevice | null {
   const [device, setDevice] = useState(currentDevice)
 
   useEffect(() => {
@@ -325,50 +341,4 @@ export function filterHeadphoneProfiles(query: string): HeadphoneProfile[] {
   })
 }
 
-export function useHeadphoneCorrection(): {
-  settings: HeadphoneCorrectionSettings
-  update: (patch: Partial<HeadphoneCorrectionSettings>) => void
-  profile: HeadphoneProfile | null
-  detectedDevice: string | null
-  detectedProfile: HeadphoneProfile | null
-  detectedCandidates: HeadphoneProfile[]
-} {
-  const [settings, update] = useHeadphoneCorrectionSettings()
-  const detectedDevice = useAudioOutputDevice()
-  const match = useMemo(
-    () => (detectedDevice
-      ? matchHeadphoneProfilesForDevice(detectedDevice)
-      : { profile: null, candidates: [] }),
-    [detectedDevice],
-  )
-  const detectedProfile = match.profile
 
-  useEffect(() => {
-    if (!detectedDevice) return
-    if (settings.profileSource === 'manual') return
-    if (detectedProfile) {
-      if (settings.profileId !== detectedProfile.id) {
-        update({ profileId: detectedProfile.id, profileSource: 'auto' })
-      }
-      return
-    }
-    // A concrete output with no matching model (built-in speakers, generic USB)
-    // must not keep applying the previous headphones' curve.
-    if (settings.profileId && settings.profileSource === 'auto') {
-      update({ profileId: null, profileSource: 'auto' })
-    }
-  }, [detectedDevice, detectedProfile, settings.profileId, settings.profileSource, update])
-
-  const profile = settings.profileId
-    ? headphoneProfileById.get(settings.profileId) ?? null
-    : null
-
-  return {
-    settings,
-    update,
-    profile,
-    detectedDevice,
-    detectedProfile,
-    detectedCandidates: match.candidates,
-  }
-}

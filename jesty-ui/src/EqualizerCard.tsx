@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useMemo, useState, type CSSProperties, type FormEvent } from 'react'
 import { Select } from './Select'
 import {
   EQ_BANDS,
@@ -9,10 +9,16 @@ import {
   equalizerPresets,
   formatEqualizerGain,
   preampFillPercent,
-  useEqualizerSettings,
   type EqualizerStoredPresetId,
 } from './equalizerSettings'
-import { filterHeadphoneProfiles, useHeadphoneCorrection } from './headphoneCorrection'
+import { filterHeadphoneProfiles } from './headphoneCorrection'
+import { useEqualizerProfile } from './deviceEqualizer'
+import {
+  customPresetIdFromValue,
+  customPresetValue,
+  isBuiltInPresetName,
+  useCustomEqualizerPresets,
+} from './customEqualizerPresets'
 import {
   headphoneProfiles,
   type HeadphoneProfile,
@@ -39,16 +45,21 @@ function sliderStyle(start: number, end: number): CSSProperties {
 }
 
 export function EqualizerCard() {
-  const [settings, update] = useEqualizerSettings()
   const {
-    settings: headphoneSettings,
-    update: updateHeadphone,
+    equalizer: settings,
+    updateEqualizer: update,
+    headphone: headphoneSettings,
+    updateHeadphone,
     profile: headphoneProfile,
     detectedDevice,
     detectedProfile,
     detectedCandidates,
-  } = useHeadphoneCorrection()
+  } = useEqualizerProfile()
+  const [customPresets, { savePreset, deletePreset }] = useCustomEqualizerPresets()
   const [headphoneQuery, setHeadphoneQuery] = useState('')
+  const [presetFormOpen, setPresetFormOpen] = useState(false)
+  const [presetName, setPresetName] = useState('')
+  const [presetError, setPresetError] = useState('')
 
   const headphoneActive = headphoneSettings.enabled && headphoneProfile !== null
   const enabled = settings.enabled || headphoneActive
@@ -62,17 +73,42 @@ export function EqualizerCard() {
   )
   const visibleHeadphones = headphoneMatches.slice(0, headphoneResultLimit)
 
+  const selectedCustomPreset = customPresets.find(
+    (preset) => customPresetValue(preset.id) === settings.preset,
+  ) ?? null
+  const staleCustomPreset = customPresetIdFromValue(settings.preset) !== null
+    && selectedCustomPreset === null
+  const graphicPresetValue: EqualizerStoredPresetId = staleCustomPreset
+    ? 'custom'
+    : settings.preset
+  const customOptions = customPresets.map((preset) => ({
+    value: customPresetValue(preset.id),
+    label: preset.name,
+  }))
   const options = headphoneActive && headphoneProfile
     ? [{ value: 'headphone', label: `Headphone: ${headphoneProfile.name}` }]
-    : settings.preset === 'custom'
-      ? [...presetOptions, { value: 'custom', label: 'Custom' }]
-      : presetOptions
+    : [
+        ...presetOptions,
+        ...customOptions,
+        ...(graphicPresetValue === 'custom' ? [{ value: 'custom', label: 'Custom' }] : []),
+      ]
   const presetValue: EqualizerStoredPresetId | 'headphone' = headphoneActive
     ? 'headphone'
-    : settings.preset
+    : graphicPresetValue
 
   function selectPreset(value: string) {
     if (headphoneActive) return
+    const customId = customPresetIdFromValue(value)
+    if (customId !== null) {
+      const preset = customPresets.find((item) => item.id === customId)
+      if (!preset) return
+      update({
+        preset: customPresetValue(preset.id),
+        gains: [...preset.gains],
+        preampDb: preset.preampDb,
+      })
+      return
+    }
     const preset = equalizerPresetById(value)
     if (!preset) return
     update({
@@ -80,6 +116,41 @@ export function EqualizerCard() {
       gains: [...preset.gains],
       preampDb: preset.preampDb,
     })
+  }
+
+  function openPresetForm() {
+    if (headphoneActive) return
+    setPresetName(selectedCustomPreset?.name ?? '')
+    setPresetError('')
+    setPresetFormOpen(true)
+  }
+
+  function submitPresetForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const name = presetName.trim()
+    if (!name) {
+      setPresetError('Give the preset a name.')
+      return
+    }
+    if (isBuiltInPresetName(name)) {
+      setPresetError('That name is used by a built-in preset.')
+      return
+    }
+    const id = savePreset(name, settings.gains, settings.preampDb)
+    if (!id) {
+      setPresetError('Could not save this preset.')
+      return
+    }
+    update({ preset: customPresetValue(id) })
+    setPresetFormOpen(false)
+    setPresetName('')
+    setPresetError('')
+  }
+
+  function removeSelectedCustomPreset() {
+    if (!selectedCustomPreset) return
+    deletePreset(selectedCustomPreset.id)
+    update({ preset: 'custom' })
   }
 
   function changeBand(index: number, value: number) {
@@ -134,9 +205,9 @@ export function EqualizerCard() {
       <div className="playback-settings__intro">
         <h2 id="equalizer-settings-heading">Equalizer</h2>
         <p>
-          Shape the tone of library songs in the desktop app. The curve is saved on
-          this computer and applied to playback in real time. Internet radio plays
-          directly and is not affected.
+          Shape the tone of library songs in the desktop app. Each output device
+          keeps its own curve and headphone profile on this computer. Internet
+          radio plays directly and is not affected.
         </p>
       </div>
 
@@ -285,6 +356,15 @@ export function EqualizerCard() {
             options={options}
             value={presetValue}
           />
+          {selectedCustomPreset && !headphoneActive && (
+            <button
+              className="text-button"
+              type="button"
+              onClick={removeSelectedCustomPreset}
+            >
+              Delete preset
+            </button>
+          )}
         </div>
 
         <div className="playback-settings__field equalizer-card__preamp">
@@ -350,12 +430,58 @@ export function EqualizerCard() {
           >
             Reset to flat
           </button>
+          {!headphoneActive && (
+            <button
+              className="dialog-secondary"
+              onClick={openPresetForm}
+              type="button"
+            >
+              {selectedCustomPreset ? 'Save preset' : 'Save as preset'}
+            </button>
+          )}
           <span className="equalizer-card__note">
             {headphoneActive
               ? 'Headphone correction replaces the graphic curve while it is enabled.'
               : 'Adjusting a band switches the preset to Custom.'}
           </span>
         </div>
+
+        {presetFormOpen && !headphoneActive && (
+          <form className="equalizer-card__preset-form" onSubmit={submitPresetForm}>
+            <label htmlFor="equalizer-preset-name">Preset name</label>
+            <input
+              id="equalizer-preset-name"
+              maxLength={40}
+              onChange={(event) => {
+                setPresetName(event.target.value)
+                setPresetError('')
+              }}
+              placeholder="Preset name"
+              type="text"
+              value={presetName}
+            />
+            <button
+              className="dialog-secondary"
+              disabled={!presetName.trim()}
+              type="submit"
+            >
+              Save
+            </button>
+            <button
+              className="dialog-secondary"
+              onClick={() => {
+                setPresetFormOpen(false)
+                setPresetError('')
+              }}
+              type="button"
+            >
+              Cancel
+            </button>
+            {presetError && (
+              <p className="form-error" role="alert">{presetError}</p>
+            )}
+          </form>
+        )}
       </div>
     </section>
   )

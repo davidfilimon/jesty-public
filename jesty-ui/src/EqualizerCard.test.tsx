@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EqualizerCard } from './EqualizerCard'
 import { equalizerPresetById, readEqualizerSettings, writeEqualizerSettings } from './equalizerSettings'
 import { readHeadphoneCorrectionSettings } from './headphoneCorrection'
+import { readCustomEqualizerPresets } from './customEqualizerPresets'
+import { outputDeviceKey, readDeviceEqualizerProfile } from './deviceEqualizer'
 import { headphoneProfileById } from './headphoneProfiles'
 
 describe('EqualizerCard', () => {
@@ -75,8 +77,9 @@ describe('EqualizerCard', () => {
     ))
     render(<EqualizerCard />)
 
+    const deviceKey = outputDeviceKey({ id: null, name: 'WH-1000XM5' })
     await waitFor(() => {
-      expect(readHeadphoneCorrectionSettings()).toEqual({
+      expect(readDeviceEqualizerProfile(deviceKey).headphone).toEqual({
         enabled: false,
         profileId: 'oratory1990-over-ear-sony-wh-1000xm5',
         profileSource: 'auto',
@@ -85,7 +88,41 @@ describe('EqualizerCard', () => {
     const toggle = screen.getByLabelText('Use headphone correction') as HTMLInputElement
     expect(toggle.disabled).toBe(false)
     fireEvent.click(toggle)
-    expect(readHeadphoneCorrectionSettings().enabled).toBe(true)
+    expect(readDeviceEqualizerProfile(deviceKey).headphone.enabled).toBe(true)
+  })
+
+  it('saves, reuses and deletes a custom preset', () => {
+    writeEqualizerSettings({
+      enabled: true,
+      preset: 'flat',
+      gains: Array(10).fill(0),
+      preampDb: 0,
+    })
+    render(<EqualizerCard />)
+    fireEvent.change(screen.getByLabelText(/High mids/), { target: { value: '4' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save as preset' }))
+    fireEvent.change(screen.getByLabelText('Preset name'), { target: { value: 'Warm' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    const saved = readCustomEqualizerPresets()
+    expect(saved).toHaveLength(1)
+    expect(saved[0].name).toBe('Warm')
+    expect(saved[0].gains[5]).toBe(4)
+    expect(screen.getByRole('combobox', { name: 'Equalizer preset' }).textContent)
+      .toContain('Warm')
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Equalizer preset' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Bass boost' }))
+    expect(readEqualizerSettings().gains[0]).toBe(5)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Equalizer preset' }))
+    fireEvent.click(screen.getByRole('option', { name: 'Warm' }))
+    expect(readEqualizerSettings().gains[5]).toBe(4)
+    expect(readEqualizerSettings().gains[0]).toBe(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete preset' }))
+    expect(readCustomEqualizerPresets()).toEqual([])
+    expect(readEqualizerSettings().preset).toBe('custom')
+    expect(readEqualizerSettings().gains[5]).toBe(4)
   })
 
   it('selects a headphone model, applies its curve and toggles back', () => {

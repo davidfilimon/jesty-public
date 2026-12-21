@@ -52,7 +52,12 @@ export type EqualizerPresetId =
   | 'jazz'
   | 'electronic'
 
-export type EqualizerStoredPresetId = EqualizerPresetId | 'custom'
+export const CUSTOM_PRESET_PREFIX = 'custom:'
+
+export type EqualizerStoredPresetId =
+  | EqualizerPresetId
+  | 'custom'
+  | `${typeof CUSTOM_PRESET_PREFIX}${string}`
 
 export interface EqualizerPreset {
   id: EqualizerPresetId
@@ -119,8 +124,8 @@ export interface EqualizerSettings {
   preampDb: number
 }
 
-const settingsKey = 'jesty-equalizer-settings'
-const settingsEvent = 'jesty-equalizer-settings'
+export const equalizerSettingsKey = 'jesty-equalizer-settings'
+export const equalizerSettingsEvent = 'jesty-equalizer-settings'
 
 const flatGains = (): number[] => EQ_BAND_FREQUENCIES.map(() => 0)
 
@@ -149,17 +154,17 @@ export function equalizerPresetById(id: string): EqualizerPreset | undefined {
   return equalizerPresets.find((preset) => preset.id === id)
 }
 
-function normalizeGain(value: unknown, fallback: number): number {
+export function normalizeEqualizerGain(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return clamp(roundHalf(value), -EQ_GAIN_LIMIT, EQ_GAIN_LIMIT)
 }
 
-function normalizePreamp(value: unknown, fallback: number): number {
+export function normalizeEqualizerPreamp(value: unknown, fallback = 0): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
   return clamp(roundHalf(value), EQ_PREAMP_MIN, 0)
 }
 
-function normalize(value: unknown): EqualizerSettings {
+export function normalizeEqualizerSettings(value: unknown): EqualizerSettings {
   if (!value || typeof value !== 'object') return cloneSettings(defaultEqualizerSettings)
   const raw = value as Partial<EqualizerSettings>
   const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : false
@@ -179,18 +184,21 @@ function normalize(value: unknown): EqualizerSettings {
   }
 
   const storedGains = Array.isArray(raw.gains) ? raw.gains : []
-  const gains = EQ_BAND_FREQUENCIES.map((_, index) => normalizeGain(storedGains[index], 0))
-  const preampDb = normalizePreamp(raw.preampDb, 0)
+  const gains = EQ_BAND_FREQUENCIES.map((_, index) => normalizeEqualizerGain(storedGains[index]))
+  const preampDb = normalizeEqualizerPreamp(raw.preampDb)
   const flat = gains.every((gain) => gain === 0) && preampDb === 0
-  const preset: EqualizerStoredPresetId = rawPreset === 'custom' || !flat ? 'custom' : 'flat'
+  const keepsCustomId = rawPreset === 'custom' || rawPreset.startsWith(CUSTOM_PRESET_PREFIX)
+  const preset: EqualizerStoredPresetId = keepsCustomId
+    ? rawPreset as EqualizerStoredPresetId
+    : flat ? 'flat' : 'custom'
 
   return { enabled, preset, gains, preampDb }
 }
 
 export function readEqualizerSettings(): EqualizerSettings {
   try {
-    const raw = localStorage.getItem(settingsKey)
-    return raw ? normalize(JSON.parse(raw)) : cloneSettings(defaultEqualizerSettings)
+    const raw = localStorage.getItem(equalizerSettingsKey)
+    return raw ? normalizeEqualizerSettings(JSON.parse(raw)) : cloneSettings(defaultEqualizerSettings)
   } catch {
     return cloneSettings(defaultEqualizerSettings)
   }
@@ -198,12 +206,12 @@ export function readEqualizerSettings(): EqualizerSettings {
 
 export function writeEqualizerSettings(settings: EqualizerSettings): void {
   try {
-    const normalized = normalize(settings)
-    localStorage.setItem(settingsKey, JSON.stringify(normalized))
+    const normalized = normalizeEqualizerSettings(settings)
+    localStorage.setItem(equalizerSettingsKey, JSON.stringify(normalized))
   } catch {
     // Storage can be refused in private mode; the change lasts for the session.
   }
-  window.dispatchEvent(new Event(settingsEvent))
+  window.dispatchEvent(new Event(equalizerSettingsEvent))
 }
 
 export function useEqualizerSettings(): [
@@ -214,10 +222,10 @@ export function useEqualizerSettings(): [
 
   useEffect(() => {
     const refresh = () => setSettings(readEqualizerSettings())
-    window.addEventListener(settingsEvent, refresh)
+    window.addEventListener(equalizerSettingsEvent, refresh)
     window.addEventListener('storage', refresh)
     return () => {
-      window.removeEventListener(settingsEvent, refresh)
+      window.removeEventListener(equalizerSettingsEvent, refresh)
       window.removeEventListener('storage', refresh)
     }
   }, [])

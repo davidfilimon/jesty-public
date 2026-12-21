@@ -122,9 +122,9 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
-import { useEqualizerSettings, type EqualizerSettings } from './equalizerSettings'
+import { type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
-import { useHeadphoneCorrection } from './headphoneCorrection'
+import { useEqualizerProfile } from './deviceEqualizer'
 import { useKeybindSettings } from './keybinds'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
@@ -2284,11 +2284,11 @@ function LibraryScreen({
   const smartSummary = smartId ? smartPlaylists.find((item) => item.id === smartId) : undefined
   const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
   const playbackSettings = usePlaybackSettings()[0]
-  const [equalizerSettings] = useEqualizerSettings()
   const {
-    settings: headphoneSettings,
+    equalizer: equalizerSettings,
+    headphone: headphoneSettings,
     profile: headphoneProfile,
-  } = useHeadphoneCorrection()
+  } = useEqualizerProfile()
   // A selected headphone correction profile replaces the graphic curve while
   // its toggle is on; switching it off returns to the user's own curve.
   const effectiveEqualizerSettings = useMemo<EqualizerSettings>(() => {

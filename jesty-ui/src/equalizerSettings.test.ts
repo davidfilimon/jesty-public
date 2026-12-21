@@ -74,6 +74,21 @@ describe('equalizerSettings', () => {
     })
   })
 
+  it('keeps a saved custom preset reference and its curve', () => {
+    writeEqualizerSettings({
+      enabled: true,
+      preset: 'custom:warm-1',
+      gains: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      preampDb: -2,
+    })
+    expect(readEqualizerSettings()).toEqual({
+      enabled: true,
+      preset: 'custom:warm-1',
+      gains: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      preampDb: -2,
+    })
+  })
+
   it('repairs malformed storage and missing band values', () => {
     localStorage.setItem('jesty-equalizer-settings', '{not json')
     expect(readEqualizerSettings()).toEqual(defaultEqualizerSettings)

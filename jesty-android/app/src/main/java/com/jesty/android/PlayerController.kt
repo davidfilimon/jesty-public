@@ -319,11 +319,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        val player = ExoPlayer.Builder(appContext)
-            // The primary player owns audio focus; the short overlapping deck must
-            // not steal it or it would pause the outgoing track mid-fade.
-            .setAudioAttributes(attributes, false)
-            .build()
+        // The primary player owns audio focus; the short overlapping deck must
+        // not steal it or it would pause the outgoing track mid-fade.
+        val player = JestyAudioEngine.createExoPlayer(
+            context = appContext,
+            audioAttributes = attributes,
+            handleAudioFocus = false,
+        )
         crossfadePlayer = player
         return player
     }

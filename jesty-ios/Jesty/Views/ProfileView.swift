@@ -82,6 +82,7 @@ struct ProfileView: View {
     private enum ProfileTab: String, CaseIterable, Identifiable {
         case account
         case downloads
+        case equalizer
         case library
         case server
 
@@ -91,6 +92,7 @@ struct ProfileView: View {
             switch self {
             case .account: return "Account"
             case .downloads: return "Downloads"
+            case .equalizer: return "Equalizer"
             case .library: return "Library"
             case .server: return "Server"
             }
@@ -100,6 +102,7 @@ struct ProfileView: View {
             switch self {
             case .account: return "person.crop.circle"
             case .downloads: return "arrow.down.circle"
+            case .equalizer: return "slider.vertical.3"
             case .library: return "music.note.list"
             case .server: return "server.rack"
             }
@@ -109,7 +112,7 @@ struct ProfileView: View {
     @State private var tab: ProfileTab = .account
 
     private var tabs: [ProfileTab] {
-        isAdmin ? ProfileTab.allCases : [.account, .downloads]
+        isAdmin ? ProfileTab.allCases : [.account, .downloads, .equalizer]
     }
 
     /// The profile can arrive after the screen rendered; never leave the panel on
@@ -171,6 +174,8 @@ struct ProfileView: View {
             dangerSection
         case .downloads:
             offlineSection
+        case .equalizer:
+            EqualizerView()
         case .library:
             if isAdmin {
                 importSection

@@ -2614,6 +2614,7 @@ fun RadioScreen(viewModel: JestyViewModel) {
 
 private enum class ProfileTab(val label: String) {
     Account("Account"),
+    Equalizer("Equalizer"),
     Downloads("Downloads"),
     Library("Library"),
     Server("Server"),
@@ -2626,7 +2627,11 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
     val profile = viewModel.accountProfile
     val isAdmin = tokens?.role == "admin"
     val tabs = remember(isAdmin) {
-        if (isAdmin) ProfileTab.entries else listOf(ProfileTab.Account, ProfileTab.Downloads)
+        if (isAdmin) {
+            ProfileTab.entries
+        } else {
+            listOf(ProfileTab.Account, ProfileTab.Equalizer, ProfileTab.Downloads)
+        }
     }
     var selectedTab by remember { mutableStateOf(ProfileTab.Account) }
     var confirmDeleteAccount by remember { mutableStateOf(false) }
@@ -2636,6 +2641,8 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
         if (uri != null) viewModel.uploadAvatar(uri)
     }
     LaunchedEffect(Unit) {
+        EqualizerRuntime.initialize(context)
+        EqualizerRuntime.refreshOutputDevice()
         viewModel.loadAccountProfile()
         if (isAdmin) {
             viewModel.loadGenreLookup()
@@ -2893,6 +2900,10 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                         enabled = !viewModel.accountDeleteBusy,
                     )
                 }
+            }
+
+            ProfileTab.Equalizer -> {
+                EqualizerSection()
             }
 
             ProfileTab.Downloads -> {

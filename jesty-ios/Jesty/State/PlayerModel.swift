@@ -238,6 +238,10 @@ final class PlayerModel: ObservableObject {
     /// been opened yet; the first play fetches a fresh ticket and seeks back.
     private var needsRestorePlayback = false
 
+    /// Equalizer state and the process-wide runtime snapshot shared with the
+    /// settings screen and the audio tap.
+    private let equalizer: EqualizerStore
+
     /// Stable per-install id so the server can track this device separately from
     /// other clients signed in to the same account.
     private let clientId: String = {
@@ -251,6 +255,12 @@ final class PlayerModel: ObservableObject {
     }()
 
     init() {
+        // Load the saved equalizer profile and current output before any player
+        // item is built, so the processing tap sees the persisted settings from
+        // the first frame.
+        equalizer = EqualizerStore.shared
+        equalizer.refreshOutput()
+
         // Configure the session off the main thread so synchronous mediaserverd
         // XPC does not stall the first frame on cold launch; activateAudioSession()
         // runs on the same serial queue before playback starts.
@@ -857,6 +867,7 @@ final class PlayerModel: ObservableObject {
         }
 
         let item = AVPlayerItem(url: url)
+        item.audioMix = EqualizerAudioMix.make()
         player.replaceCurrentItem(with: item)
         player.play()
         observeStatus(of: item)
@@ -1403,6 +1414,10 @@ final class PlayerModel: ObservableObject {
             try? audioSession.setCategory(.playback, mode: .default, options: [])
             try? audioSession.setPreferredSampleRate(48_000)
             try? audioSession.setActive(true)
+            // The route is often only populated once the session is active.
+            Task { @MainActor in
+                EqualizerStore.shared.refreshOutput()
+            }
         }
     }
 
@@ -1457,6 +1472,7 @@ final class PlayerModel: ObservableObject {
         if let localURL = offline?.localURL(for: song.id)
             ?? PlaybackCache.shared.localURL(for: song) {
             let item = AVPlayerItem(url: localURL)
+            item.audioMix = EqualizerAudioMix.make()
             player.replaceCurrentItem(with: item)
             activateAudioSession()
             isPlaying = autoplay
@@ -1527,6 +1543,7 @@ final class PlayerModel: ObservableObject {
             }
 
             let item = AVPlayerItem(url: stream.url)
+            item.audioMix = EqualizerAudioMix.make()
             player.replaceCurrentItem(with: item)
             activateAudioSession()
             // A pause pressed while the ticket was loading must win over autoplay.
@@ -1680,6 +1697,7 @@ final class PlayerModel: ObservableObject {
         let outgoing = player
         let incoming = standbyPlayer
         let newItem = AVPlayerItem(url: stream.url)
+        newItem.audioMix = EqualizerAudioMix.make()
         let targetVolume = PlaybackPreferences.volume(for: stream.gainDb)
         let oldStart = max(outgoing.volume, 0.0001)
         incoming.volume = 0

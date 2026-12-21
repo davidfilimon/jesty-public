@@ -11,6 +11,7 @@ export default defineConfig(({ mode }) => {
     '/api': { target: serverUrl, changeOrigin: true },
     '/health': { target: serverUrl, changeOrigin: true },
     '/__media': { target: desktopBridge, changeOrigin: true },
+    '/__audio': { target: desktopBridge, changeOrigin: true },
     '/__mini': { target: desktopBridge, changeOrigin: true },
     '/__offline': { target: desktopBridge, changeOrigin: true },
     '/__update': { target: desktopBridge, changeOrigin: true },

@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EqualizerCard } from './EqualizerCard'
 import { equalizerPresetById, readEqualizerSettings, writeEqualizerSettings } from './equalizerSettings'
+import { readHeadphoneCorrectionSettings } from './headphoneCorrection'
+import { headphoneProfileById } from './headphoneProfiles'
 
 describe('EqualizerCard', () => {
   beforeEach(() => {
@@ -10,6 +12,8 @@ describe('EqualizerCard', () => {
 
   afterEach(() => {
     cleanup()
+    delete (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__
+    vi.unstubAllGlobals()
   })
 
   it('starts disabled and enables the controls from the toggle', () => {
@@ -62,6 +66,60 @@ describe('EqualizerCard', () => {
     settings = readEqualizerSettings()
     expect(settings.preset).toBe('custom')
     expect(settings.preampDb).toBe(-6)
+  })
+
+  it('auto-selects a detected headphone profile', async () => {
+    ;(window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ = true
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ name: 'WH-1000XM5' }), { status: 200 }),
+    ))
+    render(<EqualizerCard />)
+
+    await waitFor(() => {
+      expect(readHeadphoneCorrectionSettings()).toEqual({
+        enabled: false,
+        profileId: 'oratory1990-over-ear-sony-wh-1000xm5',
+        profileSource: 'auto',
+      })
+    })
+    const toggle = screen.getByLabelText('Use headphone correction') as HTMLInputElement
+    expect(toggle.disabled).toBe(false)
+    fireEvent.click(toggle)
+    expect(readHeadphoneCorrectionSettings().enabled).toBe(true)
+  })
+
+  it('selects a headphone model, applies its curve and toggles back', () => {
+    render(<EqualizerCard />)
+    const headphoneToggle = screen.getByLabelText('Use headphone correction') as HTMLInputElement
+    expect(headphoneToggle.disabled).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('Search headphones'), { target: { value: 'HD 650' } })
+    fireEvent.click(screen.getByRole('button', { name: /Sennheiser HD 650/ }))
+    expect(readHeadphoneCorrectionSettings()).toEqual({
+      enabled: false,
+      profileId: 'oratory1990-over-ear-sennheiser-hd-650',
+      profileSource: 'manual',
+    })
+    expect(headphoneToggle.disabled).toBe(false)
+
+    fireEvent.click(headphoneToggle)
+    expect(readHeadphoneCorrectionSettings().enabled).toBe(true)
+    expect(readEqualizerSettings().enabled).toBe(true)
+    expect((screen.getByLabelText('Enable equalizer') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByRole('combobox', { name: 'Equalizer preset' }).textContent)
+      .toContain('Headphone: Sennheiser HD 650')
+
+    const profile = headphoneProfileById.get('oratory1990-over-ear-sennheiser-hd-650')!
+    const bassBand = screen.getByLabelText(/^Sub-bass/) as HTMLInputElement
+    expect(bassBand.disabled).toBe(true)
+    expect(bassBand.value).toBe(String(profile.gains[0]))
+    expect(screen.getByText('+7 dB')).toBeTruthy()
+
+    fireEvent.click(headphoneToggle)
+    expect(readHeadphoneCorrectionSettings().enabled).toBe(false)
+    const editableBass = screen.getByLabelText(/^Sub-bass/) as HTMLInputElement
+    expect(editableBass.disabled).toBe(false)
+    expect(editableBass.value).toBe('0')
   })
 
   it('resets the curve to flat while staying enabled', () => {

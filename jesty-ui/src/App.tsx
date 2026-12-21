@@ -122,8 +122,9 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
-import { useEqualizerSettings } from './equalizerSettings'
+import { useEqualizerSettings, type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
+import { useHeadphoneCorrection } from './headphoneCorrection'
 import { useKeybindSettings } from './keybinds'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
@@ -2284,11 +2285,28 @@ function LibraryScreen({
   const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
   const playbackSettings = usePlaybackSettings()[0]
   const [equalizerSettings] = useEqualizerSettings()
+  const {
+    settings: headphoneSettings,
+    profile: headphoneProfile,
+  } = useHeadphoneCorrection()
+  // A selected headphone correction profile replaces the graphic curve while
+  // its toggle is on; switching it off returns to the user's own curve.
+  const effectiveEqualizerSettings = useMemo<EqualizerSettings>(() => {
+    if (headphoneSettings.enabled && headphoneProfile) {
+      return {
+        enabled: true,
+        preset: 'custom',
+        gains: [...headphoneProfile.gains],
+        preampDb: headphoneProfile.preampDb,
+      }
+    }
+    return equalizerSettings
+  }, [equalizerSettings, headphoneProfile, headphoneSettings.enabled])
   // Desktop only: routes the two decks through the Web Audio equalizer when enabled.
   const { resume: resumeEqualizer } = useDesktopEqualizer(
     deckARef,
     deckBRef,
-    equalizerSettings,
+    effectiveEqualizerSettings,
     desktopShell,
   )
   // Keeps the desktop shell's native global shortcuts in sync with the saved bindings.

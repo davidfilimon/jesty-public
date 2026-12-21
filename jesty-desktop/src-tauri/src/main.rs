@@ -15,6 +15,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_updater::UpdaterExt;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
+mod audio;
 mod discord;
 mod media;
 mod mini;
@@ -481,6 +482,27 @@ fn media_route(
     Some(json_response(200, json!({ "ok": true })))
 }
 
+fn audio_route(
+    method: &Method,
+    path: &str,
+    raw_url: &str,
+    request: &tiny_http::Request,
+) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    if path != "/__audio/output" {
+        return None;
+    }
+    if method != &Method::Get {
+        return Some(json_response(405, json!({ "error": "use GET" })));
+    }
+    if !offline_request_allowed(request, raw_url) {
+        return Some(json_response(403, json!({ "error": "forbidden" })));
+    }
+    Some(match audio::default_output_device() {
+        Some(device) => json_response(200, json!({ "name": device.name, "id": device.id })),
+        None => json_response(200, json!({ "name": null, "id": null })),
+    })
+}
+
 fn mini_route(
     method: &Method,
     path: &str,
@@ -783,6 +805,7 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     if (path.starts_with("/__update/")
         || path.starts_with("/__media/")
         || path.starts_with("/__mini/")
+        || path.starts_with("/__audio/")
         || path.starts_with("/__keybinds/"))
         && !offline_request_allowed(&request, &raw_url)
     {
@@ -796,6 +819,11 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     }
 
     if let Some(response) = media_route(&method, path, &raw_url, &mut request, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if let Some(response) = audio_route(&method, path, &raw_url, &request) {
         let _ = request.respond(response);
         return;
     }

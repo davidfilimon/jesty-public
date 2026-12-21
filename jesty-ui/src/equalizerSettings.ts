@@ -230,8 +230,8 @@ export function useEqualizerSettings(): [
 }
 
 export function formatEqualizerGain(value: number): string {
-  const rounded = roundHalf(value)
-  if (rounded === 0) return '0 dB'
+  const rounded = Math.round(value * 10) / 10
+  if (Math.abs(rounded) < 0.05) return '0 dB'
   return `${rounded > 0 ? '+' : ''}${rounded} dB`
 }
 

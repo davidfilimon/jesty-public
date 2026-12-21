@@ -10,24 +10,19 @@ export interface WhatsNewFeature {
 /** Shown once per installed client version after an update. */
 export const whatsNewFeatures: WhatsNewFeature[] = [
   {
-    icon: 'music',
-    title: 'Show your music on Discord',
-    detail: 'Desktop can show what you are listening to on Discord, including the album cover, with track, artist and progress. Toggle it in Playback settings.',
+    icon: 'equalizer',
+    title: 'Equalizer on every client',
+    detail: 'Shape your sound with a 10-band graphic equalizer, ready-made presets and your own custom presets on web, desktop, iPhone and Android.',
   },
   {
-    icon: 'keyboard',
-    title: 'Shortcuts that work everywhere',
-    detail: 'Use key combinations or your media buttons from anywhere, and the mini player now closes its volume bar when you click outside it.',
+    icon: 'devices',
+    title: 'Headphone correction built in',
+    detail: 'Use measured AutoEq correction curves, let Jesty detect your headphones, and keep separate equalizer and correction settings for each output device.',
   },
   {
-    icon: 'party',
-    title: 'Listening parties in sync',
-    detail: 'Network delay compensation keeps guests closer to the host, and leaving a party now works reliably on every device.',
-  },
-  {
-    icon: 'search',
-    title: 'Smoother Home on iPhone',
-    detail: 'Home search now runs off the main thread, so typing and scrolling stay responsive.',
+    icon: 'queue',
+    title: 'Liked songs without the wait',
+    detail: 'Liked songs, the library and smart playlists now walk lazily through a short radio tail, then let recommendations continue — never queueing thousands of tracks at once.',
   },
 ]
 

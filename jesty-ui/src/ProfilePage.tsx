@@ -14,9 +14,10 @@ import { ConnectDeviceCard } from './ConnectDeviceCard'
 import { SessionsCard } from './SessionsCard'
 import { ScrobblingCard } from './ScrobblingCard'
 import { PlaybackSettingsCard } from './PlaybackSettingsCard'
+import { EqualizerCard } from './EqualizerCard'
 import { KeybindSettingsCard } from './KeybindSettingsCard'
 
-type ProfileTab = 'account' | 'downloads' | 'keybinds' | 'library' | 'server'
+type ProfileTab = 'account' | 'downloads' | 'equalizer' | 'keybinds' | 'library' | 'server'
 
 function tabIcon(name: ProfileTab): IconName {
   switch (name) {
@@ -24,6 +25,8 @@ function tabIcon(name: ProfileTab): IconName {
       return 'users'
     case 'downloads':
       return 'download'
+    case 'equalizer':
+      return 'equalizer'
     case 'keybinds':
       return 'keyboard'
     case 'library':
@@ -39,6 +42,8 @@ function tabLabel(name: ProfileTab): string {
       return 'Account'
     case 'downloads':
       return 'Downloads'
+    case 'equalizer':
+      return 'Equalizer'
     case 'keybinds':
       return 'Keybinds'
     case 'library':
@@ -67,6 +72,7 @@ export function ProfilePage({
   onLogout,
   onDeleteAccount,
   showKeybinds = false,
+  showEqualizer = false,
 }: {
   profile: AccountProfile | null
   loading: boolean
@@ -87,6 +93,8 @@ export function ProfilePage({
   onDeleteAccount: () => Promise<boolean>
   /** Desktop shell only: keyboard shortcuts are stored per device. */
   showKeybinds?: boolean
+  /** Desktop shell only: the Web Audio equalizer runs in the desktop webview. */
+  showEqualizer?: boolean
 }) {
   const [email, setEmail] = useState(profile?.email ?? '')
   const [currentPassword, setCurrentPassword] = useState('')
@@ -108,6 +116,7 @@ export function ProfilePage({
   const showDownloads = offlineDownloadsSupported() || getOfflinePlaylists().length > 0
   const tabs: ProfileTab[] = [
     'account',
+    ...(showEqualizer ? (['equalizer'] as const) : []),
     ...(showDownloads ? (['downloads'] as const) : []),
     ...(showKeybinds ? (['keybinds'] as const) : []),
     ...(isAdmin ? (['library', 'server'] as const) : []),
@@ -414,6 +423,8 @@ export function ProfilePage({
             )}
 
             {activeTab === 'downloads' && <OfflineDownloadsCard />}
+
+            {profile && activeTab === 'equalizer' && <EqualizerCard />}
 
             {profile && activeTab === 'keybinds' && <KeybindSettingsCard />}
 

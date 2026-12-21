@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export type IconName = 'arrow' | 'bell' | 'check' | 'chevronDown' | 'chevronUp' | 'clock' | 'close' | 'recap'  | 'devices' | 'download' | 'dragHandle' | 'eye' | 'eyeOff' | 'filter' | 'globe' | 'heart' | 'home' | 'keyboard' | 'library' | 'lock' | 'lyrics' | 'message' | 'monitor' | 'more' | 'moon' | 'music' | 'next' | 'party' | 'pause' | 'pencil' | 'phone' | 'play' | 'plus' | 'previous' | 'queue' | 'radio' | 'refresh' | 'repeat' | 'search' | 'share' | 'shuffle' | 'sidebar' | 'skipNext' | 'skipPrevious' | 'sparkles' | 'star' | 'sun' | 'signout' | 'trash' | 'update' | 'upload' | 'users' | 'volume' | 'volumeMute'
+export type IconName = 'arrow' | 'bell' | 'check' | 'chevronDown' | 'chevronUp' | 'clock' | 'close' | 'recap'  | 'devices' | 'download' | 'dragHandle' | 'equalizer' | 'eye' | 'eyeOff' | 'filter' | 'globe' | 'heart' | 'home' | 'keyboard' | 'library' | 'lock' | 'lyrics' | 'message' | 'monitor' | 'more' | 'moon' | 'music' | 'next' | 'party' | 'pause' | 'pencil' | 'phone' | 'play' | 'plus' | 'previous' | 'queue' | 'radio' | 'refresh' | 'repeat' | 'search' | 'share' | 'shuffle' | 'sidebar' | 'skipNext' | 'skipPrevious' | 'sparkles' | 'star' | 'sun' | 'signout' | 'trash' | 'update' | 'upload' | 'users' | 'volume' | 'volumeMute'
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
@@ -13,6 +13,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     sparkles: <><path d="m12 3.5 1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7L12 3.5Z" /><path d="m18.5 15.5.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2Z" /></>,
     star: <path d="m12 3.5 2.6 5.3 5.9.8-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.8L12 3.5Z" />,
     devices: <><rect x="2.5" y="5" width="12" height="9" rx="1.6" /><path d="M6 17.5h6" /><rect x="16.5" y="9.5" width="5" height="10.5" rx="1.4" /></>,
+    equalizer: <><path d="M6 4v5m0 4v7M12 4v8m0 4v4M18 4v11m0 4v1" /><circle cx="6" cy="11" r="2" /><circle cx="12" cy="14" r="2" /><circle cx="18" cy="17" r="2" /></>,
     monitor: <><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M9 20h6M12 16.5V20" /></>,
     phone: <><rect x="7" y="2.5" width="10" height="19" rx="2.2" /><path d="M11 18.5h2" /></>,
     chevronDown: <path d="m6 9 6 6 6-6" />,

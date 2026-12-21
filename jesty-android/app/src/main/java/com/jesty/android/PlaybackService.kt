@@ -35,12 +35,14 @@ class PlaybackService : MediaSessionService() {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
-        val player = ExoPlayer.Builder(this)
-            // Pause for calls, other apps taking audio focus, and when headphones
-            // are unplugged (becoming noisy) instead of playing over them.
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+        // Pause for calls, other apps taking audio focus, and when headphones
+        // are unplugged (becoming noisy) instead of playing over them.
+        val player = JestyAudioEngine.createExoPlayer(
+            context = this,
+            audioAttributes = audioAttributes,
+            handleAudioFocus = true,
+            handleAudioBecomingNoisy = true,
+        )
         exoPlayer = player
         val sessionActivity = PendingIntent.getActivity(
             this,

@@ -4715,6 +4715,413 @@ button,
   font-variant-numeric: tabular-nums;
 }
 
+/* ---------- Equalizer card ---------- */
+
+.equalizer-card__controls {
+  display: flex;
+  flex-direction: column;
+  max-width: 620px;
+  margin-top: 4px;
+}
+
+.equalizer-card .equalizer-card__override {
+  max-width: 620px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.equalizer-card__override strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.headphone-correction {
+  display: flex;
+  max-width: 620px;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.equalizer-card__section-head h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.equalizer-card__section-head p {
+  max-width: 62ch;
+  margin: 3px 0 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.headphone-correction .playback-settings__toggle {
+  padding-top: 0;
+  padding-bottom: 2px;
+  border-top: 0;
+}
+
+.headphone-correction__detected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.headphone-correction__output strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.headphone-correction__suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.headphone-correction__suggestion-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.headphone-correction__suggestion {
+  padding: 4px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.headphone-correction__suggestion:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.headphone-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.headphone-picker > label {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.headphone-picker__search {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.headphone-picker__search::placeholder {
+  color: var(--text-muted);
+}
+
+.headphone-picker__search:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--canvas);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.headphone-picker__selected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.headphone-picker__selected strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.headphone-picker__list {
+  display: flex;
+  max-height: 220px;
+  flex-direction: column;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+
+.headphone-picker__option {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.headphone-picker__option:last-child {
+  border-bottom: 0;
+}
+
+.headphone-picker__option:hover {
+  background: var(--surface-hover);
+}
+
+.headphone-picker__option--selected,
+.headphone-picker__option--selected:hover {
+  background: var(--accent-soft);
+}
+
+.headphone-picker__type {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.headphone-picker__option--selected .headphone-picker__type {
+  color: var(--accent);
+}
+
+.headphone-picker__count {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.equalizer-card__preset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.equalizer-card__label {
+  min-width: 64px;
+  flex: none;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.equalizer-card__preset .select {
+  width: min(260px, 100%);
+  min-width: 0;
+}
+
+.equalizer-card__preset-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.equalizer-card__preset-form label {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.equalizer-card__preset-form input[type='text'] {
+  width: 200px;
+  max-width: 100%;
+}
+
+.equalizer-card__preset-form .form-error {
+  width: 100%;
+  margin: 0;
+}
+
+.equalizer-card__preamp {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.equalizer-card__hint {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.equalizer-bands {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 16px 0 4px;
+  border-top: 1px solid var(--line);
+}
+
+.equalizer-band {
+  display: grid;
+  grid-template-columns: minmax(96px, 132px) minmax(0, 1fr) 58px;
+  align-items: center;
+  gap: 12px;
+}
+
+.equalizer-band label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.2;
+}
+
+.equalizer-band__name {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.equalizer-band__frequency {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.equalizer-band__value {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.equalizer-band--disabled .equalizer-band__name,
+.equalizer-band--disabled .equalizer-band__value {
+  color: var(--text-muted);
+}
+
+.equalizer-band__slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.equalizer-band__slider:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.equalizer-band__slider:focus-visible {
+  outline: none;
+}
+
+.equalizer-band__slider::-webkit-slider-runnable-track {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-track) 0%,
+    var(--slider-track) var(--eq-start, 50%),
+    var(--accent) var(--eq-start, 50%),
+    var(--accent) var(--eq-end, 50%),
+    var(--slider-track) var(--eq-end, 50%),
+    var(--slider-track) 100%
+  );
+}
+
+.equalizer-band__slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.equalizer-band__slider::-moz-range-track {
+  width: 100%;
+  height: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-track) 0%,
+    var(--slider-track) var(--eq-start, 50%),
+    var(--accent) var(--eq-start, 50%),
+    var(--accent) var(--eq-end, 50%),
+    var(--slider-track) var(--eq-end, 50%),
+    var(--slider-track) 100%
+  );
+}
+
+.equalizer-band__slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.equalizer-card__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.equalizer-card__note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 /* ---------- Keybind settings card ---------- */
 
 .keybind-list {

@@ -134,6 +134,10 @@ final class PlayerModel: ObservableObject {
     private var radioTailGeneration = 0
     /// The fill in flight, shared so two callers ask the server only once.
     private var radioTailTask: Task<Int?, Never>?
+    /// Liked songs, the library and smart playlists can hold the whole collection.
+    /// Those loaded lists feed the radio tail lazily instead of being queued at once.
+    private var localRadioSource: [Song] = []
+    private var localRadioCursor = 0
     /// The next track's stream URL fetched while the current one is still
     /// playing, so advancing needs no ticket round trip (gapless handoff).
     private var preloadedNext: (songId: UUID, url: URL, gainDb: Double?)?
@@ -238,6 +242,10 @@ final class PlayerModel: ObservableObject {
     /// been opened yet; the first play fetches a fresh ticket and seeks back.
     private var needsRestorePlayback = false
 
+    /// Equalizer state and the process-wide runtime snapshot shared with the
+    /// settings screen and the audio tap.
+    private let equalizer: EqualizerStore
+
     /// Stable per-install id so the server can track this device separately from
     /// other clients signed in to the same account.
     private let clientId: String = {
@@ -251,6 +259,12 @@ final class PlayerModel: ObservableObject {
     }()
 
     init() {
+        // Load the saved equalizer profile and current output before any player
+        // item is built, so the processing tap sees the persisted settings from
+        // the first frame.
+        equalizer = EqualizerStore.shared
+        equalizer.refreshOutput()
+
         // Configure the session off the main thread so synchronous mediaserverd
         // XPC does not stall the first frame on cold launch; activateAudioSession()
         // runs on the same serial queue before playback starts.
@@ -519,7 +533,8 @@ final class PlayerModel: ObservableObject {
         in songs: [Song],
         session: Session,
         avoiding avoidIds: [UUID] = [],
-        reason: String? = nil
+        reason: String? = nil,
+        radioSource: [Song]? = nil
     ) async {
         if let party, party.isFollowing {
             let index = songs.firstIndex { $0.id == song.id } ?? 0
@@ -538,6 +553,14 @@ final class PlayerModel: ObservableObject {
         // A queue the radio owns has no order for the listener to shuffle.
         if radioTailMode {
             isShuffleEnabled = false
+        }
+        if radioTailMode, let radioSource, !radioSource.isEmpty {
+            let sourceIndex = radioSource.firstIndex { $0.id == song.id } ?? -1
+            localRadioSource = radioSource
+            localRadioCursor = sourceIndex >= 0 ? sourceIndex + 1 : 0
+        } else {
+            localRadioSource = []
+            localRadioCursor = 0
         }
         radioTailSeed = radioTailMode ? song.id : nil
         radioTailStartedAt = radioTailMode ? Date() : nil
@@ -810,7 +833,7 @@ final class PlayerModel: ObservableObject {
 
     /// Starts a live internet radio station. Nothing is persisted and there is no
     /// queue: the stream plays directly in the shared player bar.
-    func playRadio(_ station: RadioStation, session: Session) {
+    func playRadio(_ station: RadioStation, session: Session) async {
         guard party?.isFollowing != true else {
             return
         }
@@ -818,6 +841,7 @@ final class PlayerModel: ObservableObject {
         finishActivePlay()
         self.session = session
         loadGeneration += 1
+        let generation = loadGeneration
         PlaybackCache.shared.cancel()
         abandonRadioTail()
         radioTailMode = false
@@ -856,7 +880,10 @@ final class PlayerModel: ObservableObject {
             return
         }
 
-        let item = AVPlayerItem(url: url)
+        let item = await makePlayerItem(url: url)
+        guard generation == loadGeneration, isRadio, radioStation?.id == station.id else {
+            return
+        }
         player.replaceCurrentItem(with: item)
         player.play()
         observeStatus(of: item)
@@ -1236,6 +1263,25 @@ final class PlayerModel: ObservableObject {
         radioTailTask = nil
         radioTailSeed = nil
         radioTailStartedAt = nil
+        localRadioSource = []
+        localRadioCursor = 0
+    }
+
+    private func takeLocalRadioSongs(count: Int) -> [Song] {
+        guard !localRadioSource.isEmpty, count > 0 else { return [] }
+        var known = Set(queue.map(\.song.id))
+        var picked: [Song] = []
+        while localRadioCursor < localRadioSource.count && picked.count < count {
+            let song = localRadioSource[localRadioCursor]
+            localRadioCursor += 1
+            guard known.insert(song.id).inserted else { continue }
+            picked.append(song)
+        }
+        if localRadioCursor >= localRadioSource.count {
+            localRadioSource = []
+            localRadioCursor = 0
+        }
+        return picked
     }
 
     /// Keeps `radioTailLength` recommendations queued after the song playing.
@@ -1297,6 +1343,19 @@ final class PlayerModel: ObservableObject {
         avoid: [UUID],
         generation: Int
     ) async -> Int? {
+        let localStart = queue.count
+        var remaining = max(0, count)
+        // First pull from the loaded collection source (Liked songs, library or
+        // a smart playlist); the server only fills the slots it cannot cover.
+        let local = takeLocalRadioSongs(count: remaining)
+        if !local.isEmpty {
+            radioTailSeed = local.last?.id ?? radioTailSeed
+            queue.append(contentsOf: local.map { QueuedSong($0) })
+            remaining -= local.count
+        }
+        if remaining <= 0 {
+            return localStart
+        }
         let queued = queue.map(\.song.id)
         let seedSongId = radioTailSeed
         let filters = radioRecommendationFilters()
@@ -1310,7 +1369,7 @@ final class PlayerModel: ObservableObject {
                 items = try await session.authorized { api, token in
                     try await api.similarSongs(
                         songId: seedSongId,
-                        count: max(1, min(50, count + queued.count)),
+                        count: max(1, min(50, remaining + queued.count)),
                         token: token
                     )
                 }
@@ -1318,7 +1377,7 @@ final class PlayerModel: ObservableObject {
                 items = try await session.authorized { api, token in
                     try await api.recommendations(
                         exclude: Array(queued.suffix(200)) + avoid,
-                        count: max(1, min(50, count)),
+                        count: max(1, min(50, remaining)),
                         seedSongId: seedSongId,
                         filters: filters,
                         stationStartedAt: radioTailStartedAt,
@@ -1327,8 +1386,8 @@ final class PlayerModel: ObservableObject {
                 }
             }
         } catch {
-            // The radio is unreachable: keep playing what is already queued.
-            return nil
+            // The radio is unreachable: local songs keep playing when present.
+            return local.isEmpty ? nil : localStart
         }
 
         guard
@@ -1340,15 +1399,17 @@ final class PlayerModel: ObservableObject {
         }
         // The queue may have changed while the request was in flight.
         let known = Set(queue.map(\.song.id) + avoid)
+        // Never queue more than the requested tail, even if a server returns extra.
         let fresh = items
             .filter { !known.contains($0.song.id) }
+            .prefix(remaining)
             .map { QueuedSong($0.song, reason: $0.reason) }
-        guard !fresh.isEmpty else {
-            return nil
+        if fresh.isEmpty {
+            return local.isEmpty ? nil : localStart
         }
-        let startIndex = queue.count
+        let serverStart = queue.count
         queue.append(contentsOf: fresh)
-        return startIndex
+        return local.isEmpty ? serverStart : localStart
     }
 
     /// The Home filters with the tuner's knobs applied. A play or shuffle resets
@@ -1403,6 +1464,10 @@ final class PlayerModel: ObservableObject {
             try? audioSession.setCategory(.playback, mode: .default, options: [])
             try? audioSession.setPreferredSampleRate(48_000)
             try? audioSession.setActive(true)
+            // The route is often only populated once the session is active.
+            Task { @MainActor in
+                EqualizerStore.shared.refreshOutput()
+            }
         }
     }
 
@@ -1413,6 +1478,17 @@ final class PlayerModel: ObservableObject {
                 options: .notifyOthersOnDeactivation
             )
         }
+    }
+
+    /// Creates an item and attaches the equalizer tap to its real audio tracks.
+    /// The mix is built after the asset reports its tracks so the input
+    /// parameters carry the track's ID instead of kCMPersistentTrackID_Invalid.
+    private func makePlayerItem(url: URL) async -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        if let mix = await EqualizerAudioMix.make(for: item) {
+            item.audioMix = mix
+        }
+        return item
     }
 
     private func start(
@@ -1456,7 +1532,10 @@ final class PlayerModel: ObservableObject {
         // phone has no connection at all.
         if let localURL = offline?.localURL(for: song.id)
             ?? PlaybackCache.shared.localURL(for: song) {
-            let item = AVPlayerItem(url: localURL)
+            let item = await makePlayerItem(url: localURL)
+            guard generation == loadGeneration else {
+                return
+            }
             player.replaceCurrentItem(with: item)
             activateAudioSession()
             isPlaying = autoplay
@@ -1526,7 +1605,10 @@ final class PlayerModel: ObservableObject {
                 stream = (url, ticket.gainDb)
             }
 
-            let item = AVPlayerItem(url: stream.url)
+            let item = await makePlayerItem(url: stream.url)
+            guard generation == loadGeneration else {
+                return
+            }
             player.replaceCurrentItem(with: item)
             activateAudioSession()
             // A pause pressed while the ticket was loading must win over autoplay.
@@ -1624,6 +1706,21 @@ final class PlayerModel: ObservableObject {
                 self.crossfadeTask = nil
                 return
             }
+            let item = await self.makePlayerItem(url: stream.url)
+            guard
+                !Task.isCancelled,
+                generation == self.loadGeneration,
+                self.crossfade == nil,
+                self.isPlaying,
+                !self.isRadio,
+                self.party?.isFollowing != true,
+                self.queue.indices.contains(nextIndex),
+                self.queueIndex + 1 == nextIndex,
+                self.queue[nextIndex].song.id == nextSong.id
+            else {
+                self.crossfadeTask = nil
+                return
+            }
             let remaining = self.clock.duration > 0
                 ? self.clock.duration - self.clock.position
                 : maxDuration
@@ -1633,6 +1730,7 @@ final class PlayerModel: ObservableObject {
                 nextIndex: nextIndex,
                 nextSong: nextSong,
                 stream: stream,
+                item: item,
                 duration: duration
             )
         }
@@ -1675,11 +1773,11 @@ final class PlayerModel: ObservableObject {
         nextIndex: Int,
         nextSong: Song,
         stream: (url: URL, gainDb: Double?),
+        item newItem: AVPlayerItem,
         duration: Double
     ) {
         let outgoing = player
         let incoming = standbyPlayer
-        let newItem = AVPlayerItem(url: stream.url)
         let targetVolume = PlaybackPreferences.volume(for: stream.gainDb)
         let oldStart = max(outgoing.volume, 0.0001)
         incoming.volume = 0

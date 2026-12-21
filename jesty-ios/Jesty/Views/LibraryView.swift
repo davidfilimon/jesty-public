@@ -401,10 +401,15 @@ struct LibraryView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     Task {
-                                        // Tapping one row plays the track on its own: the
-                                        // radio continues afterwards instead of replaying
-                                        // the whole collection.
-                                        await player.play(song, in: [song], session: session)
+                                        // Tapping one row starts the collection lazily:
+                                        // the next tracks follow the radio tail instead of
+                                        // queueing the whole library or every liked song.
+                                        await player.play(
+                                            song,
+                                            in: [song],
+                                            session: session,
+                                            radioSource: collectionSongs
+                                        )
                                     }
                                 }
                                 .contextMenu {
@@ -472,10 +477,13 @@ struct LibraryView: View {
     private func songMenu(for song: Song) -> some View {
         SongContextMenuContent(
             song: song,
-            queue: collectionSongs,
+            // The menu's Play starts the collection lazily, matching the row
+            // tap, instead of queueing the whole library or every liked song.
+            queue: [song],
             session: session,
             library: library,
             player: player,
+            radioSource: collectionSongs,
             onOpenAlbum: { selectedAlbum = AlbumRecommendation.fromLibrary(song: $0, songs: library.songs) },
             onDelete: isAdmin ? { pendingDelete = song } : nil
         )

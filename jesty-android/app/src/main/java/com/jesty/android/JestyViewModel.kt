@@ -153,6 +153,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     private var downloadedUpdate: java.io.File? = null
 
+    init {
+        EqualizerRuntime.initialize(application)
+    }
+
     val player = PlayerController(this, application)
     val offline = OfflineStore(application)
     val pendingPlays = PendingPlays(application)

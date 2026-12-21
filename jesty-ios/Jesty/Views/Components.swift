@@ -590,6 +590,9 @@ struct SongContextMenuContent: View {
     let session: Session
     let library: LibraryStore
     let player: PlayerModel
+    /// A loaded collection (Liked songs, library, smart playlist) to walk lazily
+    /// through the radio tail instead of queueing the whole list.
+    var radioSource: [Song]? = nil
     @EnvironmentObject private var similar: SimilarStore
     @EnvironmentObject private var share: ShareCoordinator
     @EnvironmentObject private var offline: OfflineStore
@@ -599,7 +602,7 @@ struct SongContextMenuContent: View {
 
     var body: some View {
         Button {
-            Task { await player.play(song, in: queue, session: session) }
+            Task { await player.play(song, in: queue, session: session, radioSource: radioSource) }
         } label: {
             Label("Play", systemImage: "play.fill")
         }

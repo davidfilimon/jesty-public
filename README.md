@@ -108,8 +108,10 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   private messaging with song/artist/album/playlist cards, listening parties
   with one shared queue, and server-to-server sync with pairing codes.
 - **Audio** — offline loudness analysis (EBU R128-style LUFS) for ReplayGain-style
-  normalisation, tempo/mood/timbre features for recommendations, synced lyrics,
-  ListenBrainz scrobbling.
+  normalisation, tempo/mood/timbre features for recommendations, a 10-band
+  equalizer with presets, custom presets and per-output profiles, AutoEq
+  headphone correction with device detection, synced lyrics, ListenBrainz
+  scrobbling.
 - **Desktop extras** — a tray app with a mini player, configurable global keyboard
   shortcuts that work even when Jesty is in the background, and optional Discord
   Rich Presence showing what you are listening to, including album art.

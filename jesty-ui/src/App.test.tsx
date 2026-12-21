@@ -370,6 +370,26 @@ function openLibrary() {
   fireEvent.click(screen.getByRole('button', { name: /^Library/ }))
 }
 
+function mockPlaylist(playlistSongs: Song[], name = 'Evening mix'): PlaylistSummary {
+  const playlist: PlaylistSummary = {
+    id: 'playlist-1',
+    name,
+    createdAt: '2026-12-01T12:00:00Z',
+    updatedAt: '2026-12-01T12:00:00Z',
+    songCount: playlistSongs.length,
+  }
+  vi.mocked(getPlaylists).mockResolvedValue([playlist])
+  vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs: playlistSongs })
+  return playlist
+}
+
+async function openPlaylist(name: string, firstSong: Song) {
+  openLibrary()
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(name) }))
+  await waitFor(() => expect(getPlaylist).toHaveBeenCalledWith(authTokens.accessToken, 'playlist-1'))
+  await screen.findByRole('button', { name: `Play ${firstSong.title}` })
+}
+
 describe('Jesty UI', () => {
   it('signs in and shows searchable songs from the server', async () => {
     vi.mocked(login).mockResolvedValue(authTokens)
@@ -2558,6 +2578,7 @@ describe('Jesty UI', () => {
     vi.mocked(getSongs).mockResolvedValue(songs)
     vi.mocked(getLikedSongs).mockResolvedValue(songs)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(Math, 'random').mockReturnValue(0)
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
 
@@ -2569,6 +2590,14 @@ describe('Jesty UI', () => {
     // One ticket and one logged play: shuffling must not walk the collection.
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledTimes(1))
     expect(recordPlay).toHaveBeenCalledTimes(1)
+    // The shuffled liked order feeds the radio tail lazily; the recommendation
+    // backend only fills the slots the collection cannot cover.
+    await waitFor(() => expect(getRadioRecommendations).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      ['song-2', 'song-1'],
+      9,
+      expect.objectContaining({ seedSongId: 'song-1' }),
+    ))
   })
 
   it('uses the playlist as the next-song queue and shows its name in the player', async () => {
@@ -2665,20 +2694,19 @@ describe('Jesty UI', () => {
     const fresh: Song = { ...thirdSong, id: 'song-4', title: 'Fresh Pick', artist: 'Night Call' }
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    mockPlaylist([...songs, thirdSong])
     vi.mocked(getRadioRecommendations).mockResolvedValue([
       { song: fresh, reason: 'Because you like synths' },
     ])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalled())
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(3)
 
     // Right-click removes the track without touching the one playing.
@@ -2708,7 +2736,9 @@ describe('Jesty UI', () => {
       vi.advanceTimersByTime(500)
     })
     vi.useRealTimers()
-    const menu = await screen.findByRole('menu')
+    const menu = (await screen.findAllByRole('menu')).find((candidate) =>
+      within(candidate).queryByRole('menuitem', { name: 'Remove from queue' }))
+    if (!menu) throw new Error('The song context menu was not opened')
     expect(within(menu).getByRole('menuitem', { name: 'Remove from queue' })).toBeTruthy()
     // Labels are element children: otherwise the leading icon is the last
     // element and the auto-margin on trailing chevrons pushes the row right.
@@ -2723,17 +2753,16 @@ describe('Jesty UI', () => {
     const second: Song = { ...thirdSong, id: 'song-5', title: 'Fresh Two' }
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    mockPlaylist([...songs, thirdSong])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalled())
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
 
     // The initial radio tail answer is irrelevant here; only the two replaces
     // answer from now on.
@@ -2813,12 +2842,11 @@ describe('Jesty UI', () => {
   it('moves songs from the right-click queue menu without duplicating them', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    mockPlaylist([...songs, thirdSong])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
 
@@ -2828,7 +2856,7 @@ describe('Jesty UI', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: /Play next/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    let dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    let dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
     let items = within(dialog).getAllByRole('listitem')
     expect(within(items[0]).getByText('First Train')).toBeTruthy()
     expect(within(items[1]).getByText('Third Rail')).toBeTruthy()
@@ -2840,7 +2868,7 @@ describe('Jesty UI', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: /Add to queue/ }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
     items = within(dialog).getAllByRole('listitem')
     expect(items).toHaveLength(3)
     expect(within(items[1]).getByText('Quiet Orbit')).toBeTruthy()
@@ -2851,12 +2879,11 @@ describe('Jesty UI', () => {
     const fourthSong: Song = { ...songs[0]!, id: 'song-4', title: 'Late Addition' }
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong, fourthSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong, fourthSong])
+    mockPlaylist([...songs, thirdSong, fourthSong])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
 
@@ -2868,7 +2895,7 @@ describe('Jesty UI', () => {
     await playNext('Late Addition')
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
     const titles = within(dialog)
       .getAllByRole('listitem')
       .map((item) => item.querySelector('strong')?.textContent)
@@ -3094,17 +3121,16 @@ describe('Jesty UI', () => {
   it('shows the shuffled order in the now playing queue', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    mockPlaylist([...songs, thirdSong])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
 
     let items = within(dialog).getAllByRole('listitem')
     expect(within(items[0]).getByText('First Train')).toBeTruthy()
@@ -3124,20 +3150,19 @@ describe('Jesty UI', () => {
   it('shuffles the whole collection when shuffle is turned on mid-collection', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    mockPlaylist([...songs, thirdSong])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
     // Start from the second track so there is a song before the current one.
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
     fireEvent.click(screen.getByRole('button', { name: 'Next song' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-2'))
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: Quiet Orbit' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
 
     vi.spyOn(Math, 'random').mockReturnValue(0)
     fireEvent.click(screen.getByRole('button', { name: 'Random playback' }))
@@ -3154,17 +3179,16 @@ describe('Jesty UI', () => {
   it('keeps the next button working after moving the last queue item up', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
-    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    mockPlaylist([...songs, thirdSong])
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
-    await screen.findByRole('button', { name: 'Play First Train' })
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenNthCalledWith(1, authTokens.accessToken, 'song-1'))
 
     fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    const dialog = await screen.findByRole('dialog', { name: 'Evening mix' })
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Move Third Rail up' }))
 
@@ -3176,10 +3200,20 @@ describe('Jesty UI', () => {
       expect(screen.getByRole('button', { name: 'Open now playing: Third Rail' })).toBeTruthy())
   })
 
-  it('uses the liked queue in random mode without replaying heard songs', async () => {
+  it('plays liked songs in order and fills the rest of the tail with recommendations', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
-    vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
+    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    // Deliberately more than the tail size: the client caps what it queues.
+    const recommendations = Array.from({ length: 12 }, (_, index): Song => ({
+      ...songs[0]!,
+      id: `rec-${index + 1}`,
+      title: `Recommendation ${index + 1}`,
+      filePath: `/music/rec-${index + 1}.wav`,
+    }))
+    vi.mocked(getRadioRecommendations).mockResolvedValue(
+      recommendations.map((song) => ({ song, reason: 'Because you like synths' })),
+    )
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
@@ -3188,21 +3222,126 @@ describe('Jesty UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
     expect(screen.getByText('Playing from Liked songs')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Random playback' }))
-    expect(screen.getByRole('button', { name: 'Random playback' }).getAttribute('aria-pressed')).toBe('true')
+    // The liked collection itself still lists every liked song.
+    expect(screen.getByText('Third Rail')).toBeTruthy()
+    await waitFor(() => expect(getRadioRecommendations).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      ['song-1', 'song-2', 'song-3'],
+      8,
+      expect.objectContaining({ seedSongId: 'song-3' }),
+    ))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next song' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    await waitFor(() => expect(within(dialog).getAllByRole('listitem')).toHaveLength(11))
+    // The remaining liked songs come first, then the radio covers the rest of
+    // the tail; anything beyond the ten slots is capped.
+    expect(within(dialog).getByText('Quiet Orbit')).toBeTruthy()
+    expect(within(dialog).getByText('Third Rail')).toBeTruthy()
+    expect(within(dialog).getByText('Recommendation 8')).toBeTruthy()
+    expect(within(dialog).queryByText('Recommendation 9')).toBeNull()
+  })
 
-    await waitFor(() => {
-      expect(getPlaybackTicket).toHaveBeenLastCalledWith(authTokens.accessToken, 'song-2')
-      expect(screen.getByRole('button', { name: 'Next song' }).hasAttribute('disabled')).toBe(true)
+  it('keeps only the radio tail queued when Liked songs has many tracks', async () => {
+    const manyLiked = Array.from({ length: 20 }, (_, index): Song => ({
+      ...songs[0]!,
+      id: `liked-${index + 1}`,
+      title: `Liked Track ${String(index + 1).padStart(2, '0')}`,
+      filePath: `/music/liked-${index + 1}.wav`,
+    }))
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(manyLiked)
+    vi.mocked(getLikedSongs).mockResolvedValue(manyLiked)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+
+    await screen.findByRole('button', { name: 'Play Liked Track 01' })
+    fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'liked-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open now playing: Liked Track 01' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    // Only the current track and ten tracks ahead are queued; the other ten
+    // liked songs wait in the collection and are pulled in as the queue moves.
+    await waitFor(() => expect(within(dialog).getAllByRole('listitem')).toHaveLength(11))
+    expect(within(dialog).getByText('Liked Track 11')).toBeTruthy()
+    expect(within(dialog).queryByText('Liked Track 12')).toBeNull()
+    expect(getRadioRecommendations).not.toHaveBeenCalled()
+  })
+
+  it('starts the radio from a liked row instead of queueing the whole library', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([...songs, thirdSong])
+    vi.mocked(getLikedSongs).mockResolvedValue([...songs, thirdSong])
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Play Quiet Orbit' }))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-2'))
+    await waitFor(() => expect(getRadioRecommendations).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      ['song-2', 'song-3'],
+      9,
+      expect.objectContaining({ seedSongId: 'song-3' }),
+    ))
+    fireEvent.click(screen.getByRole('button', { name: 'Open now playing: Quiet Orbit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Liked songs' })
+    // The clicked track continues through the later liked songs, not the ones
+    // before it and not the rest of the library.
+    expect(within(dialog).getByText('Third Rail')).toBeTruthy()
+    expect(within(dialog).queryByText('First Train')).toBeNull()
+  })
+
+  it('keeps only the radio tail queued when a smart playlist matches many songs', async () => {
+    const extraSongs = Array.from({ length: 12 }, (_, index): Song => ({
+      ...songs[0]!,
+      id: `smart-${index + 1}`,
+      title: `Smart Track ${String(index + 1).padStart(2, '0')}`,
+      filePath: `/music/smart-${index + 1}.wav`,
+    }))
+    const smartSongs = [...songs, thirdSong, ...extraSongs]
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(smartSongs)
+    vi.mocked(getSmartPlaylists).mockResolvedValue([{
+      id: 'never-played',
+      name: 'Never played',
+      description: 'Songs you have not played yet.',
+      songCount: smartSongs.length,
+    }])
+    vi.mocked(getSmartPlaylist).mockResolvedValue({
+      id: 'never-played',
+      name: 'Never played',
+      description: 'Songs you have not played yet.',
+      songCount: smartSongs.length,
+      songs: smartSongs,
     })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    render(<App />)
+    openLibrary()
+    fireEvent.click(await screen.findByRole('button', { name: /^Never played/ }))
+    await waitFor(() => expect(getSmartPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'never-played',
+    ))
+    await screen.findByRole('button', { name: 'Play First Train' })
+    fireEvent.click(screen.getByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
+    fireEvent.click(screen.getByRole('button', { name: 'Open now playing: First Train' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Never played' })
+    // The computed playlist is walked lazily: only the current track and ten
+    // tracks ahead are queued, not all matches at once.
+    await waitFor(() => expect(within(dialog).getAllByRole('listitem')).toHaveLength(11))
+    expect(within(dialog).getByText('Smart Track 08')).toBeTruthy()
+    expect(within(dialog).queryByText('Smart Track 09')).toBeNull()
+    expect(getRadioRecommendations).not.toHaveBeenCalled()
   })
 
   it('offers shuffle only for a playlist or album queue', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
     vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
     openLibrary()
@@ -3210,12 +3349,20 @@ describe('Jesty UI', () => {
     // A single library song hands the queue to the radio, which orders it.
     fireEvent.click(await screen.findByRole('button', { name: 'Play First Train' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
-    const shuffle = screen.getByRole('button', { name: 'Random playback' })
+    let shuffle = screen.getByRole('button', { name: 'Random playback' })
     expect(shuffle.hasAttribute('disabled')).toBe(true)
     expect(shuffle.getAttribute('aria-pressed')).toBe('false')
 
-    // Playing a playlist keeps the order the listener chose, so shuffle works.
+    // Liked songs also hand the queue to the radio instead of queueing everything.
     fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenLastCalledWith(authTokens.accessToken, 'song-1'))
+    shuffle = screen.getByRole('button', { name: 'Random playback' })
+    expect(shuffle.hasAttribute('disabled')).toBe(true)
+
+    // Playing a playlist keeps the order the listener chose, so shuffle works.
+    fireEvent.click(await screen.findByRole('button', { name: /Evening mix/ }))
+    await waitFor(() => expect(getPlaylist).toHaveBeenCalledWith(authTokens.accessToken, 'playlist-1'))
     fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Random playback' }).hasAttribute('disabled')).toBe(false))
@@ -3226,14 +3373,14 @@ describe('Jesty UI', () => {
   it('restarts the track on previous unless it is in its first five seconds', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
       expiresAt: '2026-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
     await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
@@ -3515,11 +3662,11 @@ describe('Jesty UI', () => {
   it('toggles playback with Space without stealing keys from text fields', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
 
     // A playlist queue, not a single song: only then is shuffle available.
     fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
@@ -5086,7 +5233,7 @@ describe('Jesty UI', () => {
       crossfadeSeconds: 6,
     }))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
       expiresAt: '2026-12-02T15:00:00Z',
@@ -5094,7 +5241,7 @@ describe('Jesty UI', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
     fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
 
     await waitFor(() =>
@@ -5139,7 +5286,7 @@ describe('Jesty UI', () => {
       crossfadeSeconds: 6,
     }))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
       expiresAt: '2026-12-02T15:00:00Z',
@@ -5148,7 +5295,7 @@ describe('Jesty UI', () => {
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new DOMException('Aborted', 'AbortError'))))
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
     fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
 
     await waitFor(() =>
@@ -5177,7 +5324,7 @@ describe('Jesty UI', () => {
       crossfadeSeconds: 6,
     }))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
       expiresAt: '2026-12-02T15:00:00Z',
@@ -5206,7 +5353,7 @@ describe('Jesty UI', () => {
     }
     await storeCachedAudio('song-2', new Blob(['audio'], { type: 'audio/mpeg' }))
     render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'Liked songs' }))
+    await openPlaylist('Evening mix', songs[0]!)
     fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
 
     await waitFor(() => expect(screen.getByLabelText('Audio player').getAttribute('src'))

@@ -1717,12 +1717,15 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                     }
                 } else {
                     item { Spacer(Modifier.height(8.dp)) }
-                    itemsIndexed(filtered, key = { index, song -> "$index-${song.id}" }) { index, song ->
+                    itemsIndexed(filtered, key = { index, song -> "$index-${song.id}" }) { _, song ->
                         SongRow(
                             song = song,
                             viewModel = viewModel,
                             isCurrent = viewModel.player.currentSong?.id == song.id,
-                            onPlay = { viewModel.player.play(song, filtered, index) },
+                            // One song starts the collection lazily: the rest of the
+                            // library or liked songs follows the radio tail, so thousands
+                            // of rows are never queued at once.
+                            onPlay = { viewModel.player.play(song, listOf(song), 0, radioQueue = filtered) },
                             onPlayNext = { viewModel.player.playNext(song) },
                             onAddToQueue = { viewModel.player.addToQueue(song) },
                             onDelete = if (isAdmin) {
@@ -1998,6 +2001,10 @@ fun PlaylistDetailScreen(
     }
 
     val allSongs = details?.songs ?: smartDetails?.songs ?: emptyList()
+    // Smart playlists are computed over the whole library and can hold thousands
+    // of songs. Play one track and let the radio fill the rest instead of
+    // queueing every match; hand-picked playlists keep their own queue.
+    val seedsRadio = summary == null && smart != null
     val searchQuery = remember(query) { prepareSearchQuery(query) }
     val songEntries = remember(allSongs) { buildSongSearchIndex(allSongs) }
     val songs = remember(songEntries, searchQuery) {
@@ -2152,12 +2159,37 @@ fun PlaylistDetailScreen(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PillButton("Play", onClick = { viewModel.player.play(allSongs[0], allSongs, 0) }, icon = Icons.Default.PlayArrow)
+                PillButton(
+                    text = "Play",
+                    onClick = {
+                        if (seedsRadio) {
+                            viewModel.player.play(
+                                allSongs[0],
+                                listOf(allSongs[0]),
+                                0,
+                                radioQueue = allSongs,
+                            )
+                        } else {
+                            viewModel.player.play(allSongs[0], allSongs, 0)
+                        }
+                    },
+                    icon = Icons.Default.PlayArrow,
+                )
                 PillButton(
                     text = "Shuffle",
                     onClick = {
-                        val shuffled = allSongs.shuffled()
-                        viewModel.player.play(shuffled[0], shuffled, 0)
+                        if (seedsRadio) {
+                            val shuffled = allSongs.shuffled()
+                            viewModel.player.play(
+                                shuffled[0],
+                                listOf(shuffled[0]),
+                                0,
+                                radioQueue = shuffled,
+                            )
+                        } else {
+                            val shuffled = allSongs.shuffled()
+                            viewModel.player.play(shuffled[0], shuffled, 0)
+                        }
                     },
                     icon = Icons.Default.Shuffle,
                     secondary = true,
@@ -2248,7 +2280,18 @@ fun PlaylistDetailScreen(
                         song = song,
                         viewModel = viewModel,
                         isCurrent = viewModel.player.currentSong?.id == song.id,
-                        onPlay = { viewModel.player.play(song, songs, index) },
+                        onPlay = {
+                            if (seedsRadio) {
+                                viewModel.player.play(
+                                    song,
+                                    listOf(song),
+                                    0,
+                                    radioQueue = songs,
+                                )
+                            } else {
+                                viewModel.player.play(song, songs, index)
+                            }
+                        },
                         onPlayNext = { viewModel.player.playNext(song) },
                         onAddToQueue = { viewModel.player.addToQueue(song) },
                         onRemoveFromPlaylist = if (canEdit && playlistId != null) {

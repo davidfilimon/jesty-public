@@ -470,7 +470,36 @@ enum EqualizerAudioMix {
     /// Builds a fresh audio mix containing a processing tap for one AVPlayerItem.
     /// Each item gets its own tap; the tap reads the shared runtime snapshot so
     /// settings changes apply immediately without rebuilding the item.
-    static func make() -> AVAudioMix? {
+    ///
+    /// The input parameters must be created with the asset's real audio track
+    /// (and its track ID). `AVMutableAudioMixInputParameters()` without a track
+    /// keeps `kCMPersistentTrackID_Invalid` (0), and AVFoundation then often
+    /// skips the tap altogether on progressive/streamed media.
+    static func make(for item: AVPlayerItem) async -> AVAudioMix? {
+        let tracks: [AVAssetTrack]
+        do {
+            tracks = try await item.asset.loadTracks(withMediaType: .audio)
+        } catch {
+            return nil
+        }
+        guard !tracks.isEmpty else { return nil }
+
+        var inputs: [AVMutableAudioMixInputParameters] = []
+        for track in tracks {
+            guard let tap = makeTap() else { continue }
+            let parameters = AVMutableAudioMixInputParameters(track: track)
+            parameters.trackID = track.trackID
+            parameters.audioTapProcessor = tap
+            inputs.append(parameters)
+        }
+        guard !inputs.isEmpty else { return nil }
+
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = inputs
+        return mix
+    }
+
+    private static func makeTap() -> MTAudioProcessingTap? {
         let processor = EqualizerTapProcessor()
         let clientInfo = Unmanaged.passRetained(processor).toOpaque()
         var callbacks = MTAudioProcessingTapCallbacks(
@@ -493,10 +522,6 @@ enum EqualizerAudioMix {
             Unmanaged<EqualizerTapProcessor>.fromOpaque(clientInfo).release()
             return nil
         }
-        let parameters = AVMutableAudioMixInputParameters()
-        parameters.audioTapProcessor = tap
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = [parameters]
-        return mix
+        return tap
     }
 }

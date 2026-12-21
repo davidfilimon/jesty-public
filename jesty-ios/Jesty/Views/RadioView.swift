@@ -189,7 +189,7 @@ struct RadioView: View {
             ) {
                 ForEach(stations) { station in
                     RadioCard(station: station, isActive: station.id == activeStationId) {
-                        player.playRadio(station, session: session)
+                        Task { await player.playRadio(station, session: session) }
                     }
                 }
             }

@@ -110,6 +110,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     private var crossfadeState: CrossfadeState? = null
     private var pendingHandoff: PendingHandoff? = null
     private var loadingTail = false
+    // Liked songs, the library and smart playlists can hold the whole collection.
+    // They feed the queue in lazy chunks instead of queueing every row at once;
+    // the recommendation radio takes over once the local source is exhausted.
+    private var localRadioQueue: List<Song> = emptyList()
+    private var localRadioCursor = 0
     private var applyingPartyCommand = false
     private var pendingTransferSeek: Double? = null
 
@@ -607,7 +612,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         scope.launch { vm.recordListened(songId, playSession, listened, completed) }
     }
 
-    fun play(song: Song, list: List<Song>, index: Int, reason: String? = null) {
+    fun play(
+        song: Song,
+        list: List<Song>,
+        index: Int,
+        reason: String? = null,
+        radioQueue: List<Song>? = null,
+    ) {
         if (vm.party.isFollowing && !applyingPartyCommand) {
             vm.party.sendCommand(
                 action = "playSong",
@@ -623,6 +634,17 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         upNextTuner = UpNextTuner.All
         queue = list
         queueIndex = if (index in list.indices) index else 0
+        if (list.size <= 1 && radioQueue != null && radioQueue.isNotEmpty()) {
+            val sourceIndex = radioQueue.indexOfFirst { it.id == song.id }
+            localRadioQueue = radioQueue
+            localRadioCursor = if (sourceIndex >= 0) sourceIndex + 1 else 0
+            // Queue only the next tail of the collection up front; the rest is
+            // pulled lazily when the queue reaches the end of this chunk.
+            val local = takeLocalRadioSongs(10)
+            if (local.isNotEmpty()) queue = list + local
+        } else {
+            resetLocalRadio()
+        }
         currentSong = song
         isRadio = false
         radioStation = null
@@ -812,6 +834,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             queueIndex == index && currentSong?.id == song.id
         if (!sameQueue) {
             finishActivePlay()
+            resetLocalRadio()
             originalQueue = queue
             shuffle = false
             this.queue = queue
@@ -849,6 +872,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun playRadio(station: RadioStation) {
         finishActivePlay()
+        resetLocalRadio()
         playGeneration++
         prefetchJob?.cancel()
         prefetchJob = null
@@ -936,6 +960,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         // Keep the listening history and the current track, and hand the rest of
         // the queue back to the radio so the next pick follows the new tuner.
         cancelCrossfadeIfActive()
+        resetLocalRadio()
         if (queue.size > queueIndex + 1) {
             queue = queue.take(queueIndex + 1)
         }
@@ -962,10 +987,21 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         if (loadingTail || queue.isEmpty()) return
+        val local = takeLocalRadioSongs(10)
+        if (local.size >= 10) {
+            val start = queue.size
+            queue = queue + local
+            finishActivePlay()
+            queueIndex = start
+            currentSong = queue[start]
+            startSong(queue[start], null)
+            return
+        }
         loadingTail = true
         val generation = playGeneration
-        val seed = currentSong?.id ?: queue.lastOrNull()?.id
-        val exclude = queue.takeLast(50).map { it.id }
+        val seed = local.lastOrNull()?.id ?: currentSong?.id ?: queue.lastOrNull()?.id
+        val exclude = queue.takeLast(50).map { it.id } + local.map { it.id }
+        val needed = 10 - local.size
         val tuner = upNextTuner
         val baseFilters = vm.homeFilters
         val filters = when (tuner) {
@@ -979,16 +1015,19 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val fetched = if (tuner == UpNextTuner.Similar && seed != null) {
                     vm.fetchSimilarSongs(seed, 20).map { it.song }
                 } else {
-                    vm.fetchRecommendations(exclude, seed, 10, filters).map { it.song }
+                    vm.fetchRecommendations(exclude, seed, needed, filters).map { it.song }
                 }
                 // Stopped, signed out or replaced while the recommendations loaded.
                 if (generation != playGeneration) return@launch
                 val fresh = fetched
-                    .filter { candidate -> queue.none { it.id == candidate.id } }
-                    .take(10)
-                if (fresh.isNotEmpty()) {
+                    .filter { candidate ->
+                        queue.none { it.id == candidate.id } && local.none { it.id == candidate.id }
+                    }
+                    .take(needed)
+                val chunk = local + fresh
+                if (chunk.isNotEmpty()) {
                     val start = queue.size
-                    queue = queue + fresh
+                    queue = queue + chunk
                     finishActivePlay()
                     queueIndex = start
                     currentSong = queue[start]
@@ -997,11 +1036,39 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     withPlayer { player -> player.pause() }
                 }
             } catch (_: Exception) {
-                withPlayer { player -> player.pause() }
+                if (local.isNotEmpty()) {
+                    val start = queue.size
+                    queue = queue + local
+                    finishActivePlay()
+                    queueIndex = start
+                    currentSong = queue[start]
+                    startSong(queue[start], null)
+                } else {
+                    withPlayer { player -> player.pause() }
+                }
             } finally {
                 loadingTail = false
             }
         }
+    }
+
+    private fun resetLocalRadio() {
+        localRadioQueue = emptyList()
+        localRadioCursor = 0
+    }
+
+    private fun takeLocalRadioSongs(count: Int): List<Song> {
+        if (localRadioQueue.isEmpty() || count <= 0) return emptyList()
+        val known = queue.mapTo(HashSet()) { it.id }
+        val picked = ArrayList<Song>(minOf(count, localRadioQueue.size - localRadioCursor))
+        while (localRadioCursor < localRadioQueue.size && picked.size < count) {
+            val song = localRadioQueue[localRadioCursor]
+            localRadioCursor += 1
+            if (!known.add(song.id)) continue
+            picked.add(song)
+        }
+        if (localRadioCursor >= localRadioQueue.size) resetLocalRadio()
+        return picked
     }
 
     fun previous() {
@@ -1190,6 +1257,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         currentSong = null
         queue = emptyList()
         queueIndex = -1
+        resetLocalRadio()
         originalQueue = emptyList()
         shuffle = false
         upNextTuner = UpNextTuner.All

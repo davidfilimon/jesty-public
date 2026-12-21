@@ -401,17 +401,28 @@ struct SmartPlaylistDetailView: View {
                             )
                             .contentShape(Rectangle())
                             .onTapGesture {
-                                Task { await player.play(song, in: songs, session: session) }
+                                // Smart playlists are computed over the whole library and
+                                // can hold thousands of songs. They walk the loaded list
+                                // lazily through the radio tail instead of queueing it all.
+                                Task {
+                                    await player.play(
+                                        song,
+                                        in: [song],
+                                        session: session,
+                                        radioSource: songs
+                                    )
+                                }
                             }
                             .accessibilityAddTraits(.isButton)
                             .songSwipeActions(song)
                             .contextMenu {
                                 SongContextMenuContent(
                                     song: song,
-                                    queue: songs,
+                                    queue: [song],
                                     session: session,
                                     library: library,
-                                    player: player
+                                    player: player,
+                                    radioSource: songs
                                 )
                             }
                             Rectangle()

@@ -1576,7 +1576,14 @@ function LibraryScreen({
   onClearActionError: () => void
   onSetActionError: (message: string) => void
   onDismissPlaylistNotice: () => void
-  onPlaySong: (song: Song, queue: Song[], queueName: string, queueIndex: number, seedRadio?: boolean) => void
+  onPlaySong: (
+    song: Song,
+    queue: Song[],
+    queueName: string,
+    queueIndex: number,
+    seedRadio?: boolean,
+    radioQueue?: Song[],
+  ) => void
   onPlayNextInQueue: (song: Song) => void
   onAddToQueue: (song: Song) => void
   onShufflePlay: (queue: Song[], queueName: string) => void
@@ -3576,7 +3583,13 @@ function LibraryScreen({
   })
 
   // A guest who picks a song asks the host to switch the shared queue.
-  function partyPlaySong(song: Song, queue: Song[], name: string, index: number) {
+  function partyPlaySong(
+    song: Song,
+    queue: Song[],
+    name: string,
+    index: number,
+    radioQueue?: Song[],
+  ) {
     if (partyFollowing) {
       partyTransport({
         action: 'playSong',
@@ -3586,15 +3599,21 @@ function LibraryScreen({
       })
       return
     }
-    onPlaySong(song, queue, name, index)
+    onPlaySong(song, queue, name, index, undefined, radioQueue)
   }
 
   // The menu's Play does what clicking the row does: one track seeds the radio
-  // from the Library, while a playlist keeps its own queue.
+  // from the Library, while Liked songs and computed smart playlists walk their
+  // loaded list lazily through the radio tail so thousands of rows are never
+  // queued at once. A hand-picked playlist keeps its own queue.
   function playSongFromMenu(song: Song) {
     if (playbackBusy) return
     if (activeCollection === 'library') {
       partyPlaySong(song, [song], collectionQueueName, 0)
+      return
+    }
+    if (activeCollection === 'liked' || smartId) {
+      partyPlaySong(song, [song], collectionQueueName, 0, orderedCollectionSongs)
       return
     }
     const queueIndex = queueSongs.indexOf(song)
@@ -5347,7 +5366,10 @@ function LibraryScreen({
               <div className="collection-hero__actions">
                 {/* The Library is click-to-play: one song starts the recommendation
                     radio, so a whole-collection button here would queue thousands
-                    of rows. Playlists keep their Play and Shuffle actions. */}
+                    of rows. Liked songs and computed smart playlists are just as
+                    large, so their Play and Shuffle pick one track and let the
+                    radio fill the tail instead of queueing every song. Hand-picked
+                    playlists keep their own Play and Shuffle actions. */}
                 {activeCollection !== 'library' && (
                   <>
                     <button
@@ -5358,6 +5380,10 @@ function LibraryScreen({
                       onClick={() => {
                         const first = orderedCollectionSongs[0]
                         if (!first) return
+                        if (activeCollection === 'liked' || smartId) {
+                          partyPlaySong(first, [first], collectionQueueName, 0, orderedCollectionSongs)
+                          return
+                        }
                         partyPlaySong(first, orderedCollectionSongs, collectionQueueName, 0)
                       }}
                     >
@@ -5371,6 +5397,13 @@ function LibraryScreen({
                       disabled={orderedCollectionSongs.length === 0 || playbackBusy}
                       onClick={() => {
                         if (orderedCollectionSongs.length === 0) return
+                        if (activeCollection === 'liked' || smartId) {
+                          const shuffled = shuffleSongs(orderedCollectionSongs)
+                          const picked = shuffled[0]
+                          if (!picked) return
+                          partyPlaySong(picked, [picked], collectionQueueName, 0, shuffled)
+                          return
+                        }
                         onShufflePlay(orderedCollectionSongs, collectionQueueName)
                       }}
                     >
@@ -7050,6 +7083,8 @@ function App() {
     radioSeedRef.current = null
     radioStartedAtRef.current = null
     radioAvoidRef.current = []
+    localRadioQueueRef.current = []
+    localRadioCursorRef.current = 0
     radioModeRef.current = false
     radioTunerRef.current = 'all'
     setRadioStation(null)
@@ -7134,6 +7169,11 @@ function App() {
   // even if the first recommendation request beats the play row.
   const radioStartedAtRef = useRef<string | null>(null)
   const radioAvoidRef = useRef<string[]>([])
+  // Liked songs and smart playlists can hold the whole library. A local radio
+  // source feeds them into the queue one tail at a time instead of queueing
+  // thousands of rows at once; the recommendation radio takes over at the end.
+  const localRadioQueueRef = useRef<Song[]>([])
+  const localRadioCursorRef = useRef(0)
   const playbackQueueRef = useRef<Song[]>([])
   const playbackQueueIndexRef = useRef(-1)
   useEffect(() => {
@@ -8525,6 +8565,7 @@ function App() {
     queueName: string,
     queueIndex: number,
     seedRadio = true,
+    radioQueue?: Song[],
   ) {
     originalQueueRef.current = queue
     playNextLaneRef.current = []
@@ -8545,6 +8586,14 @@ function App() {
     writeRadioMode(seedsRadio)
     // A queue the radio owns has no order for the listener to shuffle.
     if (seedsRadio) setShuffleEnabled(false)
+    if (seedsRadio && radioQueue && radioQueue.length > 0) {
+      const sourceIndex = radioQueue.findIndex((item) => item.id === song.id)
+      localRadioQueueRef.current = radioQueue
+      localRadioCursorRef.current = sourceIndex >= 0 ? sourceIndex + 1 : 0
+    } else {
+      localRadioQueueRef.current = []
+      localRadioCursorRef.current = 0
+    }
     radioSeedRef.current = seedsRadio ? song.id : null
     radioStartedAtRef.current = seedsRadio ? new Date().toISOString() : null
     if (seedsRadio) {
@@ -8577,6 +8626,8 @@ function App() {
     radioSeedRef.current = null
     radioStartedAtRef.current = null
     radioAvoidRef.current = []
+    localRadioQueueRef.current = []
+    localRadioCursorRef.current = 0
     const shuffled = shuffleSongs(queue)
     const first = shuffled[0]
     if (!first) return
@@ -8622,6 +8673,8 @@ function App() {
     radioSeedRef.current = null
     radioStartedAtRef.current = null
     radioAvoidRef.current = []
+    localRadioQueueRef.current = []
+    localRadioCursorRef.current = 0
     setRadioStation(station)
     setCurrentSong(radioSong)
     setPlaybackQueue([radioSong])
@@ -8687,7 +8740,8 @@ function App() {
 
       const current = playbackQueueRef.current
       const known = new Set([...queued, ...avoidIds, ...current.map((song) => song.id)])
-      const fresh = items.filter((item) => !known.has(item.song.id))
+      // Never queue more than the requested tail, even if a server returns extra.
+      const fresh = items.filter((item) => !known.has(item.song.id)).slice(0, count)
       const songs = fresh.map((item) => item.song)
       if (songs.length === 0) {
         return { songs, startIndex: -1 }
@@ -8711,19 +8765,58 @@ function App() {
     return request
   }
 
+  /**
+   * Takes up to `count` tracks from a local collection source (Liked songs or a
+   * smart playlist). The list is already loaded for the UI; only this small tail
+   * joins the queue, so starting a huge collection never enqueues every row.
+   */
+  function takeLocalRadioSongs(count: number): Song[] {
+    const source = localRadioQueueRef.current
+    if (source.length === 0 || count <= 0) return []
+    const known = new Set(playbackQueueRef.current.map((song) => song.id))
+    const picked: Song[] = []
+    while (localRadioCursorRef.current < source.length && picked.length < count) {
+      const song = source[localRadioCursorRef.current]
+      localRadioCursorRef.current += 1
+      if (!song || known.has(song.id)) continue
+      known.add(song.id)
+      picked.push(song)
+    }
+    if (localRadioCursorRef.current >= source.length) {
+      localRadioQueueRef.current = []
+      localRadioCursorRef.current = 0
+    }
+    return picked
+  }
+
   async function extendQueueWithRadio(playFirst: boolean, count = RADIO_TAIL) {
     if (!tokens) return
+    const local = takeLocalRadioSongs(count)
+    if (local.length > 0) {
+      const localStart = playbackQueueRef.current.length
+      writeQueue([...playbackQueueRef.current, ...local])
+      // Once the collection is exhausted the recommendations continue from the
+      // last song it provided, not from the first one that started the run.
+      radioSeedRef.current = local[local.length - 1]!.id
+      if (playFirst) {
+        writeQueueIndex(localStart)
+        void startPlayback(local[0]!)
+      }
+    }
+    const remaining = count - local.length
+    if (remaining <= 0) return
     try {
       const { songs, startIndex } = await ensureRadioTracks(
         playbackQueueRef.current,
         radioAvoidRef.current,
-        count,
+        remaining,
       )
-      if (!playFirst || songs.length === 0 || startIndex < 0) return
-      setPlaybackQueueIndex(startIndex)
-      void startPlayback(songs[0])
+      if (!playFirst || local.length > 0 || songs.length === 0 || startIndex < 0) return
+      writeQueueIndex(startIndex)
+      void startPlayback(songs[0]!)
     } catch {
-      // The radio is unreachable: playback stops rather than skipping tracks.
+      // The radio is unreachable: local songs keep playing; without any, stop
+      // rather than skipping tracks.
     }
   }
 
@@ -8746,6 +8839,8 @@ function App() {
     setShuffleEnabled(false)
     radioSeedRef.current = currentSong.id
     radioStartedAtRef.current ??= new Date().toISOString()
+    localRadioQueueRef.current = []
+    localRadioCursorRef.current = 0
     radioGenerationRef.current += 1
     radioAppendRef.current = null
     if (!shuffleEnabled) originalQueueRef.current = kept
@@ -8904,6 +8999,8 @@ function App() {
     radioSeedRef.current = null
     radioStartedAtRef.current = null
     radioAvoidRef.current = []
+    localRadioQueueRef.current = []
+    localRadioCursorRef.current = 0
     playNextLaneRef.current = []
     writeQueue(nextQueue)
     writeQueueIndex(index)
@@ -9253,8 +9350,8 @@ function App() {
         playlistCoverVersion={playlistCoverVersion}
         onPlayPrevious={handlePlayPrevious}
         onPlayNext={handlePlayNext}
-        onPlaySong={(song, queue, queueName, queueIndex, seedRadio) =>
-          void handlePlaySong(song, queue, queueName, queueIndex, seedRadio)}
+        onPlaySong={(song, queue, queueName, queueIndex, seedRadio, radioQueue) =>
+          void handlePlaySong(song, queue, queueName, queueIndex, seedRadio, radioQueue)}
         onPlayNextInQueue={handleEnqueueNext}
         onAddToQueue={handleEnqueueLast}
         onShufflePlay={(queue, queueName) => void handleShufflePlay(queue, queueName)}

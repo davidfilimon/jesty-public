@@ -10,6 +10,7 @@ struct HomeView: View {
     @State private var showFilters = false
     @State private var smartPlaylists: [SmartPlaylistSummary] = []
     @State private var selectedAlbum: AlbumRecommendation?
+    @State private var openMix: DailyMix?
     @State private var filters = HomeFilters()
     @State private var releases: [ReleaseNotification] = []
     @State private var releasesLoading = false
@@ -227,6 +228,12 @@ struct HomeView: View {
             }
             .sheet(item: $selectedAlbum) { album in
                 AlbumDetailView(album: album)
+                    .environmentObject(session)
+                    .environmentObject(player)
+                    .environmentObject(library)
+            }
+            .sheet(item: $openMix) { mix in
+                AlbumDetailView(album: albumFor(mix))
                     .environmentObject(session)
                     .environmentObject(player)
                     .environmentObject(library)
@@ -769,9 +776,60 @@ struct HomeView: View {
         Task { await store.setFilters(next, session: session) }
     }
 
+    private func albumFor(_ mix: DailyMix) -> AlbumRecommendation {
+        AlbumRecommendation(
+            album: mix.title,
+            artist: mix.subtitle,
+            coverSongId: mix.songs.first?.id ?? UUID(),
+            reason: "",
+            songs: mix.songs
+        )
+    }
+
     @ViewBuilder
     private var content: some View {
         if let data = store.data {
+            if let mixes = data.dailyMixes, !mixes.isEmpty {
+                section(title: "Daily mixes") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(mixes) { mix in
+                                Button {
+                                    openMix = mix
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        if let cover = mix.songs.first {
+                                            ArtworkView(songId: cover.id, size: 132)
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(Theme.surfaceElevated)
+                                                .frame(width: 132, height: 132)
+                                                .overlay(
+                                                    Image(systemName: "wand.and.stars")
+                                                        .font(.system(size: 30, weight: .semibold))
+                                                        .foregroundStyle(Theme.accent)
+                                                )
+                                        }
+                                        Text(mix.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Theme.text)
+                                            .lineLimit(2)
+                                        Text("\(mix.songs.count) songs · \(mix.subtitle)")
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: 132, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Open \(mix.title)")
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
             if !data.recentlyPlayed.isEmpty {
                 section(title: "Recently played") {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -912,6 +970,7 @@ struct HomeView: View {
 
             if data.recentlyPlayed.isEmpty && data.recommended.isEmpty
                 && (data.community?.isEmpty ?? true)
+                && (data.dailyMixes?.isEmpty ?? true)
                 && homePlaylists.isEmpty && smartPlaylists.isEmpty {
                 emptyState
             }
@@ -1089,7 +1148,7 @@ struct HomeView: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(Theme.surfaceElevated)
                     .frame(width: 132, height: 132)
-                Image(systemName: smartPlaylistSymbol(smart.id))
+                Image(systemName: smartPlaylistSymbol(smart.custom == true ? "custom" : smart.id))
                     .font(.system(size: 34, weight: .semibold))
                     .foregroundStyle(Theme.accent)
             }

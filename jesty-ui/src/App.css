@@ -10292,3 +10292,140 @@ a.message-card--album {
   color: var(--text-muted);
   font-size: 13px;
 }
+
+.sidebar-section__add {
+  margin-left: auto;
+}
+
+.taste-dialog,
+.smart-editor {
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(86vh, 820px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.taste-dialog__header,
+.smart-editor__header {
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.taste-dialog__header > div,
+.smart-editor__header > div {
+  flex: 1;
+}
+
+.taste-dialog__body,
+.smart-editor__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.taste-group {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px 12px;
+  margin: 0;
+  min-width: 0;
+}
+
+.taste-group legend {
+  padding: 0 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.taste-chips,
+.taste-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.taste-chip-list--artists {
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.taste-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px 10px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--surface);
+}
+
+.taste-chip input {
+  accent-color: var(--accent);
+}
+
+.taste-chip small {
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.taste-artist-search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+}
+
+.taste-dialog__footer,
+.smart-editor__footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.smart-editor__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 120px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.smart-editor__row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.smart-editor__checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.smart-editor__delete {
+  margin-right: auto;
+}
+
+.taste-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.taste-summary strong {
+  color: var(--text);
+}

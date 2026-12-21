@@ -21,6 +21,7 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
     public DbSet<PlayEvent> PlayEvents => Set<PlayEvent>();
     public DbSet<RecommendationFeedback> RecommendationFeedback => Set<RecommendationFeedback>();
     public DbSet<BlockedArtist> BlockedArtists => Set<BlockedArtist>();
+    public DbSet<UserSmartPlaylist> UserSmartPlaylists => Set<UserSmartPlaylist>();
     public DbSet<SongFeatures> SongFeatures => Set<SongFeatures>();
     public DbSet<SongCover> SongCovers => Set<SongCover>();
     public DbSet<PushDevice> PushDevices => Set<PushDevice>();
@@ -131,6 +132,12 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.Property(user => user.ListenBrainzToken)
                 .HasColumnName("listenbrainz_token")
                 .HasColumnType("character varying(200)");
+            entity.Property(user => user.TasteGenresJson).HasColumnName("taste_genres_json");
+            entity.Property(user => user.TasteOriginsJson).HasColumnName("taste_origins_json");
+            entity.Property(user => user.TasteArtistsJson).HasColumnName("taste_artists_json");
+            entity.Property(user => user.TasteConfigured)
+                .HasColumnName("taste_configured")
+                .HasDefaultValue(false);
         });
         modelBuilder.Entity<RefreshToken>(entity =>
         {
@@ -613,6 +620,28 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.HasOne<UserAccount>()
                 .WithMany()
                 .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        modelBuilder.Entity<UserSmartPlaylist>(entity =>
+        {
+            entity.ToTable("user_smart_playlists");
+            entity.HasKey(playlist => playlist.Id);
+            entity.Property(playlist => playlist.Id).HasColumnName("id");
+            entity.Property(playlist => playlist.UserId).HasColumnName("user_id");
+            entity.Property(playlist => playlist.Name)
+                .HasColumnName("name")
+                .HasColumnType("character varying(100)")
+                .IsRequired();
+            entity.Property(playlist => playlist.RulesJson)
+                .HasColumnName("rules_json")
+                .HasColumnType("text")
+                .IsRequired();
+            entity.Property(playlist => playlist.CreatedAt).HasColumnName("created_at").IsRequired();
+            entity.Property(playlist => playlist.UpdatedAt).HasColumnName("updated_at").IsRequired();
+            entity.HasIndex(playlist => new { playlist.UserId, playlist.CreatedAt });
+            entity.HasOne(playlist => playlist.User)
+                .WithMany()
+                .HasForeignKey(playlist => playlist.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<DirectMessage>(entity =>

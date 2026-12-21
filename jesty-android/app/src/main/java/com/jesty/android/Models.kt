@@ -68,11 +68,26 @@ data class SongRatingInfo(
 )
 
 @Serializable
+data class SmartPlaylistRules(
+    val genres: List<String> = emptyList(),
+    val origins: List<String> = emptyList(),
+    val artists: List<String> = emptyList(),
+    val yearFrom: Int? = null,
+    val yearTo: Int? = null,
+    val minRating: Int? = null,
+    val likedOnly: Boolean = false,
+    val unplayedOnly: Boolean = false,
+    val sort: String = "newest",
+)
+
+@Serializable
 data class SmartPlaylistSummary(
     val id: String,
     val name: String = "",
     val description: String = "",
     val songCount: Int = 0,
+    val custom: Boolean = false,
+    val rules: SmartPlaylistRules? = null,
 )
 
 @Serializable
@@ -81,6 +96,53 @@ data class SmartPlaylistDetails(
     val name: String = "",
     val description: String = "",
     val songs: List<Song> = emptyList(),
+    val custom: Boolean = false,
+    val rules: SmartPlaylistRules? = null,
+)
+
+@Serializable
+data class TasteFacet(
+    val id: String = "",
+    val label: String = "",
+    val songCount: Int = 0,
+)
+
+@Serializable
+data class TasteArtistFacet(
+    val name: String = "",
+    val songCount: Int = 0,
+)
+
+@Serializable
+data class TasteProfile(
+    val configured: Boolean = false,
+    val genres: List<String> = emptyList(),
+    val origins: List<String> = emptyList(),
+    val artists: List<String> = emptyList(),
+    val availableGenres: List<TasteFacet> = emptyList(),
+    val availableOrigins: List<TasteFacet> = emptyList(),
+    val availableArtists: List<TasteArtistFacet> = emptyList(),
+)
+
+@Serializable
+data class DailyMix(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String = "",
+    val songs: List<Song> = emptyList(),
+)
+
+@Serializable
+data class TasteProfileUpdate(
+    val genres: List<String> = emptyList(),
+    val origins: List<String> = emptyList(),
+    val artists: List<String> = emptyList(),
+)
+
+@Serializable
+data class SmartPlaylistWrite(
+    val name: String,
+    val rules: SmartPlaylistRules,
 )
 
 @Serializable
@@ -109,6 +171,7 @@ data class HomeData(
     val yearMax: Int? = null,
     val analyzedSongs: Int = 0,
     val community: List<Recommendation> = emptyList(),
+    val dailyMixes: List<DailyMix> = emptyList(),
 )
 
 @Serializable

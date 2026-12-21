@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   AlbumRecommendation,
+  DailyMix,
   HomeData,
   HomeFilters,
   PlaylistSummary,
@@ -229,6 +230,45 @@ function PlaylistCard({
   )
 }
 
+function DailyMixCard({
+  mix,
+  accessToken,
+  disabled,
+  onOpen,
+}: {
+  mix: DailyMix
+  accessToken: string
+  disabled: boolean
+  onOpen: () => void
+}) {
+  const cover = mix.songs[0]
+  return (
+    <button
+      className="song-card playlist-card"
+      type="button"
+      aria-label={`Open ${mix.title}`}
+      title={mix.subtitle}
+      disabled={disabled}
+      onClick={onOpen}
+    >
+      <div className="song-card__artwork">
+        {cover ? (
+          <CoverArt song={cover} accessToken={accessToken} size="lg" />
+        ) : (
+          <div className="cover-art cover-art--lg playlist-card__tile" aria-hidden="true">
+            <Icon name="sparkles" size={34} />
+          </div>
+        )}
+        <span className="song-card__play song-card__play--open" aria-hidden="true">
+          <Icon name="arrow" size={16} />
+        </span>
+      </div>
+      <strong title={mix.title}>{mix.title}</strong>
+      <span className="song-card__subtitle">{mix.songs.length} songs · {mix.subtitle}</span>
+    </button>
+  )
+}
+
 function SmartPlaylistCard({
   playlist,
   onOpen,
@@ -247,7 +287,7 @@ function SmartPlaylistCard({
     >
       <div className="song-card__artwork">
         <div className="cover-art cover-art--lg playlist-card__tile" aria-hidden="true">
-          <Icon name={smartPlaylistIcon(playlist.id)} size={34} />
+          <Icon name={smartPlaylistIcon(playlist.custom ? 'custom' : playlist.id)} size={34} />
         </div>
         <span className="song-card__play song-card__play--open" aria-hidden="true">
           <Icon name="arrow" size={16} />
@@ -375,6 +415,7 @@ export function HomeView({
   onOpenArtist: (artist: string) => void
 }) {
   const [openAlbum, setOpenAlbum] = useState<AlbumRecommendation | null>(null)
+  const [openMix, setOpenMix] = useState<DailyMix | null>(null)
   const [songMenu, setSongMenu] = useState<{ song: Song; x: number; y: number } | null>(null)
   const [albumMenu, setAlbumMenu] = useState<{ album: AlbumRecommendation; x: number; y: number } | null>(null)
   const [filtersOpen, setFiltersOpen] = useState(false)
@@ -794,6 +835,19 @@ export function HomeView({
 
       {showHomeShelves && (
         <>
+          {(data?.dailyMixes?.length ?? 0) > 0 && (
+            <Shelf id="shelf-daily-mixes" title="Daily mixes" empty={null}>
+              {data!.dailyMixes!.map((mix) => (
+                <DailyMixCard
+                  key={mix.id}
+                  mix={mix}
+                  accessToken={accessToken}
+                  disabled={playbackBusy}
+                  onOpen={() => setOpenMix(mix)}
+                />
+              ))}
+            </Shelf>
+          )}
           <Shelf
             id="shelf-recommended-for-you"
             title="Recommended for you"
@@ -924,6 +978,27 @@ export function HomeView({
           />
         ))}
       </Shelf>
+
+      {openMix && (
+        <AlbumDialog
+          album={{
+            album: openMix.title,
+            artist: openMix.subtitle,
+            cover: openMix.songs[0] ?? null,
+            songs: openMix.songs,
+            queueName: openMix.title,
+          }}
+          accessToken={accessToken}
+          playbackBusy={playbackBusy}
+          currentSongId={currentSongId}
+          isPlaying={isPlaying}
+          onPlaySong={onPlaySong}
+          onShufflePlay={onShufflePlay}
+          onAddToQueue={onAddToQueue}
+          onPlayNext={onPlayNextInQueue}
+          onClose={() => setOpenMix(null)}
+        />
+      )}
 
       {openAlbum && (
         <AlbumDialog

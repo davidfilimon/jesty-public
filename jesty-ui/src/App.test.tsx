@@ -7,9 +7,11 @@ import {
   copyUserPlaylist,
   createParty,
   createPlaylist,
+  createSmartPlaylist,
   deleteAccount,
   deletePlaylist,
   deletePlaylistCover,
+  deleteSmartPlaylist,
   deleteSong,
   getAccountProfile,
   getActivity,
@@ -24,6 +26,7 @@ import {
   getRatings,
   getSmartPlaylist,
   getSmartPlaylists,
+  getTasteProfile,
   getMessageThreads,
   getConversation,
   sendChatMessage,
@@ -67,6 +70,8 @@ import {
   startServerUpdate,
   transferPlayback,
   updateAccountEmail,
+  updateSmartPlaylist,
+  updateTasteProfile,
   updatePartyPlayback,
   updateSong,
   uploadPlaylistCover,
@@ -163,6 +168,19 @@ vi.mock('./api', async (importOriginal) => {
     getRatings: vi.fn().mockResolvedValue([]),
     getSmartPlaylists: vi.fn().mockResolvedValue([]),
     getSmartPlaylist: vi.fn(),
+    createSmartPlaylist: vi.fn(),
+    updateSmartPlaylist: vi.fn(),
+    deleteSmartPlaylist: vi.fn(),
+    getTasteProfile: vi.fn().mockResolvedValue({
+      configured: true,
+      genres: [],
+      origins: [],
+      artists: [],
+      availableGenres: [],
+      availableOrigins: [],
+      availableArtists: [],
+    }),
+    updateTasteProfile: vi.fn(),
     rateSong: vi.fn(),
     clearRating: vi.fn(),
     getPlaybackTicket: vi.fn(),
@@ -342,6 +360,15 @@ beforeEach(() => {
   vi.mocked(getLikedSongs).mockResolvedValue([])
   vi.mocked(getRatings).mockResolvedValue([])
   vi.mocked(getSmartPlaylists).mockResolvedValue([])
+  vi.mocked(getTasteProfile).mockResolvedValue({
+    configured: true,
+    genres: [],
+    origins: [],
+    artists: [],
+    availableGenres: [],
+    availableOrigins: [],
+    availableArtists: [],
+  })
   vi.mocked(getSongCover).mockResolvedValue(null)
   vi.mocked(getSongLyrics).mockResolvedValue(null)
   vi.mocked(getPlaylists).mockResolvedValue([])
@@ -5452,5 +5479,359 @@ describe('Jesty UI', () => {
     expect(screen.queryByText('Recommended for you')).toBeNull()
     openLibrary()
     expect(await screen.findByText('First Train')).toBeTruthy()
+  })
+
+  it('asks a new listener to pick their taste and saves it', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getTasteProfile).mockResolvedValue({
+      configured: false,
+      genres: [],
+      origins: [],
+      artists: [],
+      availableGenres: [{ id: 'pop', label: 'Pop', songCount: 2 }],
+      availableOrigins: [{ id: 'latino', label: 'Latino', songCount: 1 }],
+      availableArtists: [{ name: 'City Lights', songCount: 1 }],
+    })
+    vi.mocked(updateTasteProfile).mockResolvedValue({
+      configured: true,
+      genres: ['pop'],
+      origins: [],
+      artists: ['City Lights'],
+      availableGenres: [{ id: 'pop', label: 'Pop', songCount: 2 }],
+      availableOrigins: [{ id: 'latino', label: 'Latino', songCount: 1 }],
+      availableArtists: [{ name: 'City Lights', songCount: 1 }],
+    })
+    render(<App />)
+
+    const dialog = await screen.findByRole(
+      'dialog',
+      { name: 'Pick what you want to hear' },
+      { timeout: 3000 },
+    )
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Pop/ }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /City Lights/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save and start listening' }))
+
+    await waitFor(() => expect(updateTasteProfile).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      { genres: ['pop'], origins: [], artists: ['City Lights'] },
+    ))
+    await waitFor(() => expect(screen.queryByRole(
+      'dialog',
+      { name: 'Pick what you want to hear' },
+    )).toBeNull())
+  })
+
+  it('skips taste onboarding with everything welcome', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getTasteProfile).mockResolvedValue({
+      configured: false,
+      genres: [],
+      origins: [],
+      artists: [],
+      availableGenres: [{ id: 'pop', label: 'Pop', songCount: 2 }],
+      availableOrigins: [],
+      availableArtists: [{ name: 'City Lights', songCount: 1 }],
+    })
+    vi.mocked(updateTasteProfile).mockResolvedValue({
+      configured: true,
+      genres: [],
+      origins: [],
+      artists: [],
+      availableGenres: [{ id: 'pop', label: 'Pop', songCount: 2 }],
+      availableOrigins: [],
+      availableArtists: [{ name: 'City Lights', songCount: 1 }],
+    })
+    render(<App />)
+
+    const dialog = await screen.findByRole(
+      'dialog',
+      { name: 'Pick what you want to hear' },
+      { timeout: 3000 },
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Skip — show everything' }))
+
+    await waitFor(() => expect(updateTasteProfile).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      { genres: [], origins: [], artists: [] },
+    ))
+  })
+
+  it('does not show taste onboarding on an empty server', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([])
+    vi.mocked(getTasteProfile).mockResolvedValue({
+      configured: false,
+      genres: [],
+      origins: [],
+      artists: [],
+      availableGenres: [],
+      availableOrigins: [],
+      availableArtists: [],
+    })
+    render(<App />)
+
+    await waitFor(() => expect(getTasteProfile).toHaveBeenCalled())
+    // Let the boot splash finish before checking the picker stays hidden.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100))
+    })
+    expect(screen.queryByRole('dialog', { name: 'Pick what you want to hear' })).toBeNull()
+  })
+
+  it('lets a listener edit their taste from the profile page', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    const facets = {
+      availableGenres: [{ id: 'pop', label: 'Pop', songCount: 2 }],
+      availableOrigins: [{ id: 'latino', label: 'Latino', songCount: 1 }],
+      availableArtists: [{ name: 'City Lights', songCount: 1 }],
+    }
+    vi.mocked(getTasteProfile).mockResolvedValue({
+      configured: true,
+      genres: [],
+      origins: [],
+      artists: [],
+      ...facets,
+    })
+    vi.mocked(updateTasteProfile).mockResolvedValue({
+      configured: true,
+      genres: ['pop'],
+      origins: ['latino'],
+      artists: [],
+      ...facets,
+    })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open profile' }))
+    expect(await screen.findByRole('heading', { name: 'Profile' })).toBeTruthy()
+    expect(await screen.findByText('Everything is welcome right now.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit taste' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Your taste' })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Pop/ }))
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /Latino/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save taste' }))
+
+    await waitFor(() => expect(updateTasteProfile).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      { genres: ['pop'], origins: ['latino'], artists: [] },
+    ))
+    expect(await screen.findByText('Your taste is updated. Recommendations follow it now.'))
+      .toBeTruthy()
+  })
+
+  it('creates a custom smart playlist from the sidebar', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    const builtin = {
+      id: 'never-played',
+      name: 'Never played',
+      description: 'Songs you have not played yet.',
+      songCount: 2,
+    }
+    const created = {
+      id: 'custom-1',
+      name: 'Sunday morning',
+      description: '',
+      songCount: 1,
+      custom: true,
+      rules: {
+        genres: ['pop'],
+        origins: [],
+        artists: [],
+        yearFrom: null,
+        yearTo: null,
+        minRating: null,
+        likedOnly: false,
+        unplayedOnly: false,
+        sort: 'newest' as const,
+      },
+    }
+    vi.mocked(getSmartPlaylists).mockResolvedValue([builtin])
+    vi.mocked(getTasteProfile).mockResolvedValue({
+      configured: true,
+      genres: [],
+      origins: [],
+      artists: [],
+      availableGenres: [{ id: 'pop', label: 'Pop', songCount: 2 }],
+      availableOrigins: [],
+      availableArtists: [{ name: 'City Lights', songCount: 1 }],
+    })
+    vi.mocked(createSmartPlaylist).mockImplementation(async () => {
+      vi.mocked(getSmartPlaylists).mockResolvedValue([builtin, created])
+      return { ...created, songs }
+    })
+    vi.mocked(getSmartPlaylist).mockResolvedValue({ ...created, songs })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'New smart playlist' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New smart playlist' })
+    fireEvent.change(within(dialog).getByLabelText('Name'), {
+      target: { value: 'Sunday morning' },
+    })
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: /Pop/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create smart playlist' }))
+
+    await waitFor(() => expect(createSmartPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'Sunday morning',
+      {
+        genres: ['pop'],
+        origins: [],
+        artists: [],
+        yearFrom: null,
+        yearTo: null,
+        minRating: null,
+        likedOnly: false,
+        unplayedOnly: false,
+        sort: 'newest',
+      },
+    ))
+    await waitFor(() => expect(getSmartPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'custom-1',
+    ))
+  })
+
+  it('edits and deletes a custom smart playlist', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    const rules = {
+      genres: ['pop'],
+      origins: [],
+      artists: [],
+      yearFrom: 2000,
+      yearTo: null,
+      minRating: 4,
+      likedOnly: true,
+      unplayedOnly: false,
+      sort: 'rating' as const,
+    }
+    const custom = {
+      id: 'custom-1',
+      name: 'Sunday morning',
+      description: '',
+      songCount: 1,
+      custom: true,
+      rules,
+    }
+    vi.mocked(getSmartPlaylists).mockResolvedValue([custom])
+    vi.mocked(getSmartPlaylist).mockResolvedValue({ ...custom, songs })
+    vi.mocked(updateSmartPlaylist).mockResolvedValue({
+      ...custom,
+      name: 'Sunday chill',
+      songs,
+    })
+    vi.mocked(deleteSmartPlaylist).mockResolvedValue(undefined)
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Sunday morning/ }))
+    await waitFor(() => expect(getSmartPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'custom-1',
+    ))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+    let dialog = await screen.findByRole('dialog', { name: 'Edit smart playlist' })
+    fireEvent.change(within(dialog).getByLabelText('Name'), {
+      target: { value: 'Sunday chill' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(updateSmartPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'custom-1',
+      'Sunday chill',
+      rules,
+    ))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    dialog = await screen.findByRole('dialog', { name: 'Edit smart playlist' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+
+    await waitFor(() => expect(deleteSmartPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'custom-1',
+    ))
+  })
+
+  it('shows Daily mixes on Home and opens a mix', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getHome).mockResolvedValue({
+      recommended: [],
+      recentlyPlayed: [],
+      dailyMixes: [{
+        id: 'mix-pop',
+        title: 'Pop mix',
+        subtitle: 'Pop',
+        songs,
+      }],
+    })
+    render(<App />)
+
+    const shelf = await screen.findByRole('region', { name: 'Daily mixes' })
+    fireEvent.click(within(shelf).getByRole('button', { name: 'Open Pop mix' }))
+    expect(await screen.findByRole('dialog', { name: 'Pop mix' })).toBeTruthy()
+  })
+
+  it('drops a synced playlist from the sidebar after it is added', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    let imported = false
+    vi.mocked(getSharedPlaylists).mockImplementation(async () => [{
+      id: 'shared-1',
+      name: 'Road trip',
+      peerName: 'Studio',
+      songCount: 1,
+      availableSongCount: 1,
+      imported,
+      localPlaylistId: imported ? 'playlist-copy' : null,
+      dismissed: false,
+    }])
+    vi.mocked(getSharedPlaylist).mockResolvedValue({
+      id: 'shared-1',
+      name: 'Road trip',
+      peerName: 'Studio',
+      songCount: 1,
+      availableSongCount: 1,
+      imported: false,
+      localPlaylistId: null,
+      dismissed: false,
+      songs: [{
+        songId: 'song-1',
+        title: 'First Train',
+        artist: 'City Lights',
+        album: 'Weekend Synth',
+        durationSeconds: 75,
+        available: true,
+      }],
+    })
+    vi.mocked(importSharedPlaylist).mockImplementation(async () => {
+      imported = true
+      return { playlistId: 'playlist-copy', name: 'Road trip', songCount: 1 }
+    })
+    render(<App />)
+    openLibrary()
+
+    const synced = await screen.findByRole('group', { name: 'From your synced server' })
+    expect(within(synced).getByText('Road trip')).toBeTruthy()
+    fireEvent.click(within(synced).getByRole('button', { name: /Road trip/ }))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add to my library' }))
+    await waitFor(() => expect(importSharedPlaylist).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      'shared-1',
+    ))
+    await waitFor(() => expect(screen.queryByRole(
+      'group',
+      { name: 'From your synced server' },
+    )).toBeNull())
   })
 })

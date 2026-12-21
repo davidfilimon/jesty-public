@@ -22,6 +22,12 @@ public sealed class UserAccount
     public byte[]? AvatarData { get; set; }
     /// <summary>Per-account ListenBrainz token; null means scrobbling is off.</summary>
     public string? ListenBrainzToken { get; set; }
+    /// <summary>JSON allow-lists from the profile taste picker; empty means everything.</summary>
+    public string? TasteGenresJson { get; set; }
+    public string? TasteOriginsJson { get; set; }
+    public string? TasteArtistsJson { get; set; }
+    /// <summary>True once onboarding was saved or skipped, so it only runs once.</summary>
+    public bool TasteConfigured { get; set; }
     public ICollection<RefreshToken> RefreshTokens { get; } = new List<RefreshToken>();
     public ICollection<Playlist> Playlists { get; } = new List<Playlist>();
     public ICollection<LikedSong> LikedSongs { get; } = new List<LikedSong>();

@@ -765,24 +765,19 @@ enum WhatsNew {
 
     static let features: [WhatsNewFeature] = [
         WhatsNewFeature(
-            "sparkles",
-            "Recommendations that learn your mood",
-            "Jesty follows what you play now, keeps scenes like Romanian and Latin together, and never brings back hidden artists."
+            "wand.and.stars",
+            "Smart playlists that follow your rules",
+            "Create your own smart playlists from genres, languages, artists, years, ratings and liked or unplayed filters. Rules are evaluated live as your library changes."
         ),
         WhatsNewFeature(
-            "shuffle",
-            "Smoother crossfade",
-            "The next track takes over as soon as the blend starts. Skip during the fade and it moves straight to the one after."
+            "music.note.list",
+            "Daily mixes and your taste",
+            "Pick the genres, scenes and artists you want on first launch or later in Profile. Home now builds fresh Daily mixes every day."
         ),
         WhatsNewFeature(
-            "magnifyingglass",
-            "Faster search on mobile",
-            "Instant results even when your library has thousands of songs."
-        ),
-        WhatsNewFeature(
-            "trash",
-            "Clean up from albums",
-            "Long-press a song on your phone or right-click it on desktop to delete it."
+            "checkmark.circle",
+            "Synced playlists that tidy up",
+            "Playlists added from a synced server now leave the synced list once they are copied into your library."
         ),
     ]
 

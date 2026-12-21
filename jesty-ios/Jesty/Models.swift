@@ -228,11 +228,115 @@ struct SongRatingInfo: Codable {
     let rating: Int
 }
 
+struct SmartPlaylistRules: Codable, Hashable {
+    let genres: [String]
+    let origins: [String]
+    let artists: [String]
+    let yearFrom: Int?
+    let yearTo: Int?
+    let minRating: Int?
+    let likedOnly: Bool
+    let unplayedOnly: Bool
+    let sort: String
+
+    init(
+        genres: [String] = [],
+        origins: [String] = [],
+        artists: [String] = [],
+        yearFrom: Int? = nil,
+        yearTo: Int? = nil,
+        minRating: Int? = nil,
+        likedOnly: Bool = false,
+        unplayedOnly: Bool = false,
+        sort: String = "newest"
+    ) {
+        self.genres = genres
+        self.origins = origins
+        self.artists = artists
+        self.yearFrom = yearFrom
+        self.yearTo = yearTo
+        self.minRating = minRating
+        self.likedOnly = likedOnly
+        self.unplayedOnly = unplayedOnly
+        self.sort = sort
+    }
+}
+
 struct SmartPlaylistSummary: Codable, Identifiable, Hashable {
     let id: String
     let name: String
     let description: String
     let songCount: Int
+    let custom: Bool?
+    let rules: SmartPlaylistRules?
+
+    init(
+        id: String,
+        name: String,
+        description: String,
+        songCount: Int,
+        custom: Bool? = nil,
+        rules: SmartPlaylistRules? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.songCount = songCount
+        self.custom = custom
+        self.rules = rules
+    }
+
+    init?(details: SmartPlaylistDetails) {
+        self.init(
+            id: details.id,
+            name: details.name,
+            description: details.description,
+            songCount: details.songs.count,
+            custom: details.custom,
+            rules: details.rules
+        )
+    }
+}
+
+struct TasteFacet: Codable, Identifiable, Hashable {
+    let id: String
+    let label: String
+    let songCount: Int
+}
+
+struct TasteArtistFacet: Codable, Identifiable, Hashable {
+    let name: String
+    let songCount: Int
+
+    var id: String { name }
+}
+
+struct TasteProfile: Codable, Hashable {
+    let configured: Bool
+    let genres: [String]
+    let origins: [String]
+    let artists: [String]
+    let availableGenres: [TasteFacet]
+    let availableOrigins: [TasteFacet]
+    let availableArtists: [TasteArtistFacet]
+}
+
+struct TasteProfileUpdate: Encodable {
+    let genres: [String]
+    let origins: [String]
+    let artists: [String]
+}
+
+struct SmartPlaylistWrite: Encodable {
+    let name: String
+    let rules: SmartPlaylistRules
+}
+
+struct DailyMix: Codable, Identifiable, Hashable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let songs: [Song]
 }
 
 /// Distinct SF Symbol per computed smart playlist so Home and Playlists stay
@@ -252,6 +356,8 @@ func smartPlaylistSymbol(_ id: String) -> String {
         return "star.fill"
     case "never-played":
         return "eye.slash"
+    case "custom":
+        return "wand.and.stars"
     default:
         return "music.note.list"
     }
@@ -262,6 +368,8 @@ struct SmartPlaylistDetails: Codable, Identifiable {
     let name: String
     let description: String
     let songs: [Song]
+    let custom: Bool?
+    let rules: SmartPlaylistRules?
 }
 
 struct RecapSong: Codable, Identifiable {
@@ -514,6 +622,8 @@ struct HomeData: Codable {
     let recommendedAlbums: [AlbumRecommendation]?
     /// Tracks other listeners play that this listener has not heard yet.
     let community: [Recommendation]?
+    /// Per-day mixes built from the listener's taste and library.
+    let dailyMixes: [DailyMix]?
     let genres: [String]?
     /// Origin groups present in the library, e.g. "romanian", "latin".
     let origins: [String]?

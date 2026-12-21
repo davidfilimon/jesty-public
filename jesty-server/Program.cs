@@ -111,6 +111,7 @@ builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();
 builder.Services.AddScoped<RecommendationService>();
+builder.Services.AddScoped<TasteProfileService>();
 builder.Services.AddScoped<SmartPlaylistService>();
 builder.Services.AddScoped<RecapService>();
 builder.Services.AddSingleton<ScrobbleQueue>();
@@ -1609,6 +1610,39 @@ app.MapGet("/api/account/scrobbling", async (
     return Results.Ok(new ScrobblingSettings(!string.IsNullOrWhiteSpace(token)));
 }).RequireAuthorization("UserAccess");
 
+app.MapGet("/api/account/taste", async (
+    ClaimsPrincipal user,
+    TasteProfileService tastes,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    return userId is null
+        ? Results.Unauthorized()
+        : Results.Ok(await tastes.GetAsync(userId.Value, cancellationToken));
+}).RequireAuthorization("UserAccess");
+
+app.MapPut("/api/account/taste", async (
+    UpdateTasteProfileRequest request,
+    ClaimsPrincipal user,
+    TasteProfileService tastes,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    try
+    {
+        return Results.Ok(await tastes.SaveAsync(userId.Value, request, cancellationToken));
+    }
+    catch (InvalidOperationException)
+    {
+        return Results.NotFound();
+    }
+}).RequireAuthorization("UserAccess");
+
 app.MapPut("/api/account/scrobbling", async (
     UpdateScrobblingRequest request,
     ClaimsPrincipal user,
@@ -2363,6 +2397,60 @@ app.MapGet("/api/smart-playlists/{id}", async (
 
     var playlist = await smartPlaylists.GetAsync(userId.Value, id, null, cancellationToken);
     return playlist is null ? Results.NotFound() : Results.Ok(playlist);
+}).RequireAuthorization("UserAccess");
+
+app.MapPost("/api/smart-playlists", async (
+    UserSmartPlaylistRequest request,
+    ClaimsPrincipal user,
+    SmartPlaylistService smartPlaylists,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var playlist = await smartPlaylists.CreateAsync(userId.Value, request, cancellationToken);
+    return playlist is null
+        ? Results.BadRequest(new { error = "Give the smart playlist a name." })
+        : Results.Ok(playlist);
+}).RequireAuthorization("UserAccess");
+
+app.MapPut("/api/smart-playlists/{id:guid}", async (
+    Guid id,
+    UserSmartPlaylistRequest request,
+    ClaimsPrincipal user,
+    SmartPlaylistService smartPlaylists,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var playlist = await smartPlaylists.UpdateAsync(userId.Value, id, request, cancellationToken);
+    return playlist is null
+        ? Results.NotFound(new { error = "That smart playlist no longer exists." })
+        : Results.Ok(playlist);
+}).RequireAuthorization("UserAccess");
+
+app.MapDelete("/api/smart-playlists/{id:guid}", async (
+    Guid id,
+    ClaimsPrincipal user,
+    SmartPlaylistService smartPlaylists,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    return await smartPlaylists.DeleteAsync(userId.Value, id, cancellationToken)
+        ? Results.NoContent()
+        : Results.NotFound();
 }).RequireAuthorization("UserAccess");
 
 app.MapGet("/api/recap", async (

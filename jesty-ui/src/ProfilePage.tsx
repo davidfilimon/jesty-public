@@ -16,6 +16,7 @@ import { ScrobblingCard } from './ScrobblingCard'
 import { PlaybackSettingsCard } from './PlaybackSettingsCard'
 import { EqualizerCard } from './EqualizerCard'
 import { KeybindSettingsCard } from './KeybindSettingsCard'
+import { TasteProfileCard } from './TasteProfileCard'
 
 type ProfileTab = 'account' | 'downloads' | 'equalizer' | 'keybinds' | 'library' | 'server'
 
@@ -378,6 +379,13 @@ export function ProfilePage({
                 </div>
 
                 <PlaybackSettingsCard />
+                <TasteProfileCard
+                  withAccessToken={withAccessToken}
+                  onSaved={() => {
+                    onLibraryChanged?.()
+                    onRefresh?.()
+                  }}
+                />
                 <ScrobblingCard withAccessToken={withAccessToken} />
                 <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
                 <div className="profile-card profile-form">

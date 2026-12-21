@@ -108,6 +108,7 @@ export interface HomeData {
   yearMin?: number | null
   yearMax?: number | null
   analyzedSongs?: number
+  dailyMixes?: DailyMix[]
 }
 
 export type HomePreset = 'for-you' | 'right-now' | 'rediscover' | 'deep-cuts' | 'fresh'
@@ -243,14 +244,62 @@ export interface SongRatingInfo {
   rating: number
 }
 
+export interface SmartPlaylistRules {
+  genres: string[]
+  origins: string[]
+  artists: string[]
+  yearFrom: number | null
+  yearTo: number | null
+  minRating: number | null
+  likedOnly: boolean
+  unplayedOnly: boolean
+  sort: 'newest' | 'title' | 'artist' | 'year' | 'rating'
+}
+
 export interface SmartPlaylistSummary {
   id: string
   name: string
   description: string
   songCount: number
+  custom?: boolean
+  rules?: SmartPlaylistRules | null
 }
 
 export interface SmartPlaylistDetails extends SmartPlaylistSummary {
+  songs: Song[]
+}
+
+export interface TasteFacet {
+  id: string
+  label: string
+  songCount: number
+}
+
+export interface TasteArtistFacet {
+  name: string
+  songCount: number
+}
+
+export interface TasteProfile {
+  configured: boolean
+  genres: string[]
+  origins: string[]
+  artists: string[]
+  availableGenres: TasteFacet[]
+  availableOrigins: TasteFacet[]
+  availableArtists: TasteArtistFacet[]
+}
+
+export interface UpdateTasteProfileRequest {
+  genres: string[]
+  origins: string[]
+  artists: string[]
+}
+
+export interface DailyMix {
+  id: string
+  title: string
+  subtitle: string
   songs: Song[]
 }
 
@@ -1802,6 +1851,50 @@ export function getSmartPlaylist(
     `/api/smart-playlists/${encodeURIComponent(playlistId)}`,
     authorizedRequest(accessToken),
   )
+}
+
+export function createSmartPlaylist(
+  accessToken: string,
+  name: string,
+  rules: SmartPlaylistRules,
+): Promise<SmartPlaylistDetails> {
+  return request(
+    '/api/smart-playlists',
+    jsonRequest('POST', { name, rules }, accessToken),
+  )
+}
+
+export function updateSmartPlaylist(
+  accessToken: string,
+  playlistId: string,
+  name: string,
+  rules: SmartPlaylistRules,
+): Promise<SmartPlaylistDetails> {
+  return request(
+    `/api/smart-playlists/${encodeURIComponent(playlistId)}`,
+    jsonRequest('PUT', { name, rules }, accessToken),
+  )
+}
+
+export async function deleteSmartPlaylist(
+  accessToken: string,
+  playlistId: string,
+): Promise<void> {
+  await request(`/api/smart-playlists/${encodeURIComponent(playlistId)}`, {
+    ...authorizedRequest(accessToken),
+    method: 'DELETE',
+  })
+}
+
+export function getTasteProfile(accessToken: string): Promise<TasteProfile> {
+  return request('/api/account/taste', authorizedRequest(accessToken))
+}
+
+export function updateTasteProfile(
+  accessToken: string,
+  profile: UpdateTasteProfileRequest,
+): Promise<TasteProfile> {
+  return request('/api/account/taste', jsonRequest('PUT', profile, accessToken))
 }
 
 export function getRecap(accessToken: string, year?: number): Promise<YearRecap> {

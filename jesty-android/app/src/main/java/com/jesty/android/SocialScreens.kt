@@ -772,7 +772,7 @@ fun SendCardDialog(
 fun SharedPlaylistsSection(viewModel: JestyViewModel) {
     var opened by remember { mutableStateOf<SharedPlaylistInfo?>(null) }
     LaunchedEffect(Unit) { viewModel.loadSharedPlaylists() }
-    val items = viewModel.sharedPlaylists.filter { !it.dismissed }
+    val items = viewModel.sharedPlaylists.filter { !it.dismissed && !it.imported }
     if (items.isEmpty()) return
     Column(Modifier.fillMaxWidth()) {
         SectionTitle("From your synced server")

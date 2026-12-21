@@ -165,6 +165,8 @@ struct ProfileView: View {
             divider
             playbackSection
             divider
+            TasteSettingsSection()
+            divider
             scrobblingSection
             divider
             devicesSection
@@ -2016,5 +2018,366 @@ private struct RecapSheet: View {
                 }
             }
         }
+    }
+}
+
+/// Profile card for the taste allow-lists. It edits the same profile the
+/// first-run onboarding writes, so restrictions can be changed later.
+struct TasteSettingsSection: View {
+    @EnvironmentObject private var session: Session
+    @EnvironmentObject private var home: HomeStore
+
+    @State private var profile: TasteProfile?
+    @State private var loading = true
+    @State private var editing = false
+    @State private var busy = false
+    @State private var errorMessage: String?
+    @State private var notice: String?
+
+    private var hasLibrary: Bool {
+        guard let profile else { return false }
+        return !profile.availableGenres.isEmpty
+            || !profile.availableOrigins.isEmpty
+            || !profile.availableArtists.isEmpty
+    }
+
+    private var summaryLines: [String] {
+        guard let profile else { return [] }
+        let genreLabels = Dictionary(uniqueKeysWithValues: profile.availableGenres.map { ($0.id, $0.label) })
+        let originLabels = Dictionary(uniqueKeysWithValues: profile.availableOrigins.map { ($0.id, $0.label) })
+        var lines: [String] = []
+        if !profile.genres.isEmpty {
+            lines.append("Genres: " + profile.genres.map { genreLabels[$0] ?? $0 }.joined(separator: ", "))
+        }
+        if !profile.origins.isEmpty {
+            lines.append("Languages: " + profile.origins.map { originLabels[$0] ?? $0 }.joined(separator: ", "))
+        }
+        if !profile.artists.isEmpty {
+            let shown = profile.artists.prefix(5).joined(separator: ", ")
+            let extra = profile.artists.count > 5 ? " +\(profile.artists.count - 5)" : ""
+            lines.append("Artists: \(shown)\(extra)")
+        }
+        return lines
+    }
+
+    var body: some View {
+        JestySection("Your taste") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Choose the genres, languages and artists you want in recommendations, smart playlists and Daily mixes. Leave it empty to hear everything on the server.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+
+                if let errorMessage {
+                    Text(errorMessage).font(.caption).foregroundStyle(Theme.accent)
+                }
+                if let notice {
+                    Text(notice).font(.caption).foregroundStyle(Theme.accent)
+                }
+
+                if loading && profile == nil {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(Theme.accent)
+                        Text("Loading your taste…").font(.caption).foregroundStyle(Theme.secondary)
+                    }
+                } else if profile != nil {
+                    if !hasLibrary {
+                        Text("Add some songs to the server first, then you can pick genres, languages and artists here.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    } else if summaryLines.isEmpty {
+                        Text("Everything is welcome right now.")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.text)
+                    } else {
+                        Text(summaryLines.joined(separator: "\n"))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.text)
+                    }
+                    JestyPillButton(
+                        title: "Edit taste",
+                        systemImage: "slider.horizontal.3",
+                        disabled: !hasLibrary || busy
+                    ) {
+                        errorMessage = nil
+                        editing = true
+                    }
+                }
+            }
+        }
+        .task { await load() }
+        .sheet(isPresented: $editing) {
+            if let profile {
+                TastePickerView(
+                    profile: profile,
+                    onboarding: false,
+                    busy: busy,
+                    errorMessage: errorMessage,
+                    onSave: { genres, origins, artists in
+                        Task { await save(genres: genres, origins: origins, artists: artists) }
+                    },
+                    onClose: {
+                        if !busy { editing = false }
+                    }
+                )
+            }
+        }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            profile = try await session.authorized { api, token in
+                try await api.tasteProfile(token: token)
+            }
+            errorMessage = nil
+        } catch {
+            if error is CancellationError { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func save(genres: [String], origins: [String], artists: [String]) async {
+        guard !busy else { return }
+        busy = true
+        errorMessage = nil
+        notice = nil
+        do {
+            let updated = try await session.authorized { api, token in
+                try await api.updateTasteProfile(
+                    genres: genres,
+                    origins: origins,
+                    artists: artists,
+                    token: token
+                )
+            }
+            profile = updated
+            editing = false
+            notice = "Your taste is updated. Recommendations follow it now."
+            await home.refresh(session: session)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        busy = false
+    }
+}
+
+/// Shared genre/language/artist picker used by onboarding and the Profile card.
+struct TastePickerView: View {
+    let profile: TasteProfile
+    let onboarding: Bool
+    let busy: Bool
+    let errorMessage: String?
+    let onSave: ([String], [String], [String]) -> Void
+    var onSkip: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
+
+    @State private var genres: Set<String>
+    @State private var origins: Set<String>
+    @State private var artists: Set<String>
+    @State private var artistQuery = ""
+
+    init(
+        profile: TasteProfile,
+        onboarding: Bool,
+        busy: Bool,
+        errorMessage: String?,
+        onSave: @escaping ([String], [String], [String]) -> Void,
+        onSkip: (() -> Void)? = nil,
+        onClose: (() -> Void)? = nil
+    ) {
+        self.profile = profile
+        self.onboarding = onboarding
+        self.busy = busy
+        self.errorMessage = errorMessage
+        self.onSave = onSave
+        self.onSkip = onSkip
+        self.onClose = onClose
+        _genres = State(initialValue: Set(profile.genres))
+        _origins = State(initialValue: Set(profile.origins))
+        _artists = State(initialValue: Set(profile.artists))
+    }
+
+    private var artistOptions: [TasteArtistFacet] {
+        let query = artistQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let list = profile.availableArtists
+        let filtered = query.isEmpty ? list : list.filter { $0.name.lowercased().contains(query) }
+        return Array(filtered.prefix(120))
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(onboarding ? "Pick what you want to hear" : "Your taste")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(Theme.text)
+                        Text("Choose genres, languages or artists you want in recommendations, smart playlists and Daily mixes. Leave a section empty to keep everything.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if let onClose {
+                        JestyIconButton(systemName: "xmark", help: "Close taste picker") {
+                            if !busy { onClose() }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+
+                Rectangle().fill(Theme.line).frame(height: 0.5)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        facetSection("Genres", facets: profile.availableGenres, selection: $genres, emptyNote: "No genre tags have been found in the library yet.")
+                        facetSection("Languages & scenes", facets: profile.availableOrigins, selection: $origins, emptyNote: "No language or scene tags have been found yet.")
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Artists").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+                            if profile.availableArtists.isEmpty {
+                                Text("Artists appear here once songs are indexed.")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                            } else {
+                                TextField("Search artists", text: $artistQuery)
+                                    .textFieldStyle(.plain)
+                                    .foregroundStyle(Theme.text)
+                                    .padding(10)
+                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+                                if !artists.isEmpty {
+                                    Text("\(artists.count) artist\(artists.count == 1 ? "" : "s") selected")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
+                                    ForEach(artistOptions) { artist in
+                                        facetChip(
+                                            label: artist.name,
+                                            count: artist.songCount,
+                                            isOn: artists.contains(artist.name)
+                                        ) {
+                                            toggle(artist.name, in: $artists)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+
+                if let errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
+
+                Rectangle().fill(Theme.line).frame(height: 0.5)
+                HStack(spacing: 10) {
+                    if let onSkip {
+                        JestyPillButton(
+                            title: "Skip — show everything",
+                            kind: .secondary,
+                            busy: false,
+                            disabled: busy
+                        ) {
+                            if !busy { onSkip() }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if let onClose {
+                        JestyPillButton(title: "Cancel", kind: .secondary, disabled: busy) {
+                            if !busy { onClose() }
+                        }
+                    }
+                    JestyPillButton(
+                        title: busy
+                            ? "Saving…"
+                            : (onboarding ? "Save and start listening" : "Save taste"),
+                        disabled: busy
+                    ) {
+                        if !busy {
+                            onSave(Array(genres), Array(origins), Array(artists))
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func facetSection(
+        _ title: String,
+        facets: [TasteFacet],
+        selection: Binding<Set<String>>,
+        emptyNote: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+            if facets.isEmpty {
+                Text(emptyNote).font(.caption2).foregroundStyle(Theme.muted)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(facets) { facet in
+                        facetChip(
+                            label: facet.label,
+                            count: facet.songCount,
+                            isOn: selection.wrappedValue.contains(facet.id)
+                        ) {
+                            toggle(facet.id, in: selection)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func facetChip(
+        label: String,
+        count: Int,
+        isOn: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text("\(count)")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+            .foregroundStyle(isOn ? Theme.accent : Theme.text)
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceElevated))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isOn ? Theme.accent.opacity(0.5) : Theme.line, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func toggle(_ value: String, in selection: Binding<Set<String>>) {
+        var next = selection.wrappedValue
+        if next.contains(value) {
+            next.remove(value)
+        } else {
+            next.insert(value)
+        }
+        selection.wrappedValue = next
     }
 }

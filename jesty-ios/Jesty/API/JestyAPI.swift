@@ -1067,6 +1067,56 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode(SmartPlaylistDetails.self, from: data)
     }
 
+    func createSmartPlaylist(
+        name: String,
+        rules: SmartPlaylistRules,
+        token: String
+    ) async throws -> SmartPlaylistDetails {
+        let body = try JSONEncoder().encode(SmartPlaylistWrite(name: name, rules: rules))
+        let data = try await send("/api/smart-playlists", method: "POST", token: token, body: body)
+        return try JestyJSON.decoder.decode(SmartPlaylistDetails.self, from: data)
+    }
+
+    func updateSmartPlaylist(
+        id: String,
+        name: String,
+        rules: SmartPlaylistRules,
+        token: String
+    ) async throws -> SmartPlaylistDetails {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let body = try JSONEncoder().encode(SmartPlaylistWrite(name: name, rules: rules))
+        let data = try await send(
+            "/api/smart-playlists/\(encoded)",
+            method: "PUT",
+            token: token,
+            body: body
+        )
+        return try JestyJSON.decoder.decode(SmartPlaylistDetails.self, from: data)
+    }
+
+    func deleteSmartPlaylist(id: String, token: String) async throws {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        _ = try await send("/api/smart-playlists/\(encoded)", method: "DELETE", token: token)
+    }
+
+    func tasteProfile(token: String) async throws -> TasteProfile {
+        let data = try await send("/api/account/taste", token: token)
+        return try JestyJSON.decoder.decode(TasteProfile.self, from: data)
+    }
+
+    func updateTasteProfile(
+        genres: [String],
+        origins: [String],
+        artists: [String],
+        token: String
+    ) async throws -> TasteProfile {
+        let body = try JSONEncoder().encode(
+            TasteProfileUpdate(genres: genres, origins: origins, artists: artists)
+        )
+        let data = try await send("/api/account/taste", method: "PUT", token: token, body: body)
+        return try JestyJSON.decoder.decode(TasteProfile.self, from: data)
+    }
+
     func recap(year: Int, token: String) async throws -> YearRecap {
         let data = try await send("/api/recap?year=\(year)", token: token)
         return try JestyJSON.decoder.decode(YearRecap.self, from: data)

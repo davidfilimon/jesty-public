@@ -31,6 +31,7 @@ import {
   getRatings,
   getSmartPlaylist,
   getSmartPlaylists,
+  getTasteProfile,
   getSongs,
   getSongCoverUrl,
   getUnreadMessageCount,
@@ -55,6 +56,7 @@ import {
   setPlaylistVisibility,
   transferPlayback,
   updateAccountEmail,
+  updateTasteProfile,
   updateSong,
   uploadAvatar,
   uploadCollectionCover,
@@ -78,6 +80,7 @@ import {
   type PlaylistSummary,
   type SmartPlaylistDetails,
   type SmartPlaylistSummary,
+  type TasteProfile,
   type PlayResult,
   type RadioStation,
   type Song,
@@ -118,6 +121,8 @@ import { CoverArt } from './CoverArt'
 import { resolveAlbumArtist } from './albumArtist'
 import { LoginScreen, type AuthMode, type Theme } from './AuthScreen'
 import { ProfilePage } from './ProfilePage'
+import { SmartPlaylistDialog } from './SmartPlaylistDialog'
+import { TastePickerDialog, type TasteSelection } from './TastePicker'
 import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
@@ -1412,6 +1417,7 @@ function LibraryScreen({
   ratings,
   smartPlaylists,
   selectedSmart,
+  onRefreshSmartPlaylists,
   playbackGainDb,
   playlists,
   selectedPlaylist,
@@ -1525,6 +1531,7 @@ function LibraryScreen({
   ratings: Record<string, number>
   smartPlaylists: SmartPlaylistSummary[]
   selectedSmart: SmartPlaylistDetails | null
+  onRefreshSmartPlaylists: () => void
   playbackGainDb: number | null
   playlists: PlaylistSummary[]
   selectedPlaylist: PlaylistDetails | null
@@ -1761,6 +1768,7 @@ function LibraryScreen({
   // publish the new position immediately instead of waiting for the heartbeat.
   const [partySeekRevision, setPartySeekRevision] = useState(0)
   const [albumDialog, setAlbumDialog] = useState<AlbumView | null>(null)
+  const [smartEditor, setSmartEditor] = useState<{ summary: SmartPlaylistSummary | null } | null>(null)
   const [artistDialog, setArtistDialog] = useState<string | null>(null)
   // The song/artist/album/playlist the Share dialog is sending.
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
@@ -4589,6 +4597,15 @@ function LibraryScreen({
             <div className="sidebar-section">
               <div className="sidebar-section__head">
                 <span className="sidebar-section__label">Smart playlists</span>
+                <button
+                  className="icon-button sidebar-section__add"
+                  type="button"
+                  aria-label="New smart playlist"
+                  title="New smart playlist"
+                  onClick={() => setSmartEditor({ summary: null })}
+                >
+                  <Icon name="plus" size={13} />
+                </button>
               </div>
               <div className="sidebar-playlists" role="group" aria-label="Smart playlists">
                 {smartPlaylists.map((smart) => (
@@ -4600,7 +4617,7 @@ function LibraryScreen({
                     type="button"
                   >
                     <span className="playlist-badge" aria-hidden="true">
-                      <Icon name={smartPlaylistIcon(smart.id)} size={14} />
+                      <Icon name={smartPlaylistIcon(smart.custom ? 'custom' : smart.id)} size={14} />
                     </span>
                     <span>{smart.name}</span>
                     <span className="nav-count">{smart.songCount}</span>
@@ -4610,13 +4627,13 @@ function LibraryScreen({
             </div>
           )}
 
-          {visibleSharedPlaylists.length > 0 && (
+          {pendingSharedPlaylists.length > 0 && (
             <div className="sidebar-section">
               <div className="sidebar-section__head">
                 <span className="sidebar-section__label">From your synced server</span>
               </div>
               <div className="sidebar-playlists" role="group" aria-label="From your synced server">
-                {visibleSharedPlaylists.map((item) => (
+                {pendingSharedPlaylists.map((item) => (
                   <button
                     className={`sidebar-nav__item sidebar-nav__playlist${sharedDialogOpen && sharedDialogId === item.id ? ' sidebar-nav__item--active' : ''}`}
                     key={item.id}
@@ -4855,14 +4872,12 @@ function LibraryScreen({
                       <strong>New releases</strong>
                       <span>Albums from artists you play</span>
                     </header>
-                    {visibleSharedPlaylists.length > 0 && (
+                    {pendingSharedPlaylists.length > 0 && (
                       <section className="shared-playlists" aria-labelledby="shared-playlists-title">
                         <header className="shared-playlists__head">
                           <strong id="shared-playlists-title">From your synced server</strong>
                           <span>
-                            {pendingSharedPlaylists.length > 0
-                              ? `${pendingSharedPlaylists.length} playlist${pendingSharedPlaylists.length === 1 ? '' : 's'} waiting for you`
-                              : 'Every playlist has been looked at'}
+                            {`${pendingSharedPlaylists.length} playlist${pendingSharedPlaylists.length === 1 ? '' : 's'} waiting for you`}
                           </span>
                         </header>
                         <button
@@ -5412,6 +5427,19 @@ function LibraryScreen({
                     </button>
                   </>
                 )}
+                {(smartSummary?.custom || activeSmart?.custom) && (() => {
+                  const customSmart = smartSummary?.custom ? smartSummary : activeSmart!
+                  return (
+                    <button
+                      className="hero-action"
+                      type="button"
+                      onClick={() => setSmartEditor({ summary: customSmart })}
+                    >
+                      <Icon name="pencil" size={15} />
+                      <span>Edit</span>
+                    </button>
+                  )
+                })()}
                 {activePlaylist && playlistIsOwned && (
                   <button
                     className="hero-action"
@@ -6886,6 +6914,28 @@ function LibraryScreen({
           </section>
         </div>
       )}
+      {smartEditor && (
+        <SmartPlaylistDialog
+          withAccessToken={withAccessToken}
+          initial={smartEditor.summary}
+          onClose={() => setSmartEditor(null)}
+          onSaved={(details) => {
+            const created = smartEditor.summary === null
+            setSmartEditor(null)
+            onRefreshSmartPlaylists()
+            if (created) {
+              selectCollection(`${smartCollectionPrefix}${details.id}`)
+            }
+          }}
+          onDeleted={(id) => {
+            setSmartEditor(null)
+            onRefreshSmartPlaylists()
+            if (activeCollection === `${smartCollectionPrefix}${id}`) {
+              selectCollection('library')
+            }
+          }}
+        />
+      )}
       {songMenu && (
         <SongContextMenu
           song={songMenu.song}
@@ -6956,7 +7006,11 @@ function App() {
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
   const [ratings, setRatings] = useState<Record<string, number>>({})
   const [smartPlaylists, setSmartPlaylists] = useState<SmartPlaylistSummary[]>([])
+  const [smartRevision, setSmartRevision] = useState(0)
   const [selectedSmart, setSelectedSmart] = useState<SmartPlaylistDetails | null>(null)
+  const [tasteProfile, setTasteProfile] = useState<TasteProfile | null>(null)
+  const [tasteBusy, setTasteBusy] = useState(false)
+  const [tasteError, setTasteError] = useState('')
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetails | null>(null)
   const [playlistCoverVersion, setPlaylistCoverVersion] = useState(0)
   const [activeCollection, setActiveCollection] = useState('home')
@@ -7049,7 +7103,11 @@ function App() {
     setPlaylists([])
     setRatings({})
     setSmartPlaylists([])
+    setSmartRevision(0)
     setSelectedSmart(null)
+    setTasteProfile(null)
+    setTasteBusy(false)
+    setTasteError('')
     setSelectedPlaylist(null)
     setHomeData(null)
     setHomeError('')
@@ -7506,7 +7564,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [activeCollection, tokens?.userId, storeRefreshedTokens])
+  }, [activeCollection, smartRevision, tokens?.userId, storeRefreshedTokens])
 
   useEffect(() => {
     if (!tokens?.userId || activeCollection !== 'home' || !homeStale.current) return
@@ -7605,6 +7663,59 @@ function App() {
     },
     [acceptRefreshedTokens],
   )
+
+  const refreshSmartPlaylists = useCallback(async () => {
+    try {
+      const list = await withFreshAccessToken((accessToken) => getSmartPlaylists(accessToken))
+      setSmartPlaylists(list)
+    } catch {
+      // Keep the current list when the refresh fails; the library still works.
+    }
+    setSmartRevision((value) => value + 1)
+    markHomeStale()
+  }, [markHomeStale, withFreshAccessToken])
+
+  useEffect(() => {
+    if (!tokens?.userId) {
+      setTasteProfile(null)
+      return
+    }
+    let active = true
+    void withFreshAccessToken((accessToken) => getTasteProfile(accessToken))
+      .then((profile) => {
+        if (active) setTasteProfile(profile)
+      })
+      .catch(() => {
+        if (active) setTasteProfile(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [tokens?.userId, withFreshAccessToken])
+
+  async function saveTaste(selection: TasteSelection) {
+    setTasteBusy(true)
+    setTasteError('')
+    try {
+      const next = await withFreshAccessToken((accessToken) =>
+        updateTasteProfile(accessToken, selection))
+      setTasteProfile(next)
+      await refreshSmartPlaylists()
+    } catch (error) {
+      setTasteError(error instanceof Error ? error.message : 'Could not save your taste.')
+    } finally {
+      setTasteBusy(false)
+    }
+  }
+
+  // Onboarding needs songs to offer anything; an empty server waits until the
+  // admin adds music instead of showing an empty picker.
+  const showTasteOnboarding = Boolean(tokens)
+    && !booting
+    && !loading
+    && tasteProfile !== null
+    && !tasteProfile.configured
+    && songs.length > 0
 
   // Warm the covers around the active track (previous 2 + current + next 8) so
   // both the player bar and the macOS notch swap artwork in the same frame.
@@ -9316,6 +9427,7 @@ function App() {
         ratings={ratings}
         smartPlaylists={smartPlaylists}
         selectedSmart={selectedSmart}
+        onRefreshSmartPlaylists={() => void refreshSmartPlaylists()}
         playbackGainDb={playbackGainDb}
         loading={loading}
         offlineMode={offlineMode}
@@ -9437,8 +9549,18 @@ function App() {
         theme={theme}
         tokens={tokens}
       />
-      {whatsNewVersion && (
+      {whatsNewVersion && !showTasteOnboarding && (
         <WhatsNewDialog version={whatsNewVersion} onClose={dismissWhatsNew} />
+      )}
+      {showTasteOnboarding && tasteProfile && (
+        <TastePickerDialog
+          busy={tasteBusy}
+          error={tasteError}
+          mode="onboarding"
+          onSave={(selection) => void saveTaste(selection)}
+          onSkip={() => void saveTaste({ genres: [], origins: [], artists: [] })}
+          profile={tasteProfile}
+        />
       )}
     </>
   )

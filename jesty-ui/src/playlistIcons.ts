@@ -15,6 +15,8 @@ export function smartPlaylistIcon(id: string): IconName {
       return 'star'
     case 'never-played':
       return 'eyeOff'
+    case 'custom':
+      return 'pencil'
     default:
       return 'refresh'
   }

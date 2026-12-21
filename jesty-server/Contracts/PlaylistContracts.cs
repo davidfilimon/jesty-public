@@ -87,4 +87,6 @@ public sealed record HomeData(
     // Tracks other listeners play that this listener has not heard yet.
     Recommendation[]? Community = null,
     // Origin groups present in the library, e.g. "romanian", "latin", "english".
-    string[]? Origins = null);
+    string[]? Origins = null,
+    // Fresh collections built from the listener's taste and listening history.
+    DailyMix[]? DailyMixes = null);

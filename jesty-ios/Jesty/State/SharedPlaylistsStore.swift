@@ -27,7 +27,7 @@ final class SharedPlaylistsStore: ObservableObject {
     /// Playlists still worth showing in the lists; "Not for me" hides them
     /// until the server offers them again.
     var visiblePlaylists: [SharedPlaylistInfo] {
-        playlists.filter { !$0.dismissed }
+        playlists.filter { !$0.dismissed && !$0.imported }
     }
 
     var pendingCount: Int {

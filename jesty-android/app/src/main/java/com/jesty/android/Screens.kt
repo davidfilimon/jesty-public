@@ -985,11 +985,47 @@ fun MainScreen(viewModel: JestyViewModel) {
     if (showRecap) {
         RecapDialog(viewModel) { showRecap = false }
     }
-    whatsNewVersion?.let { version ->
-        WhatsNewDialog(version = version) {
-            WhatsNew.markSeen(context, version)
-            whatsNewVersion = null
+    val taste = viewModel.tasteProfile
+    val showTasteOnboarding = viewModel.tokens != null &&
+        taste != null &&
+        !taste.configured &&
+        viewModel.songs.isNotEmpty() &&
+        !viewModel.loadingLibrary
+    var tasteBusy by remember { mutableStateOf(false) }
+    var tasteError by remember { mutableStateOf<String?>(null) }
+    val tasteScope = rememberCoroutineScope()
+    if (!showTasteOnboarding) {
+        whatsNewVersion?.let { version ->
+            WhatsNewDialog(version = version) {
+                WhatsNew.markSeen(context, version)
+                whatsNewVersion = null
+            }
         }
+    }
+    if (showTasteOnboarding && taste != null) {
+        val saveTaste: (List<String>, List<String>, List<String>) -> Unit = { genres, origins, artists ->
+            if (!tasteBusy) {
+                tasteScope.launch {
+                    tasteBusy = true
+                    tasteError = null
+                    try {
+                        viewModel.saveTasteProfile(genres, origins, artists)
+                    } catch (failure: Exception) {
+                        tasteError = failure.message ?: "Could not save your taste."
+                    } finally {
+                        tasteBusy = false
+                    }
+                }
+            }
+        }
+        TastePickerDialog(
+            profile = taste,
+            onboarding = true,
+            busy = tasteBusy,
+            error = tasteError,
+            onSave = saveTaste,
+            onSkip = { saveTaste(emptyList(), emptyList(), emptyList()) },
+        )
     }
 }
 
@@ -1000,6 +1036,7 @@ private fun smartPlaylistIcon(id: String): ImageVector = when (id) {
     "forgotten-favourites" -> Icons.Default.Favorite
     "top-rated" -> Icons.Default.Star
     "never-played" -> Icons.Default.VisibilityOff
+    "custom" -> Icons.Default.AutoAwesome
     else -> Icons.Default.QueueMusic
 }
 
@@ -1164,6 +1201,65 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                 }
             }
             if (home != null) {
+                if (home.dailyMixes.isNotEmpty()) {
+                    SectionTitle("Daily mixes")
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(home.dailyMixes, key = { "home-mix-${it.id}" }) { mix ->
+                            Column(
+                                modifier = Modifier
+                                    .width(126.dp)
+                                    .clickable {
+                                        selectedAlbum = AlbumRecommendation(
+                                            album = mix.title,
+                                            artist = mix.subtitle,
+                                            coverSongId = mix.songs.firstOrNull()?.id ?: "",
+                                            songs = mix.songs,
+                                        )
+                                    },
+                            ) {
+                                val cover = mix.songs.firstOrNull()
+                                if (cover != null) {
+                                    Artwork(cover, viewModel, 126.dp)
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(126.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(JestyColors.SurfaceElevated),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = JestyColors.Accent,
+                                            modifier = Modifier.size(34.dp),
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    mix.title,
+                                    color = JestyColors.Text,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${mix.songs.size} songs · ${mix.subtitle}",
+                                    color = JestyColors.Secondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (home.recommendedAlbums.isNotEmpty()) {
                     SectionTitle("Albums for you")
                     LazyRow(
@@ -1350,7 +1446,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    smartPlaylistIcon(smart.id),
+                                    smartPlaylistIcon(if (smart.custom) "custom" else smart.id),
                                     contentDescription = null,
                                     tint = JestyColors.Accent,
                                     modifier = Modifier.size(38.dp),
@@ -1788,6 +1884,7 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
     var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
     var showCreate by remember { mutableStateOf(false) }
+    var showSmartEditor by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importPlaylistFile(uri)
@@ -1823,6 +1920,9 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
                 onClick = { importPicker.launch(arrayOf("*/*")) },
             ) {
                 Icon(Icons.Default.Download, "Import a playlist file", tint = JestyColors.Text)
+            }
+            IconButton(onClick = { showSmartEditor = true }) {
+                Icon(Icons.Default.AutoAwesome, "New smart playlist", tint = JestyColors.Text)
             }
             IconButton(onClick = { showCreate = true }) {
                 Icon(Icons.Default.Add, "New playlist", tint = JestyColors.Text)
@@ -1902,7 +2002,7 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
                                 .background(JestyColors.SurfaceElevated),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(smartPlaylistIcon(smart.id), contentDescription = null, tint = JestyColors.Accent)
+                            Icon(smartPlaylistIcon(if (smart.custom) "custom" else smart.id), contentDescription = null, tint = JestyColors.Accent)
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -1919,6 +2019,24 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
     }
     }
 
+    if (showSmartEditor) {
+        SmartPlaylistEditorDialog(
+            viewModel = viewModel,
+            initial = null,
+            onDismiss = { showSmartEditor = false },
+            onSaved = { details ->
+                showSmartEditor = false
+                openedSmart = SmartPlaylistSummary(
+                    id = details.id,
+                    name = details.name,
+                    description = details.description,
+                    songCount = details.songs.size,
+                    custom = details.custom,
+                    rules = details.rules,
+                )
+            },
+        )
+    }
     if (showCreate) {
         AlertDialog(
             onDismissRequest = { showCreate = false },
@@ -1970,6 +2088,7 @@ fun PlaylistDetailScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
     var visibilityBusy by remember { mutableStateOf(false) }
+    var showSmartEditor by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
     val context = LocalContext.current
@@ -2023,6 +2142,16 @@ fun PlaylistDetailScreen(
     val description = smartDetails?.description ?: smart?.description
     val isOwner = details?.isOwner == true || summary?.isOwner == true
     val canEdit = (details?.canEdit == true) || isOwner
+    val customSmartSummary: SmartPlaylistSummary? = smartDetails?.takeIf { it.custom }?.let { current ->
+        SmartPlaylistSummary(
+            id = current.id,
+            name = current.name,
+            description = current.description,
+            songCount = current.songs.size,
+            custom = true,
+            rules = current.rules,
+        )
+    } ?: smart?.takeIf { it.custom }
     val isPublic = details?.isPublic ?: summary?.isPublic ?: true
     val playlistId = details?.id ?: summary?.id
 
@@ -2194,6 +2323,13 @@ fun PlaylistDetailScreen(
                     icon = Icons.Default.Shuffle,
                     secondary = true,
                 )
+                if (customSmartSummary != null) {
+                    PillButton(
+                        text = "Edit",
+                        onClick = { showSmartEditor = true },
+                        secondary = true,
+                    )
+                }
                 if (summary != null && details != null) {
                     if (viewModel.offline.isDownloaded(summary.id)) {
                         PillButton(
@@ -2374,6 +2510,29 @@ fun PlaylistDetailScreen(
                 TextButton(onClick = { confirmDelete = false }) {
                     Text("Cancel", color = JestyColors.Secondary)
                 }
+            },
+        )
+    }
+    if (showSmartEditor && customSmartSummary != null) {
+        SmartPlaylistEditorDialog(
+            viewModel = viewModel,
+            initial = customSmartSummary,
+            onDismiss = { showSmartEditor = false },
+            onSaved = { updated ->
+                showSmartEditor = false
+                smartDetails = SmartPlaylistDetails(
+                    id = updated.id,
+                    name = updated.name,
+                    description = updated.description,
+                    songs = updated.songs,
+                    custom = updated.custom,
+                    rules = updated.rules,
+                )
+                reloadNonce += 1
+            },
+            onDeleted = {
+                showSmartEditor = false
+                onBack()
             },
         )
     }
@@ -2851,6 +3010,7 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                         ),
                     )
                 }
+                TasteProfileSection(viewModel)
                 ScrobblingSection(viewModel)
                 DevicesSection(viewModel)
                 SessionsSection(viewModel)

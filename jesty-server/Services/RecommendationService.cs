@@ -24,7 +24,8 @@ public sealed class RecommendationService(
     MusicDbContext database,
     IMemoryCache? cache = null,
     ScrobbleQueue? scrobbles = null,
-    ArtistOriginLookupService? origins = null)
+    ArtistOriginLookupService? origins = null,
+    TasteProfileService? tastes = null)
 {
     /// <summary>How many tracks the shelf asks for; the five presets share it.</summary>
     private const int RecommendationCount = 12;
@@ -268,6 +269,7 @@ public sealed class RecommendationService(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(origin => origin, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var dailyMixes = BuildDailyMixes(userId, snapshot, songsById, now);
         return new HomeData(
             recommended,
             recentlyPlayed,
@@ -277,7 +279,196 @@ public sealed class RecommendationService(
             years.Length > 0 ? years.Max() : null,
             snapshot.Features.Count,
             community,
-            origins);
+            origins,
+            dailyMixes);
+    }
+
+    private const int DailyMixSize = 20;
+
+    /// <summary>
+    /// Builds a few fresh mixes for the day from the listener's recent genres,
+    /// languages and tastes. The order is deterministic for one calendar day and
+    /// changes the next day, so Home does not shuffle on every re-render.
+    /// </summary>
+    private DailyMix[] BuildDailyMixes(
+        Guid userId,
+        RecommendationSnapshot snapshot,
+        IReadOnlyDictionary<Guid, Song> songsById,
+        DateTimeOffset now)
+    {
+        var snapshotSongs = snapshot.Songs
+            .Where(song => songsById.ContainsKey(song.Id))
+            .ToDictionary(song => song.Id, song => song);
+        if (snapshotSongs.Count == 0)
+        {
+            return [];
+        }
+
+        var genreScores = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        var originScores = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        void Add(Dictionary<string, double> scores, string? key, double value)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return;
+            }
+
+            scores[key] = scores.GetValueOrDefault(key) + value;
+        }
+
+        var cutoff = now.AddDays(-90);
+        foreach (var play in snapshot.Plays)
+        {
+            if (play.PlayedAt < cutoff || !snapshotSongs.TryGetValue(play.SongId, out var song))
+            {
+                continue;
+            }
+
+            var weight = play.Skipped == true ? 0.2 : play.Completed == true ? 1.5 : 1.0;
+            Add(genreScores, GenreFamilies.Of(song.Genre), weight);
+            Add(originScores, OriginFamilies.EffectiveGroup(song.Country, song.Genre), weight);
+        }
+
+        foreach (var like in snapshot.Likes)
+        {
+            if (!snapshotSongs.TryGetValue(like.SongId, out var song))
+            {
+                continue;
+            }
+
+            Add(genreScores, GenreFamilies.Of(song.Genre), 3);
+            Add(originScores, OriginFamilies.EffectiveGroup(song.Country, song.Genre), 3);
+        }
+
+        foreach (var feedback in snapshot.Feedback)
+        {
+            if (!snapshotSongs.TryGetValue(feedback.SongId, out var song))
+            {
+                continue;
+            }
+
+            var weight = feedback.Kind == "more" ? 2 : feedback.Kind == "less" ? -1 : 0;
+            Add(genreScores, GenreFamilies.Of(song.Genre), weight);
+            Add(originScores, OriginFamilies.EffectiveGroup(song.Country, song.Genre), weight);
+        }
+
+        // A new listener has no history yet; a small library-count nudge still
+        // gives them useful mixes from whatever genres the server carries.
+        foreach (var group in snapshotSongs.Values
+            .Select(song => GenreFamilies.Of(song.Genre))
+            .Where(genre => !string.IsNullOrEmpty(genre))
+            .GroupBy(genre => genre!, StringComparer.OrdinalIgnoreCase))
+        {
+            Add(genreScores, group.Key, group.Count() * 0.01);
+        }
+
+        foreach (var group in snapshotSongs.Values
+            .Select(song => OriginFamilies.EffectiveGroup(song.Country, song.Genre))
+            .Where(origin => !string.IsNullOrEmpty(origin))
+            .GroupBy(origin => origin!, StringComparer.OrdinalIgnoreCase))
+        {
+            Add(originScores, group.Key, group.Count() * 0.01);
+        }
+
+        var day = now.UtcDateTime.ToString("yyyy-MM-dd");
+        var mixes = new List<DailyMix>();
+        foreach (var (family, _) in genreScores
+            .Where(pair => pair.Value > 0)
+            .OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Take(3))
+        {
+            var candidates = snapshotSongs.Values
+                .Where(song => string.Equals(
+                    GenreFamilies.Of(song.Genre),
+                    family,
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(song => songsById[song.Id])
+                .ToList();
+            var picked = DailyOrder(userId, day, $"genre:{family}", candidates)
+                .Take(DailyMixSize)
+                .ToArray();
+            if (picked.Length < 3)
+            {
+                continue;
+            }
+
+            mixes.Add(new DailyMix(
+                $"genre:{family}",
+                $"{TasteProfileService.GenreLabel(family)} mix",
+                $"Fresh {TasteProfileService.GenreLabel(family)} picks for today",
+                picked));
+        }
+
+        foreach (var (origin, _) in originScores
+            .Where(pair => pair.Value > 0)
+            .OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Take(1))
+        {
+            var candidates = snapshotSongs.Values
+                .Where(song => string.Equals(
+                    OriginFamilies.EffectiveGroup(song.Country, song.Genre),
+                    origin,
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(song => songsById[song.Id])
+                .ToList();
+            var picked = DailyOrder(userId, day, $"origin:{origin}", candidates)
+                .Take(DailyMixSize)
+                .ToArray();
+            if (picked.Length < 3)
+            {
+                continue;
+            }
+
+            mixes.Add(new DailyMix(
+                $"origin:{origin}",
+                $"{TasteProfileService.OriginLabel(origin)} mix",
+                $"Fresh {TasteProfileService.OriginLabel(origin)} picks for today",
+                picked));
+        }
+
+        if (mixes.Count == 0)
+        {
+            var picked = DailyOrder(
+                    userId,
+                    day,
+                    "all",
+                    snapshotSongs.Values.Select(song => songsById[song.Id]).ToList())
+                .Take(DailyMixSize)
+                .ToArray();
+            if (picked.Length > 0)
+            {
+                mixes.Add(new DailyMix(
+                    "all",
+                    "Daily mix",
+                    "A fresh mix from your library every day",
+                    picked));
+            }
+        }
+
+        return mixes.Take(4).ToArray();
+    }
+
+    private static IEnumerable<Song> DailyOrder(
+        Guid userId,
+        string day,
+        string key,
+        IReadOnlyList<Song> songs) =>
+        songs
+            .OrderBy(song => StableHash($"{userId:N}|{day}|{key}|{song.Id:N}"))
+            .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase);
+
+    private static ulong StableHash(string value)
+    {
+        ulong hash = 14695981039346656037UL;
+        foreach (var character in value)
+        {
+            hash ^= character;
+            hash *= 1099511628211UL;
+        }
+
+        return hash;
     }
 
     /// <summary>
@@ -844,13 +1035,17 @@ public sealed class RecommendationService(
         IReadOnlyList<Song> songs,
         CancellationToken cancellationToken)
     {
-        // Artists the listener blocked never become candidates on the Home shelf or
-        // the radio. Removing their tracks here keeps the recommender from filling
-        // a slot that would only be filtered later.
+        // Artists the listener blocked and tracks outside their taste profile
+        // never become candidates on the Home shelf or the radio. Removing them
+        // here keeps the recommender from filling a slot filtered later.
         var blocked = await BlockedArtistFilter.LoadAsync(database, userId, cancellationToken);
+        var taste = tastes is null
+            ? UserTasteProfile.Empty
+            : await tastes.LoadAsync(userId, cancellationToken);
 
         var recommendationSongs = songs
-            .Where(song => !BlockedArtistFilter.IsBlocked(song.Artist, blocked))
+            .Where(song => !BlockedArtistFilter.IsBlocked(song.Artist, blocked)
+                && TasteProfileService.Matches(song, taste))
             .Select(song => new RecommendationSong(
                 song.Id,
                 song.Title,

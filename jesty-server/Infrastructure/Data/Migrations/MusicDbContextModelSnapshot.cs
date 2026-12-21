@@ -1112,6 +1112,24 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasDefaultValue("user")
                         .HasColumnName("role");
 
+                    b.Property<string>("TasteArtistsJson")
+                        .HasColumnType("text")
+                        .HasColumnName("taste_artists_json");
+
+                    b.Property<bool>("TasteConfigured")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("taste_configured");
+
+                    b.Property<string>("TasteGenresJson")
+                        .HasColumnType("text")
+                        .HasColumnName("taste_genres_json");
+
+                    b.Property<string>("TasteOriginsJson")
+                        .HasColumnType("text")
+                        .HasColumnName("taste_origins_json");
+
                     b.Property<string>("Username")
                         .IsRequired()
                         .HasColumnType("character varying(64)")
@@ -1127,6 +1145,42 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("users", (string)null);
+                });
+
+            modelBuilder.Entity("Jesty.Music.Api.Domain.UserSmartPlaylist", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("RulesJson")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("rules_json");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId", "CreatedAt");
+
+                    b.ToTable("user_smart_playlists", (string)null);
                 });
 
             modelBuilder.Entity("Jesty.Music.Api.Domain.BlockedArtist", b =>
@@ -1426,6 +1480,17 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Song");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Jesty.Music.Api.Domain.UserSmartPlaylist", b =>
+                {
+                    b.HasOne("Jesty.Music.Api.Domain.UserAccount", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.Navigation("User");
                 });

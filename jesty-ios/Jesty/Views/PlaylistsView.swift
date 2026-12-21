@@ -5,8 +5,11 @@ struct PlaylistsView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var offline: OfflineStore
+    @EnvironmentObject private var home: HomeStore
 
     @State private var showCreate = false
+    @State private var showSmartEditor = false
+    @State private var editingSmart: SmartPlaylistSummary?
     @State private var showImporter = false
     @State private var importNotice: String?
     @State private var importError: String?
@@ -54,6 +57,10 @@ struct PlaylistsView: View {
                 ) {
                     JestyIconButton(systemName: "square.and.arrow.down", help: "Import a playlist file") {
                         showImporter = true
+                    }
+                    JestyIconButton(systemName: "wand.and.stars", help: "New smart playlist") {
+                        editingSmart = nil
+                        showSmartEditor = true
                     }
                     JestyIconButton(systemName: "plus", help: "New playlist") {
                         showCreate = true
@@ -113,9 +120,34 @@ struct PlaylistsView: View {
                 .environmentObject(session)
                 .environmentObject(library)
             }
+            .sheet(isPresented: $showSmartEditor) {
+                SmartPlaylistEditorView(initial: editingSmart) { details in
+                    showSmartEditor = false
+                    editingSmart = nil
+                    Task {
+                        await loadSmartPlaylists()
+                        if let summary = SmartPlaylistSummary(details: details) {
+                            path.append(.smart(summary))
+                        }
+                    }
+                } onDeleted: { _ in
+                    showSmartEditor = false
+                    editingSmart = nil
+                    Task { await loadSmartPlaylists() }
+                }
+                .environmentObject(session)
+                .environmentObject(home)
+            }
             .task {
                 await shared.load(session: session)
                 await loadSmartPlaylists()
+            }
+            .onChange(of: path) { _, newPath in
+                guard newPath.isEmpty else { return }
+                Task {
+                    await shared.load(session: session)
+                    await loadSmartPlaylists()
+                }
             }
             .onChange(of: session.tokens == nil) { _, signedOut in
                 if signedOut {
@@ -253,6 +285,16 @@ struct PlaylistsView: View {
                             SmartPlaylistRow(playlist: smart)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            if smart.custom == true {
+                                Button {
+                                    editingSmart = smart
+                                    showSmartEditor = true
+                                } label: {
+                                    Label("Edit smart playlist", systemImage: "pencil")
+                                }
+                            }
+                        }
                         Rectangle()
                             .fill(Theme.line)
                             .frame(height: 0.5)
@@ -321,7 +363,7 @@ struct SmartPlaylistRow: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Theme.surface)
                     .frame(width: 56, height: 56)
-                Image(systemName: smartPlaylistSymbol(playlist.id))
+                Image(systemName: smartPlaylistSymbol(playlist.custom == true ? "custom" : playlist.id))
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Theme.accent)
             }
@@ -351,14 +393,30 @@ struct SmartPlaylistDetailView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlayerModel
+    @EnvironmentObject private var home: HomeStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var details: SmartPlaylistDetails?
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var showEditor = false
 
     private var songs: [Song] {
         details?.songs ?? []
+    }
+
+    private var editableSummary: SmartPlaylistSummary {
+        if let details, details.custom == true {
+            return SmartPlaylistSummary(
+                id: details.id,
+                name: details.name,
+                description: details.description,
+                songCount: details.songs.count,
+                custom: true,
+                rules: details.rules
+            )
+        }
+        return summary
     }
 
     var body: some View {
@@ -367,7 +425,13 @@ struct SmartPlaylistDetailView: View {
                 title: details?.name ?? summary.name,
                 subtitle: "\(songs.count) \(songs.count == 1 ? "song" : "songs")",
                 onBack: { dismiss() }
-            )
+            ) {
+                if details?.custom == true || summary.custom == true {
+                    JestyIconButton(systemName: "pencil", help: "Edit smart playlist") {
+                        showEditor = true
+                    }
+                }
+            }
             if let errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
@@ -439,6 +503,17 @@ struct SmartPlaylistDetailView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showEditor) {
+            SmartPlaylistEditorView(initial: editableSummary) { updated in
+                details = updated
+                showEditor = false
+            } onDeleted: { _ in
+                showEditor = false
+                dismiss()
+            }
+            .environmentObject(session)
+            .environmentObject(home)
+        }
         .task {
             await load()
         }
@@ -456,6 +531,347 @@ struct SmartPlaylistDetailView: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+}
+
+struct SmartPlaylistEditorView: View {
+    @EnvironmentObject private var session: Session
+    @EnvironmentObject private var home: HomeStore
+    @Environment(\.dismiss) private var dismiss
+
+    let initial: SmartPlaylistSummary?
+    let onSaved: (SmartPlaylistDetails) -> Void
+    let onDeleted: (String) -> Void
+
+    @State private var name: String
+    @State private var genres: Set<String>
+    @State private var origins: Set<String>
+    @State private var artists: Set<String>
+    @State private var yearFrom: String
+    @State private var yearTo: String
+    @State private var minRating: Int
+    @State private var likedOnly: Bool
+    @State private var unplayedOnly: Bool
+    @State private var sort: String
+    @State private var artistQuery = ""
+    @State private var profile: TasteProfile?
+    @State private var loadingProfile = true
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    private static let sortOptions: [(value: String, label: String)] = [
+        ("newest", "Recently added first"),
+        ("title", "Title A–Z"),
+        ("artist", "Artist A–Z"),
+        ("year", "Newest year first"),
+        ("rating", "Highest rated first"),
+    ]
+
+    init(
+        initial: SmartPlaylistSummary?,
+        onSaved: @escaping (SmartPlaylistDetails) -> Void,
+        onDeleted: @escaping (String) -> Void
+    ) {
+        self.initial = initial
+        self.onSaved = onSaved
+        self.onDeleted = onDeleted
+        let rules = initial?.rules
+        _name = State(initialValue: initial?.name ?? "")
+        _genres = State(initialValue: Set(rules?.genres ?? []))
+        _origins = State(initialValue: Set(rules?.origins ?? []))
+        _artists = State(initialValue: Set(rules?.artists ?? []))
+        _yearFrom = State(initialValue: rules?.yearFrom.map(String.init) ?? "")
+        _yearTo = State(initialValue: rules?.yearTo.map(String.init) ?? "")
+        _minRating = State(initialValue: rules?.minRating ?? 0)
+        _likedOnly = State(initialValue: rules?.likedOnly ?? false)
+        _unplayedOnly = State(initialValue: rules?.unplayedOnly ?? false)
+        _sort = State(initialValue: rules?.sort ?? "newest")
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var artistOptions: [TasteArtistFacet] {
+        let query = artistQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let list = profile?.availableArtists ?? []
+        let filtered = query.isEmpty ? list : list.filter { $0.name.lowercased().contains(query) }
+        return Array(filtered.prefix(120))
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            VStack(spacing: 0) {
+                JestySheetHeader(
+                    title: initial == nil ? "New smart playlist" : "Edit smart playlist"
+                ) {
+                    if !busy { dismiss() }
+                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text("Rules are evaluated live, so the playlist updates itself as your library changes.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Name").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+                            TextField("For example: Sunday morning", text: $name)
+                                .textFieldStyle(.plain)
+                                .foregroundStyle(Theme.text)
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+                        }
+
+                        if loadingProfile {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(Theme.accent)
+                                Text("Loading your library tags…").font(.caption).foregroundStyle(Theme.secondary)
+                            }
+                        } else if let profile {
+                            facetSection("Genres", facets: profile.availableGenres, selection: $genres)
+                            facetSection("Languages & scenes", facets: profile.availableOrigins, selection: $origins)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Artists").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+                                TextField("Search artists", text: $artistQuery)
+                                    .textFieldStyle(.plain)
+                                    .foregroundStyle(Theme.text)
+                                    .padding(10)
+                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+                                if !artists.isEmpty {
+                                    Text("\(artists.count) artist\(artists.count == 1 ? "" : "s") selected")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
+                                    ForEach(artistOptions) { artist in
+                                        facetChip(
+                                            label: artist.name,
+                                            count: artist.songCount,
+                                            isOn: artists.contains(artist.name)
+                                        ) {
+                                            toggle(artist.name, in: $artists)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            numberField("From year", text: $yearFrom)
+                            numberField("To year", text: $yearTo)
+                        }
+
+                        Picker("Minimum rating", selection: $minRating) {
+                            Text("Any rating").tag(0)
+                            ForEach(1...5, id: \.self) { value in
+                                Text(value == 5 ? "5★ only" : "\(value)★ or higher").tag(value)
+                            }
+                        }
+                        .tint(Theme.accent)
+                        .foregroundStyle(Theme.text)
+
+                        Picker("Order", selection: $sort) {
+                            ForEach(Self.sortOptions, id: \.value) { option in
+                                Text(option.label).tag(option.value)
+                            }
+                        }
+                        .tint(Theme.accent)
+                        .foregroundStyle(Theme.text)
+
+                        Toggle("Only songs I liked", isOn: $likedOnly)
+                            .tint(Theme.accent)
+                            .foregroundStyle(Theme.text)
+                        Toggle("Only songs I have not played yet", isOn: $unplayedOnly)
+                            .tint(Theme.accent)
+                            .foregroundStyle(Theme.text)
+
+                        if let errorMessage {
+                            Text(errorMessage).font(.footnote).foregroundStyle(Theme.accent)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
+                }
+
+                HStack(spacing: 10) {
+                    if initial?.custom == true {
+                        JestyPillButton(title: "Delete", kind: .danger, busy: busy) {
+                            remove()
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    JestyPillButton(title: "Cancel", kind: .secondary) {
+                        if !busy { dismiss() }
+                    }
+                    JestyPillButton(
+                        title: initial == nil ? "Create smart playlist" : "Save changes",
+                        busy: busy,
+                        disabled: trimmedName.isEmpty
+                    ) {
+                        save()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Theme.line).frame(height: 0.5)
+                }
+            }
+        }
+        .task {
+            guard profile == nil else { return }
+            if let loaded = try? await session.authorized({ api, token in
+                try await api.tasteProfile(token: token)
+            }) {
+                profile = loaded
+            }
+            loadingProfile = false
+        }
+    }
+
+    @ViewBuilder
+    private func facetSection(
+        _ title: String,
+        facets: [TasteFacet],
+        selection: Binding<Set<String>>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+            if facets.isEmpty {
+                Text("No tags in the library yet.")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(facets) { facet in
+                        facetChip(
+                            label: facet.label,
+                            count: facet.songCount,
+                            isOn: selection.wrappedValue.contains(facet.id)
+                        ) {
+                            toggle(facet.id, in: selection)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func facetChip(
+        label: String,
+        count: Int,
+        isOn: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(label)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text("\(count)")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+            .foregroundStyle(isOn ? Theme.accent : Theme.text)
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceElevated))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isOn ? Theme.accent.opacity(0.5) : Theme.line, lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func numberField(_ title: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+            TextField("Any", text: text)
+                .keyboardType(.numberPad)
+                .textFieldStyle(.plain)
+                .foregroundStyle(Theme.text)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+        }
+    }
+
+    private func toggle(_ value: String, in selection: Binding<Set<String>>) {
+        var next = selection.wrappedValue
+        if next.contains(value) {
+            next.remove(value)
+        } else {
+            next.insert(value)
+        }
+        selection.wrappedValue = next
+    }
+
+    private func save() {
+        guard !busy, !trimmedName.isEmpty else { return }
+        busy = true
+        errorMessage = nil
+        let rules = SmartPlaylistRules(
+            genres: Array(genres),
+            origins: Array(origins),
+            artists: Array(artists),
+            yearFrom: Int(yearFrom.trimmingCharacters(in: .whitespacesAndNewlines)),
+            yearTo: Int(yearTo.trimmingCharacters(in: .whitespacesAndNewlines)),
+            minRating: minRating == 0 ? nil : minRating,
+            likedOnly: likedOnly,
+            unplayedOnly: unplayedOnly,
+            sort: sort
+        )
+        Task {
+            do {
+                let details: SmartPlaylistDetails
+                if let initial {
+                    details = try await session.authorized { api, token in
+                        try await api.updateSmartPlaylist(
+                            id: initial.id,
+                            name: trimmedName,
+                            rules: rules,
+                            token: token
+                        )
+                    }
+                } else {
+                    details = try await session.authorized { api, token in
+                        try await api.createSmartPlaylist(
+                            name: trimmedName,
+                            rules: rules,
+                            token: token
+                        )
+                    }
+                }
+                await home.refresh(session: session)
+                onSaved(details)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+
+    private func remove() {
+        guard let initial, initial.custom == true, !busy else { return }
+        busy = true
+        errorMessage = nil
+        Task {
+            do {
+                try await session.authorized { api, token in
+                    try await api.deleteSmartPlaylist(id: initial.id, token: token)
+                }
+                await home.refresh(session: session)
+                onDeleted(initial.id)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            busy = false
+        }
     }
 }
 

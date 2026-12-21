@@ -197,6 +197,7 @@ final class HomeStore: ObservableObject {
                     recentlyPlayed: current.recentlyPlayed,
                     recommendedAlbums: current.recommendedAlbums,
                     community: current.community?.filter { $0.song.id != song.id },
+                    dailyMixes: current.dailyMixes,
                     genres: current.genres,
                     origins: current.origins,
                     yearMin: current.yearMin,

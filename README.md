@@ -95,12 +95,15 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 - **Library & streaming** — scans a folder, edits metadata, serves range streams
   through short-lived, song-scoped playback tickets.
 - **Playlists & collections** — personal and shared playlists with members,
-  visibility and covers, liked songs, 1–5 star ratings and computed smart
-  playlists (Recently added, Recently played, On repeat, Forgotten favourites,
-  Top rated, Never played).
+  visibility and covers, liked songs, 1–5 star ratings, computed smart playlists
+  (Recently added, Recently played, On repeat, Forgotten favourites, Top rated,
+  Never played) and your own smart playlists defined by live rules over genres,
+  languages, artists, years, ratings and liked or unplayed songs.
 - **Recommendations** — a self-explaining hybrid recommender with reasons,
   content-aware cold start, Home filters, mood controls, recommendation feedback,
-  artist blocking, and a radio that continues after a queue ends.
+  artist blocking, Daily mixes, a first-run taste picker (genres, languages and
+  artists, editable later in Profile), and a radio that continues after a queue
+  ends.
 - **Radio** — search and stream stations from the free Radio Browser directory.
 - **Listening log & insights** — every play records context, completion and
   listened seconds; used by the recommender and the Year in Review recap.

@@ -28,6 +28,15 @@ struct MainTabView: View {
     @State private var showPlayer = false
     @State private var wasInBackground = false
     @State private var whatsNewVersion: String?
+    @State private var tasteProfile: TasteProfile?
+    @State private var tasteLoading = true
+    @State private var tasteBusy = false
+    @State private var tasteError: String?
+
+    private var showTasteOnboarding: Bool {
+        guard let taste = tasteProfile, !tasteLoading else { return false }
+        return !taste.configured && !library.songs.isEmpty && !library.isOffline
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -101,7 +110,8 @@ struct MainTabView: View {
             }
             async let homeLoad: Void = home.loadIfNeeded(session: session)
             async let libraryLoad: Void = library.loadIfNeeded(session: session)
-            _ = await (homeLoad, libraryLoad)
+            async let tasteLoad: Void = loadTasteProfile()
+            _ = await (homeLoad, libraryLoad, tasteLoad)
 
             // Secondary startup work runs in parallel once the first screen is ready.
             async let pushSetup: Void = {
@@ -147,9 +157,11 @@ struct MainTabView: View {
                 tab = .friends
             }
             // Announce the newly installed version once the first screen is up.
-            if let version = WhatsNew.pendingVersion() {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                    whatsNewVersion = version
+            if WhatsNew.pendingVersion() != nil && !showTasteOnboarding {
+                if let version = WhatsNew.pendingVersion() {
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                        whatsNewVersion = version
+                    }
                 }
             }
         }
@@ -159,7 +171,7 @@ struct MainTabView: View {
             }
         }
         .overlay {
-            if let version = whatsNewVersion {
+            if let version = whatsNewVersion, !showTasteOnboarding {
                 WhatsNewPopup(version: version) {
                     WhatsNew.markSeen(version)
                     withAnimation(.easeOut(duration: 0.18)) {
@@ -168,6 +180,24 @@ struct MainTabView: View {
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 .zIndex(10)
+            }
+        }
+        .overlay {
+            if showTasteOnboarding, let taste = tasteProfile {
+                TastePickerView(
+                    profile: taste,
+                    onboarding: true,
+                    busy: tasteBusy,
+                    errorMessage: tasteError,
+                    onSave: { genres, origins, artists in
+                        Task { await saveTaste(genres: genres, origins: origins, artists: artists) }
+                    },
+                    onSkip: {
+                        Task { await saveTaste(genres: [], origins: [], artists: []) }
+                    }
+                )
+                .transition(.opacity)
+                .zIndex(20)
             }
         }
         .task(id: library.isOffline) {
@@ -192,6 +222,42 @@ struct MainTabView: View {
                 }
             }
         }
+    }
+
+    private func loadTasteProfile() async {
+        guard session.tokens != nil || session.api != nil else {
+            tasteLoading = false
+            return
+        }
+        defer { tasteLoading = false }
+        do {
+            tasteProfile = try await session.authorized { api, token in
+                try await api.tasteProfile(token: token)
+            }
+        } catch {
+            // Older servers have no taste profile; skip onboarding silently.
+        }
+    }
+
+    private func saveTaste(genres: [String], origins: [String], artists: [String]) async {
+        guard !tasteBusy else { return }
+        tasteBusy = true
+        tasteError = nil
+        do {
+            let updated = try await session.authorized { api, token in
+                try await api.updateTasteProfile(
+                    genres: genres,
+                    origins: origins,
+                    artists: artists,
+                    token: token
+                )
+            }
+            tasteProfile = updated
+            await home.refresh(session: session)
+        } catch {
+            tasteError = error.localizedDescription
+        }
+        tasteBusy = false
     }
 
     private var tabBar: some View {

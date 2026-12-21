@@ -143,3 +143,18 @@ public sealed class BlockedArtist
     public string ArtistName { get; set; } = string.Empty;
     public DateTimeOffset CreatedAt { get; set; }
 }
+
+/// <summary>
+/// A listener-defined smart playlist. Only the rule set is stored; the songs are
+/// queried from the library each time so the playlist stays current.
+/// </summary>
+public sealed class UserSmartPlaylist
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    public UserAccount User { get; set; } = null!;
+    public string Name { get; set; } = string.Empty;
+    public string RulesJson { get; set; } = "{}";
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}

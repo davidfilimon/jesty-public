@@ -124,6 +124,12 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var smartPlaylists by mutableStateOf<List<SmartPlaylistSummary>>(emptyList())
         private set
+    var tasteProfile by mutableStateOf<TasteProfile?>(null)
+        private set
+    var tasteBusy by mutableStateOf(false)
+        private set
+    var tasteError by mutableStateOf<String?>(null)
+        private set
     var home by mutableStateOf<HomeData?>(null)
         private set
     var homeLoading by mutableStateOf(false)
@@ -459,6 +465,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             ratings = emptyMap()
             playlists = emptyList()
             smartPlaylists = emptyList()
+            tasteProfile = null
+            tasteBusy = false
+            tasteError = null
             home = null
             homeError = null
             libraryError = null
@@ -629,6 +638,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         ratings = emptyMap()
         playlists = emptyList()
         smartPlaylists = emptyList()
+        tasteProfile = null
+        tasteBusy = false
+        tasteError = null
         home = null
         homeError = null
         libraryError = null
@@ -713,6 +725,11 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             playlists = loadedPlaylists
             ratings = ratingList.associate { it.songId to it.rating }
             smartPlaylists = smart
+            tasteProfile = try {
+                authorized { token -> api.get<TasteProfile>("/api/account/taste", token) }
+            } catch (_: Exception) {
+                tasteProfile
+            }
             offline.applyOfflineMode(false)
             libraryError = null
         } catch (error: Exception) {
@@ -874,6 +891,81 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun fetchSmartPlaylist(id: String): SmartPlaylistDetails =
         authorized { token -> api.get<SmartPlaylistDetails>("/api/smart-playlists/$id", token) }
+
+    suspend fun fetchTasteProfile(): TasteProfile =
+        authorized { token -> api.get<TasteProfile>("/api/account/taste", token) }
+
+    fun loadTasteProfile() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                tasteProfile = fetchTasteProfile()
+                tasteError = null
+            } catch (_: Exception) {
+                // Older servers may not have a taste profile endpoint.
+            }
+        }
+    }
+
+    suspend fun saveTasteProfile(
+        genres: List<String>,
+        origins: List<String>,
+        artists: List<String>,
+    ): TasteProfile {
+        val body = JestyJson.encodeToString(
+            TasteProfileUpdate(genres = genres, origins = origins, artists = artists),
+        )
+        val updated = authorized { token ->
+            api.put<TasteProfile>("/api/account/taste", token, body)
+        }
+        tasteProfile = updated
+        tasteError = null
+        try {
+            smartPlaylists = authorized { token -> api.get<List<SmartPlaylistSummary>>("/api/smart-playlists", token) }
+        } catch (_: Exception) {
+            // Keep the current list if the refresh fails.
+        }
+        home = null
+        loadHome()
+        return updated
+    }
+
+    suspend fun createSmartPlaylist(name: String, rules: SmartPlaylistRules): SmartPlaylistDetails {
+        val body = JestyJson.encodeToString(SmartPlaylistWrite(name = name, rules = rules))
+        val created = authorized { token ->
+            api.post<SmartPlaylistDetails>("/api/smart-playlists", token, body)
+        }
+        refreshSmartPlaylistsAfterChange()
+        return created
+    }
+
+    suspend fun updateSmartPlaylist(
+        id: String,
+        name: String,
+        rules: SmartPlaylistRules,
+    ): SmartPlaylistDetails {
+        val body = JestyJson.encodeToString(SmartPlaylistWrite(name = name, rules = rules))
+        val updated = authorized { token ->
+            api.put<SmartPlaylistDetails>("/api/smart-playlists/$id", token, body)
+        }
+        refreshSmartPlaylistsAfterChange()
+        return updated
+    }
+
+    suspend fun deleteSmartPlaylist(id: String) {
+        authorized { token -> api.send("DELETE", "/api/smart-playlists/$id", token) }
+        refreshSmartPlaylistsAfterChange()
+    }
+
+    private suspend fun refreshSmartPlaylistsAfterChange() {
+        try {
+            smartPlaylists = authorized { token -> api.get<List<SmartPlaylistSummary>>("/api/smart-playlists", token) }
+        } catch (_: Exception) {
+            // Keep the current list if the refresh fails.
+        }
+        home = null
+        loadHome()
+    }
 
     suspend fun fetchRecap(year: Int): YearRecap =
         authorized { token -> api.get<YearRecap>("/api/recap?year=$year", token) }

@@ -1,4 +1,5 @@
 using Jesty.Music.Api.Contracts;
+using Jesty.Music.Api.Domain;
 using Jesty.Music.Api.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
@@ -7,7 +8,8 @@ namespace Jesty.Music.Api.Services;
 /// <summary>
 /// Computed collections built from the listening log, likes and ratings. They
 /// are never stored: each request runs a query over the current data, so a smart
-/// playlist is always up to date without a background job.
+/// playlist is always up to date without a background job. Listeners can also
+/// store their own rule sets in <see cref="UserSmartPlaylist"/>.
 /// </summary>
 public static class SmartPlaylists
 {
@@ -34,24 +36,60 @@ public static class SmartPlaylists
         All.Any(definition => string.Equals(definition.Id, id, StringComparison.Ordinal));
 }
 
-public sealed class SmartPlaylistService(MusicDbContext database)
+public sealed class SmartPlaylistService(
+    MusicDbContext database,
+    TasteProfileService? tastes = null)
 {
     private const int Limit = 50;
+    private const int CustomLimit = 500;
 
     public async Task<SmartPlaylistSummary[]> GetSummariesAsync(
         Guid userId,
         DateTimeOffset? now = null,
         CancellationToken cancellationToken = default)
     {
+        var reference = now ?? DateTimeOffset.UtcNow;
+        var blocked = await BlockedArtistFilter.LoadAsync(database, userId, cancellationToken);
+        var taste = await LoadTasteAsync(userId, cancellationToken);
         var summaries = new List<SmartPlaylistSummary>(SmartPlaylists.All.Length);
         foreach (var definition in SmartPlaylists.All)
         {
-            var detail = await GetAsync(userId, definition.Id, now, cancellationToken);
+            var songs = await EvaluateBuiltInAsync(
+                userId,
+                definition.Id,
+                reference,
+                blocked,
+                taste,
+                cancellationToken);
             summaries.Add(new SmartPlaylistSummary(
                 definition.Id,
                 definition.Name,
                 definition.Description,
-                detail?.Songs.Length ?? 0));
+                songs.Length));
+        }
+
+        var custom = await database.UserSmartPlaylists
+            .AsNoTracking()
+            .Where(playlist => playlist.UserId == userId)
+            .OrderBy(playlist => playlist.Name)
+            .ThenBy(playlist => playlist.CreatedAt)
+            .ToListAsync(cancellationToken);
+        foreach (var playlist in custom)
+        {
+            var rules = TasteProfileService.DeserializeRules(playlist.RulesJson);
+            var songs = await EvaluateCustomAsync(
+                userId,
+                rules,
+                blocked,
+                taste,
+                cancellationToken);
+            summaries.Add(new SmartPlaylistSummary(
+                playlist.Id.ToString(),
+                playlist.Name,
+                DescribeRules(rules),
+                songs.Length,
+                Custom: true,
+                Rules: rules));
         }
 
         return summaries.ToArray();
@@ -65,30 +103,304 @@ public sealed class SmartPlaylistService(MusicDbContext database)
     {
         var definition = SmartPlaylists.All.FirstOrDefault(item =>
             string.Equals(item.Id, id, StringComparison.Ordinal));
-        if (definition is null)
+        var blocked = await BlockedArtistFilter.LoadAsync(database, userId, cancellationToken);
+        var taste = await LoadTasteAsync(userId, cancellationToken);
+        if (definition is not null)
+        {
+            var reference = now ?? DateTimeOffset.UtcNow;
+            var songs = await EvaluateBuiltInAsync(
+                userId,
+                definition.Id,
+                reference,
+                blocked,
+                taste,
+                cancellationToken);
+            return new SmartPlaylistDetails(
+                definition.Id,
+                definition.Name,
+                definition.Description,
+                songs);
+        }
+
+        if (!Guid.TryParse(id, out var customId))
         {
             return null;
         }
 
-        var reference = now ?? DateTimeOffset.UtcNow;
-        // Artists the listener blocked ("Not for me") stay out of every smart
-        // playlist, just like they stay out of the Home shelf and the radio.
-        var blocked = await BlockedArtistFilter.LoadAsync(database, userId, cancellationToken);
-        var songs = definition.Id switch
+        var playlist = await database.UserSmartPlaylists
+            .AsNoTracking()
+            .FirstOrDefaultAsync(
+                item => item.Id == customId && item.UserId == userId,
+                cancellationToken);
+        if (playlist is null)
         {
-            SmartPlaylists.RecentlyAdded => await RecentlyAddedAsync(blocked, cancellationToken),
-            SmartPlaylists.RecentlyPlayed => await RecentlyPlayedAsync(userId, blocked, cancellationToken),
-            SmartPlaylists.OnRepeat => await OnRepeatAsync(userId, reference, blocked, cancellationToken),
-            SmartPlaylists.ForgottenFavourites => await ForgottenFavouritesAsync(userId, reference, blocked, cancellationToken),
-            SmartPlaylists.TopRated => await TopRatedAsync(userId, blocked, cancellationToken),
-            SmartPlaylists.NeverPlayed => await NeverPlayedAsync(userId, blocked, cancellationToken),
+            return null;
+        }
+
+        var rules = TasteProfileService.DeserializeRules(playlist.RulesJson);
+        var customSongs = await EvaluateCustomAsync(
+            userId,
+            rules,
+            blocked,
+            taste,
+            cancellationToken);
+        return new SmartPlaylistDetails(
+            playlist.Id.ToString(),
+            playlist.Name,
+            DescribeRules(rules),
+            customSongs,
+            Custom: true,
+            Rules: rules);
+    }
+
+    public async Task<SmartPlaylistDetails?> CreateAsync(
+        Guid userId,
+        UserSmartPlaylistRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var name = NormalizeName(request.Name);
+        if (name is null)
+        {
+            return null;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var playlist = new UserSmartPlaylist
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            Name = name,
+            RulesJson = TasteProfileService.SerializeRules(
+                TasteProfileService.NormalizeRules(request.Rules)),
+            CreatedAt = now,
+            UpdatedAt = now,
+        };
+        database.UserSmartPlaylists.Add(playlist);
+        await database.SaveChangesAsync(cancellationToken);
+        return await GetAsync(userId, playlist.Id.ToString(), now, cancellationToken);
+    }
+
+    public async Task<SmartPlaylistDetails?> UpdateAsync(
+        Guid userId,
+        Guid id,
+        UserSmartPlaylistRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var name = NormalizeName(request.Name);
+        if (name is null)
+        {
+            return null;
+        }
+
+        var playlist = await database.UserSmartPlaylists.FirstOrDefaultAsync(
+            item => item.Id == id && item.UserId == userId,
+            cancellationToken);
+        if (playlist is null)
+        {
+            return null;
+        }
+
+        playlist.Name = name;
+        playlist.RulesJson = TasteProfileService.SerializeRules(
+            TasteProfileService.NormalizeRules(request.Rules));
+        playlist.UpdatedAt = DateTimeOffset.UtcNow;
+        await database.SaveChangesAsync(cancellationToken);
+        return await GetAsync(userId, playlist.Id.ToString(), playlist.UpdatedAt, cancellationToken);
+    }
+
+    public async Task<bool> DeleteAsync(
+        Guid userId,
+        Guid id,
+        CancellationToken cancellationToken = default)
+    {
+        var playlist = await database.UserSmartPlaylists.FirstOrDefaultAsync(
+            item => item.Id == id && item.UserId == userId,
+            cancellationToken);
+        if (playlist is null)
+        {
+            return false;
+        }
+
+        database.UserSmartPlaylists.Remove(playlist);
+        await database.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    private async Task<UserTasteProfile> LoadTasteAsync(
+        Guid userId,
+        CancellationToken cancellationToken) =>
+        tastes is null
+            ? UserTasteProfile.Empty
+            : await tastes.LoadAsync(userId, cancellationToken);
+
+    private async Task<Domain.Song[]> EvaluateBuiltInAsync(
+        Guid userId,
+        string id,
+        DateTimeOffset reference,
+        HashSet<string>? blocked,
+        UserTasteProfile taste,
+        CancellationToken cancellationToken) =>
+        id switch
+        {
+            SmartPlaylists.RecentlyAdded => await RecentlyAddedAsync(blocked, taste, cancellationToken),
+            SmartPlaylists.RecentlyPlayed => await RecentlyPlayedAsync(userId, blocked, taste, cancellationToken),
+            SmartPlaylists.OnRepeat => await OnRepeatAsync(userId, reference, blocked, taste, cancellationToken),
+            SmartPlaylists.ForgottenFavourites => await ForgottenFavouritesAsync(userId, reference, blocked, taste, cancellationToken),
+            SmartPlaylists.TopRated => await TopRatedAsync(userId, blocked, taste, cancellationToken),
+            SmartPlaylists.NeverPlayed => await NeverPlayedAsync(userId, blocked, taste, cancellationToken),
             _ => []
         };
-        return new SmartPlaylistDetails(definition.Id, definition.Name, definition.Description, songs);
+
+    private async Task<Domain.Song[]> EvaluateCustomAsync(
+        Guid userId,
+        SmartPlaylistRules rules,
+        HashSet<string>? blocked,
+        UserTasteProfile taste,
+        CancellationToken cancellationToken)
+    {
+        var songs = await database.Songs.AsNoTracking().ToListAsync(cancellationToken);
+        HashSet<Guid> liked = rules.LikedOnly
+            ? (await database.LikedSongs
+                .AsNoTracking()
+                .Where(like => like.UserId == userId)
+                .Select(like => like.SongId)
+                .ToListAsync(cancellationToken)).ToHashSet()
+            : [];
+        Dictionary<Guid, int> ratings = rules.MinRating is not null
+            || string.Equals(rules.Sort, "rating", StringComparison.Ordinal)
+            ? await database.SongRatings
+                .AsNoTracking()
+                .Where(rating => rating.UserId == userId)
+                .ToDictionaryAsync(rating => rating.SongId, rating => rating.Rating, cancellationToken)
+            : [];
+        HashSet<Guid> played = rules.UnplayedOnly
+            ? (await database.PlayEvents
+                .AsNoTracking()
+                .Where(play => play.UserId == userId)
+                .Select(play => play.SongId)
+                .ToListAsync(cancellationToken)).ToHashSet()
+            : [];
+
+        IEnumerable<Domain.Song> filtered = songs.Where(song =>
+            !BlockedArtistFilter.IsBlocked(song.Artist, blocked)
+            && TasteProfileService.Matches(song, taste)
+            && TasteProfileService.MatchesGenre(song, rules.Genres)
+            && TasteProfileService.MatchesOrigin(song, rules.Origins)
+            && TasteProfileService.MatchesArtist(song, rules.Artists));
+        if (rules.YearFrom is { } yearFrom)
+        {
+            filtered = filtered.Where(song => song.Year is { } year && year >= yearFrom);
+        }
+
+        if (rules.YearTo is { } yearTo)
+        {
+            filtered = filtered.Where(song => song.Year is { } year && year <= yearTo);
+        }
+
+        if (rules.MinRating is { } minRating)
+        {
+            filtered = filtered.Where(song =>
+                ratings.TryGetValue(song.Id, out var rating) && rating >= minRating);
+        }
+
+        if (rules.LikedOnly)
+        {
+            filtered = filtered.Where(song => liked.Contains(song.Id));
+        }
+
+        if (rules.UnplayedOnly)
+        {
+            filtered = filtered.Where(song => !played.Contains(song.Id));
+        }
+
+        filtered = rules.Sort switch
+        {
+            "title" => filtered
+                .OrderBy(song => song.Title, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(song => song.Artist, StringComparer.OrdinalIgnoreCase),
+            "artist" => filtered
+                .OrderBy(song => song.Artist ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
+            "year" => filtered
+                .OrderByDescending(song => song.Year ?? 0)
+                .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
+            "rating" => filtered
+                .OrderByDescending(song => ratings.GetValueOrDefault(song.Id))
+                .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
+            _ => filtered
+                .OrderByDescending(song => song.IndexedAt)
+                .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
+        };
+        return filtered.Take(CustomLimit).ToArray();
+    }
+
+    private static string? NormalizeName(string? name)
+    {
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        return trimmed.Length > 100 ? trimmed[..100] : trimmed;
+    }
+
+    private static string DescribeRules(SmartPlaylistRules rules)
+    {
+        var parts = new List<string>();
+        if (rules.Genres is { Count: > 0 })
+        {
+            parts.Add(string.Join(", ", rules.Genres.Take(3).Select(TasteProfileService.GenreLabel)));
+        }
+
+        if (rules.Origins is { Count: > 0 })
+        {
+            parts.Add(string.Join(", ", rules.Origins.Take(3).Select(TasteProfileService.OriginLabel)));
+        }
+
+        if (rules.Artists is { Count: > 0 })
+        {
+            parts.Add(rules.Artists.Count == 1
+                ? rules.Artists[0]
+                : $"{rules.Artists.Count} artists");
+        }
+
+        if (rules.YearFrom is { } from && rules.YearTo is { } to)
+        {
+            parts.Add($"{from}–{to}");
+        }
+        else if (rules.YearFrom is { } fromOnly)
+        {
+            parts.Add($"{fromOnly}+");
+        }
+        else if (rules.YearTo is { } toOnly)
+        {
+            parts.Add($"before {toOnly}");
+        }
+
+        if (rules.MinRating is { } minRating)
+        {
+            parts.Add($"{minRating}+ stars");
+        }
+
+        if (rules.LikedOnly)
+        {
+            parts.Add("liked");
+        }
+
+        if (rules.UnplayedOnly)
+        {
+            parts.Add("unplayed");
+        }
+
+        return parts.Count == 0
+            ? "All songs in your library, kept up to date."
+            : string.Join(" · ", parts);
     }
 
     private Task<Domain.Song[]> RecentlyAddedAsync(
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken) =>
         TakeUnblockedAsync(
             database.Songs
@@ -96,11 +408,13 @@ public sealed class SmartPlaylistService(MusicDbContext database)
                 .OrderByDescending(song => song.IndexedAt)
                 .ThenBy(song => song.Title),
             blocked,
+            taste,
             cancellationToken);
 
     private Task<Domain.Song[]> RecentlyPlayedAsync(
         Guid userId,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken)
     {
         var ordered = database.PlayEvents
@@ -110,13 +424,14 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             .Select(group => new { SongId = group.Key, LastPlayedAt = group.Max(play => play.PlayedAt) })
             .OrderByDescending(item => item.LastPlayedAt)
             .Select(item => item.SongId);
-        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
+        return LoadOrderedSongsAsync(ordered, blocked, taste, cancellationToken);
     }
 
     private Task<Domain.Song[]> OnRepeatAsync(
         Guid userId,
         DateTimeOffset now,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken)
     {
         var since = now.AddDays(-30);
@@ -133,13 +448,14 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             .OrderByDescending(item => item.Plays)
             .ThenByDescending(item => item.LastPlayedAt)
             .Select(item => item.SongId);
-        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
+        return LoadOrderedSongsAsync(ordered, blocked, taste, cancellationToken);
     }
 
     private Task<Domain.Song[]> ForgottenFavouritesAsync(
         Guid userId,
         DateTimeOffset now,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken)
     {
         var cutoff = now.AddDays(-60);
@@ -162,12 +478,13 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             .Select(group => new { SongId = group.Key, At = group.Max(item => item.At) })
             .OrderByDescending(item => item.At)
             .Select(item => item.SongId);
-        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
+        return LoadOrderedSongsAsync(ordered, blocked, taste, cancellationToken);
     }
 
     private Task<Domain.Song[]> TopRatedAsync(
         Guid userId,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken)
     {
         var ordered = database.SongRatings
@@ -176,12 +493,13 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             .OrderByDescending(rating => rating.Rating)
             .ThenByDescending(rating => rating.RatedAt)
             .Select(rating => rating.SongId);
-        return LoadOrderedSongsAsync(ordered, blocked, cancellationToken);
+        return LoadOrderedSongsAsync(ordered, blocked, taste, cancellationToken);
     }
 
     private Task<Domain.Song[]> NeverPlayedAsync(
         Guid userId,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken) =>
         TakeUnblockedAsync(
             database.Songs
@@ -191,19 +509,22 @@ public sealed class SmartPlaylistService(MusicDbContext database)
                 .OrderByDescending(song => song.IndexedAt)
                 .ThenBy(song => song.Title),
             blocked,
+            taste,
             cancellationToken);
 
     /// <summary>
     /// Takes up to <see cref="Limit"/> songs from an ordered query, skipping tracks
-    /// whose artist the listener blocked. Pages through the query so top results
-    /// lost to blocked artists are backfilled instead of shrinking the playlist.
+    /// whose artist the listener blocked or that are outside their taste profile.
+    /// Pages through the query so top results lost to those filters are backfilled
+    /// instead of shrinking the playlist.
     /// </summary>
     private static async Task<Domain.Song[]> TakeUnblockedAsync(
         IQueryable<Domain.Song> query,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken)
     {
-        if (blocked is null || blocked.Count == 0)
+        if ((blocked is null || blocked.Count == 0) && !taste.HasRestrictions)
         {
             return await query.Take(Limit).ToArrayAsync(cancellationToken);
         }
@@ -221,7 +542,8 @@ public sealed class SmartPlaylistService(MusicDbContext database)
 
             foreach (var song in page)
             {
-                if (BlockedArtistFilter.IsBlocked(song.Artist, blocked))
+                if (BlockedArtistFilter.IsBlocked(song.Artist, blocked)
+                    || !TasteProfileService.Matches(song, taste))
                 {
                     continue;
                 }
@@ -247,11 +569,12 @@ public sealed class SmartPlaylistService(MusicDbContext database)
     private async Task<Domain.Song[]> LoadOrderedSongsAsync(
         IQueryable<Guid> orderedIds,
         HashSet<string>? blocked,
+        UserTasteProfile taste,
         CancellationToken cancellationToken)
     {
         const int pageSize = 100;
         var hasBlocked = blocked is { Count: > 0 };
-        if (!hasBlocked)
+        if (!hasBlocked && !taste.HasRestrictions)
         {
             var ids = await orderedIds.Take(Limit).ToListAsync(cancellationToken);
             if (ids.Count == 0)
@@ -286,7 +609,8 @@ public sealed class SmartPlaylistService(MusicDbContext database)
             foreach (var id in page)
             {
                 if (!songs.TryGetValue(id, out var song)
-                    || BlockedArtistFilter.IsBlocked(song.Artist, blocked))
+                    || BlockedArtistFilter.IsBlocked(song.Artist, blocked)
+                    || !TasteProfileService.Matches(song, taste))
                 {
                     continue;
                 }

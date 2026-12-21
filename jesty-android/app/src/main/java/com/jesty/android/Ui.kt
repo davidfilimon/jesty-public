@@ -788,7 +788,11 @@ fun PlayerBar(viewModel: JestyViewModel, onOpen: () -> Unit) {
                 )
             }
             if (!player.isRadio) {
-                IconButton(onClick = { player.toggleShuffle() }, modifier = Modifier.size(34.dp)) {
+                IconButton(
+                    onClick = { player.toggleShuffle() },
+                    enabled = player.canShuffle,
+                    modifier = Modifier.size(34.dp),
+                ) {
                     Icon(
                         Icons.Default.Shuffle,
                         contentDescription = "Shuffle",
@@ -1012,7 +1016,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                     modifier = Modifier
                                         .size(width = 40.dp, height = 44.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable { player.toggleShuffle() },
+                                        .clickable(enabled = player.canShuffle) { player.toggleShuffle() },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(

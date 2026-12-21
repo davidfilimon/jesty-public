@@ -10,19 +10,19 @@ export interface WhatsNewFeature {
 /** Shown once per installed client version after an update. */
 export const whatsNewFeatures: WhatsNewFeature[] = [
   {
-    icon: 'equalizer',
-    title: 'Equalizer on every client',
-    detail: 'Shape your sound with a 10-band graphic equalizer, ready-made presets and your own custom presets on web, desktop, iPhone and Android.',
+    icon: 'sparkles',
+    title: 'Smart playlists that follow your rules',
+    detail: 'Create your own smart playlists from genres, languages, artists, years, ratings and liked or unplayed filters. Rules are evaluated live as your library changes.',
   },
   {
-    icon: 'devices',
-    title: 'Headphone correction built in',
-    detail: 'Use measured AutoEq correction curves, let Jesty detect your headphones, and keep separate equalizer and correction settings for each output device.',
+    icon: 'music',
+    title: 'Daily mixes and your taste',
+    detail: 'Pick the genres, scenes and artists you want on first launch or later in Profile. Home now builds fresh Daily mixes every day from what you actually listen to.',
   },
   {
-    icon: 'queue',
-    title: 'Liked songs without the wait',
-    detail: 'Liked songs, the library and smart playlists now walk lazily through a short radio tail, then let recommendations continue — never queueing thousands of tracks at once.',
+    icon: 'users',
+    title: 'Synced playlists that tidy up',
+    detail: 'Playlists added from a synced server now leave the “From your synced server” list once they are copied into your library, on every client.',
   },
 ]
 

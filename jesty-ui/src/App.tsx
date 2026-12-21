@@ -122,6 +122,8 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
+import { useEqualizerSettings } from './equalizerSettings'
+import { useDesktopEqualizer } from './equalizerEngine'
 import { useKeybindSettings } from './keybinds'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
@@ -1983,8 +1985,15 @@ function LibraryScreen({
   // next track into the idle deck and overlaps the two during the last seconds.
   const deckARef = useRef<HTMLAudioElement>(null)
   const deckBRef = useRef<HTMLAudioElement>(null)
+  const radioRef = useRef<HTMLAudioElement>(null)
   const activeDeckRef = useRef<'a' | 'b'>('a')
   const audioRef = useRef<HTMLAudioElement>(null)
+  // Kept in a ref so the transport helpers and event handlers always know
+  // whether the live radio element or one of the song decks is active.
+  const isRadioRef = useRef(isRadio)
+  useEffect(() => {
+    isRadioRef.current = isRadio
+  }, [isRadio])
   // Loudness normalisation and crossfade both drive the decks' volumes; the
   // target is computed from the user's volume and the analysed gain.
   const targetVolumeRef = useRef(1)
@@ -2274,6 +2283,14 @@ function LibraryScreen({
   const smartSummary = smartId ? smartPlaylists.find((item) => item.id === smartId) : undefined
   const smartName = activeSmart?.name ?? smartSummary?.name ?? 'Smart playlist'
   const playbackSettings = usePlaybackSettings()[0]
+  const [equalizerSettings] = useEqualizerSettings()
+  // Desktop only: routes the two decks through the Web Audio equalizer when enabled.
+  const { resume: resumeEqualizer } = useDesktopEqualizer(
+    deckARef,
+    deckBRef,
+    equalizerSettings,
+    desktopShell,
+  )
   // Keeps the desktop shell's native global shortcuts in sync with the saved bindings.
   useKeybindSettings()
   const gainFactor = playbackSettings.normalizeLoudness
@@ -2293,7 +2310,11 @@ function LibraryScreen({
   crossfadeSecondsRef.current = playbackSettings.crossfadeSeconds
 
   const deckForKey = (key: 'a' | 'b') => (key === 'a' ? deckARef.current : deckBRef.current)
-  const activeDeck = () => deckForKey(activeDeckRef.current)
+  // Internet radio uses a dedicated element that never enters the Web Audio
+  // graph, because third-party streams usually cannot be fetched with CORS.
+  const activeDeck = () => (
+    isRadioRef.current ? radioRef.current : deckForKey(activeDeckRef.current)
+  )
   const inactiveDeckKey = (): 'a' | 'b' => (activeDeckRef.current === 'a' ? 'b' : 'a')
   const targetVolumeForGain = useCallback((gainDb: number | null) => {
     const factor = normalizeLoudnessRef.current
@@ -2745,28 +2766,37 @@ function LibraryScreen({
     if (audio.paused) {
       // The listener asked for playback explicitly, so it wins over any wake guard.
       playGuardUntilRef.current = 0
+      resumeEqualizer()
       void audio.play().catch(() => undefined)
     } else {
       audio.pause()
     }
-  }, [playbackUrl])
+  }, [playbackUrl, resumeEqualizer])
 
   useEffect(() => {
-    const active = activeDeck()
+    const radio = radioRef.current
     if (!playbackUrl) {
-      if (!currentSong && active) {
+      if (!currentSong) {
         stopVolumeFade()
         clearCrossfadeTimer()
         preparedCrossfadeRef.current = null
         cancelPendingCrossfade()
         releaseRetiredDeck()
-        if (active.getAttribute('src')) pauseIfPlaying(active)
-        active.removeAttribute('src')
-        deckLoadedUrlRef.current[activeDeckRef.current] = ''
+        if (radio) {
+          if (radio.getAttribute('src')) pauseIfPlaying(radio)
+          radio.removeAttribute('src')
+          radio.removeAttribute('aria-label')
+          radio.setAttribute('aria-hidden', 'true')
+        }
+        const active = activeDeck()
+        if (active) {
+          if (active.getAttribute('src')) pauseIfPlaying(active)
+          active.removeAttribute('src')
+          deckLoadedUrlRef.current[activeDeckRef.current] = ''
+        }
       }
       return
     }
-    if (!active) return
     audioSongRef.current = currentSong?.id ?? null
     setPlayerNotice('')
     if (seekSliderRef.current) {
@@ -2775,6 +2805,52 @@ function LibraryScreen({
     }
     if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(0)
     reportPlaybackTime(0)
+
+    // Internet radio has its own direct element so a cross-origin stream is
+    // never routed through the CORS-dependent Web Audio graph.
+    if (isRadio) {
+      stopVolumeFade()
+      clearCrossfadeTimer()
+      preparedCrossfadeRef.current = null
+      cancelPendingCrossfade()
+      releaseRetiredDeck()
+      crossfadeTriggeredRevisionRef.current = -1
+      setDuration(0)
+      setIsPlaying(false)
+      for (const key of ['a', 'b'] as const) {
+        const deck = deckForKey(key)
+        if (!deck) continue
+        if (deck.getAttribute('src')) pauseIfPlaying(deck)
+        deck.volume = 0
+        deck.removeAttribute('src')
+        deck.removeAttribute('aria-label')
+        deck.setAttribute('aria-hidden', 'true')
+        deckLoadedUrlRef.current[key] = ''
+      }
+      if (!radio) return
+      radio.setAttribute('aria-label', 'Audio player')
+      radio.removeAttribute('aria-hidden')
+      audioRef.current = radio
+      radio.volume = targetVolumeForGain(playbackGainDbRef.current)
+      radio.src = playbackUrl
+      if (partyPauseAfterLoadRef.current) {
+        partyPauseAfterLoadRef.current = false
+        pauseIfPlaying(radio)
+      } else {
+        playGuardUntilRef.current = 0
+        void radio.play().catch(() => undefined)
+      }
+      return
+    }
+
+    if (radio) {
+      if (radio.getAttribute('src')) pauseIfPlaying(radio)
+      radio.removeAttribute('src')
+      radio.removeAttribute('aria-label')
+      radio.setAttribute('aria-hidden', 'true')
+    }
+    const active = activeDeck()
+    if (!active) return
     const promoted = promotedCrossfadeRef.current
     if (promoted && promoted.url === playbackUrl && promoted.songId === currentSong?.id) {
       // The crossfade already loaded and started this deck; refresh only the
@@ -2875,7 +2951,6 @@ function LibraryScreen({
   const toggleLikeRef = useRef(onToggleLike)
   const toggleShuffleRef = useRef(onToggleShuffle)
   const currentSongRef = useRef(currentSong)
-  const isRadioRef = useRef(isRadio)
   const currentLiked = Boolean(currentSong && !isRadio && likedIds.has(currentSong.id))
   const currentLikedRef = useRef(currentLiked)
   const shuffleEnabledRef = useRef(shuffleEnabled)
@@ -2886,7 +2961,6 @@ function LibraryScreen({
     toggleLikeRef.current = onToggleLike
     toggleShuffleRef.current = onToggleShuffle
     currentSongRef.current = currentSong
-    isRadioRef.current = isRadio
     currentLikedRef.current = currentLiked
     shuffleEnabledRef.current = shuffleEnabled
   })
@@ -3378,6 +3452,7 @@ function LibraryScreen({
       audio.pause()
       return
     }
+    resumeEqualizer()
     setIsPlaying(true)
     setMediaSessionPlaybackState('playing')
     syncNativeMediaState(buildNativeMediaState(true, true))
@@ -4939,6 +5014,7 @@ function LibraryScreen({
               onAnalysisStatus={setAnalysisJob}
               onLogout={onLogout}
               showKeybinds={desktopShell}
+              showEqualizer={desktopShell}
             />
           ) : showHome ? (
             <>
@@ -6065,8 +6141,9 @@ function LibraryScreen({
           className="player-audio"
           ref={(element) => {
             deckARef.current = element
-            if (activeDeckRef.current === 'a') audioRef.current = element
+            if (activeDeckRef.current === 'a' && !isRadioRef.current) audioRef.current = element
           }}
+          crossOrigin={desktopShell ? 'anonymous' : undefined}
           preload="auto"
           aria-label="Audio player"
           onDurationChange={(event) => handleAudioDurationChange(event.currentTarget)}
@@ -6083,9 +6160,29 @@ function LibraryScreen({
           className="player-audio"
           ref={(element) => {
             deckBRef.current = element
-            if (activeDeckRef.current === 'b') audioRef.current = element
+            if (activeDeckRef.current === 'b' && !isRadioRef.current) audioRef.current = element
           }}
+          crossOrigin={desktopShell ? 'anonymous' : undefined}
           preload="auto"
+          aria-hidden="true"
+          tabIndex={-1}
+          onDurationChange={(event) => handleAudioDurationChange(event.currentTarget)}
+          onEnded={(event) => handleAudioEnded(event.currentTarget)}
+          onError={(event) => handleAudioError(event.currentTarget)}
+          onLoadedMetadata={(event) => handleAudioLoadedMetadata(event.currentTarget)}
+          onPause={(event) => handleAudioPause(event.currentTarget)}
+          onPlay={(event) => handleAudioPlay(event.currentTarget)}
+          onPlaying={(event) => handleAudioPlaying(event.currentTarget)}
+          onSeeked={(event) => handleAudioSeeked(event.currentTarget)}
+          onTimeUpdate={(event) => handleAudioTimeUpdate(event.currentTarget)}
+        />
+        <audio
+          className="player-audio"
+          ref={(element) => {
+            radioRef.current = element
+            if (isRadioRef.current) audioRef.current = element
+          }}
+          preload="none"
           aria-hidden="true"
           tabIndex={-1}
           onDurationChange={(event) => handleAudioDurationChange(event.currentTarget)}

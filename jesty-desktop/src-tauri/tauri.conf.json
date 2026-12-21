@@ -26,6 +26,11 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "linux": {
+      "deb": {
+        "recommends": ["pulseaudio-utils"]
+      }
+    },
     "createUpdaterArtifacts": true,
     "category": "Music",
     "shortDescription": "Jesty desktop client",

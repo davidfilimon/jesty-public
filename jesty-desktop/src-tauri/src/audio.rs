@@ -148,7 +148,7 @@ mod platform {
         Some(String::from_utf8_lossy(&result.stdout).trim().to_string())
     }
 
-    pub fn default_output_device() -> Option<OutputDevice> {
+    fn from_pactl() -> Option<OutputDevice> {
         // PulseAudio/PipeWire's compatibility layer exposes a friendly
         // Description next to the internal sink Name.
         let sink = output("pactl", &["get-default-sink"])?;
@@ -178,9 +178,95 @@ mod platform {
             id: Some(sink),
         })
     }
+
+    fn from_wpctl() -> Option<OutputDevice> {
+        // WirePlumber ships with PipeWire on most modern desktops, so it also
+        // covers systems without pulseaudio-utils installed.
+        let listing = output("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"])?;
+        let mut name: Option<String> = None;
+        let mut description: Option<String> = None;
+        for line in listing.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"').to_string();
+            if value.is_empty() {
+                continue;
+            }
+            match key.trim() {
+                "node.name" => name = Some(value),
+                "node.description" | "node.nick" => {
+                    if description.is_none() {
+                        description = Some(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let id = name.clone();
+        let display = description.or(name)?;
+        Some(OutputDevice { name: display, id })
+    }
+
+    pub fn default_output_device() -> Option<OutputDevice> {
+        from_pactl().or_else(from_wpctl)
+    }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+mod platform {
+    use super::OutputDevice;
+    use windows::core::PWSTR;
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantClear, PropVariantToStringAlloc,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED, STGM_READ,
+    };
+
+    fn take_string(pointer: PWSTR) -> Option<String> {
+        if pointer.is_null() {
+            return None;
+        }
+        let value = unsafe { pointer.to_string() }.ok()?.trim().to_string();
+        unsafe { CoTaskMemFree(Some(pointer.0 as *const std::ffi::c_void)) };
+        if value.is_empty() {
+            None
+        } else {
+            Some(value)
+        }
+    }
+
+    pub fn default_output_device() -> Option<OutputDevice> {
+        let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        let device = unsafe {
+            let result = (|| -> Option<OutputDevice> {
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+                let endpoint = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+                let store = endpoint.OpenPropertyStore(STGM_READ).ok()?;
+                let mut value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+                let name = PropVariantToStringAlloc(&value).ok().and_then(take_string);
+                let _ = PropVariantClear(&mut value);
+                let name = name?;
+                let id = endpoint.GetId().ok().and_then(take_string);
+                Some(OutputDevice { name, id })
+            })();
+            result
+        };
+        if com_initialized {
+            unsafe { CoUninitialize() };
+        }
+        device
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 mod platform {
     use super::OutputDevice;
 

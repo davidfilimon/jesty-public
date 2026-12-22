@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Jesty.Music.Api.Contracts;
 using Jesty.Music.Api.Domain;
@@ -80,10 +81,37 @@ public sealed class TasteProfileService(MusicDbContext database)
             ? label
             : char.ToUpperInvariant(id.FirstOrDefault()) + id[1..];
 
-    public static string OriginLabel(string id) =>
-        OriginLabels.TryGetValue(id, out var label)
-            ? label
-            : char.ToUpperInvariant(id.FirstOrDefault()) + id[1..];
+    public static string OriginLabel(string id)
+    {
+        var value = id?.Trim() ?? string.Empty;
+        if (value.Length == 0)
+        {
+            return string.Empty;
+        }
+        if (OriginLabels.TryGetValue(value, out var label))
+        {
+            return label;
+        }
+        // Countries outside the language groups keep their ISO code as the
+        // origin id. Turn codes like "za" into "South Africa" instead of showing
+        // two letters in the taste picker and Daily mix titles.
+        if (value.Length == 2 && value.All(char.IsLetter))
+        {
+            try
+            {
+                var region = new RegionInfo(value.ToUpperInvariant());
+                if (!string.IsNullOrWhiteSpace(region.EnglishName))
+                {
+                    return region.EnglishName;
+                }
+            }
+            catch (ArgumentException)
+            {
+                // Unknown region code: fall through to the capitalised code.
+            }
+        }
+        return char.ToUpperInvariant(value[0]) + value[1..];
+    }
 
     public async Task<UserTasteProfile> LoadAsync(
         Guid userId,

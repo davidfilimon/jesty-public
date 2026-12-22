@@ -116,6 +116,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     var actionNotice by mutableStateOf<String?>(null)
     var songs by mutableStateOf<List<Song>>(emptyList())
         private set
+    var libraryMeta by mutableStateOf<LibraryMeta?>(null)
+        private set
+    val libraryPaged: Boolean
+        get() = libraryMeta?.searchMode == "paged"
     var likedIds by mutableStateOf<Set<String>>(emptySet())
         private set
     var ratings by mutableStateOf<Map<String, Int>>(emptyMap())
@@ -461,6 +465,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             offline.deactivate()
             pendingPlays.deactivate()
             songs = emptyList()
+            libraryMeta = null
             likedIds = emptySet()
             ratings = emptyMap()
             playlists = emptyList()
@@ -634,6 +639,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         offline.deactivate()
         pendingPlays.deactivate()
         songs = emptyList()
+        libraryMeta = null
         likedIds = emptySet()
         ratings = emptyMap()
         playlists = emptyList()
@@ -707,7 +713,17 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         loadingLibrary = true
         libraryError = null
         try {
-            val loadedSongs = authorized { token -> api.get<List<Song>>("/api/songs", token) }
+            val meta = try {
+                authorized { token -> api.get<LibraryMeta>("/api/library/meta", token) }
+            } catch (_: Exception) {
+                null
+            }
+            val paged = meta?.searchMode == "paged"
+            val loadedSongs = if (paged) {
+                emptyList()
+            } else {
+                authorized { token -> api.get<List<Song>>("/api/songs", token) }
+            }
             val liked = authorized { token -> api.get<List<Song>>("/api/songs/liked", token) }
             val loadedPlaylists = authorized { token -> api.get<List<PlaylistSummary>>("/api/playlists", token) }
             val ratingList = try {
@@ -721,6 +737,12 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 emptyList()
             }
             songs = loadedSongs.sortedBy { it.title.lowercase() }
+            libraryMeta = meta ?: LibraryMeta(
+                songCount = loadedSongs.size,
+                libraryVersion = "",
+                searchMode = "full",
+                threshold = 0,
+            )
             likedIds = liked.map { it.id }.toSet()
             playlists = loadedPlaylists
             ratings = ratingList.associate { it.songId to it.rating }
@@ -735,6 +757,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         } catch (error: Exception) {
             if (offline.playlists.isNotEmpty()) {
                 songs = offline.allSongs()
+                libraryMeta = null
                 playlists = offline.playlists.map { offline.summary(it) }
                 smartPlaylists = emptyList()
                 offline.applyOfflineMode(true)
@@ -891,6 +914,37 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun fetchSmartPlaylist(id: String): SmartPlaylistDetails =
         authorized { token -> api.get<SmartPlaylistDetails>("/api/smart-playlists/$id", token) }
+
+    suspend fun fetchLibraryMeta(modeOverride: String? = null): LibraryMeta {
+        val path = if (modeOverride.isNullOrBlank()) "/api/library/meta" else "/api/library/meta?mode=${Uri.encode(modeOverride)}"
+        val meta = authorized { token -> api.get<LibraryMeta>(path, token) }
+        libraryMeta = meta
+        return meta
+    }
+
+    suspend fun fetchSongsPage(
+        query: String = "",
+        page: Int = 1,
+        pageSize: Int = 60,
+        sort: String = "title",
+        direction: String = "asc",
+        likedOnly: Boolean = false,
+        artist: String? = null,
+        album: String? = null,
+    ): PagedSongs {
+        val params = mutableListOf(
+            "page=$page",
+            "pageSize=$pageSize",
+            "sort=${Uri.encode(sort)}",
+            "direction=${Uri.encode(direction)}",
+        )
+        if (query.isNotBlank()) params.add("q=${Uri.encode(query.trim())}")
+        if (!artist.isNullOrBlank()) params.add("artist=${Uri.encode(artist.trim())}")
+        if (!album.isNullOrBlank()) params.add("album=${Uri.encode(album.trim())}")
+        val path = (if (likedOnly) "/api/songs/liked" else "/api/songs") +
+            "?" + params.joinToString("&")
+        return authorized { token -> api.get<PagedSongs>(path, token) }
+    }
 
     suspend fun fetchTasteProfile(): TasteProfile =
         authorized { token -> api.get<TasteProfile>("/api/account/taste", token) }

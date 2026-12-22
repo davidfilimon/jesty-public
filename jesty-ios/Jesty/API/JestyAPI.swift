@@ -205,6 +205,51 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode([Song].self, from: data)
     }
 
+    func libraryMeta(token: String, mode: String? = nil) async throws -> LibraryMeta {
+        var path = "/api/library/meta"
+        if let mode, mode == "paged" || mode == "full" {
+            path += "?mode=\(mode)"
+        }
+        let data = try await send(path, token: token)
+        return try JestyJSON.decoder.decode(LibraryMeta.self, from: data)
+    }
+
+    func songsPage(
+        token: String,
+        page: Int = 1,
+        pageSize: Int = 60,
+        query: String? = nil,
+        sort: String = "title",
+        direction: String = "asc",
+        artist: String? = nil,
+        album: String? = nil,
+        likedOnly: Bool = false
+    ) async throws -> PagedSongs {
+        var items = [
+            URLQueryItem(name: "page", value: String(page)),
+            URLQueryItem(name: "pageSize", value: String(pageSize)),
+            URLQueryItem(name: "sort", value: sort),
+            URLQueryItem(name: "direction", value: direction),
+        ]
+        if let query {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                items.append(URLQueryItem(name: "q", value: trimmed))
+            }
+        }
+        if let artist, !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "artist", value: artist.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        if let album, !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "album", value: album.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        var components = URLComponents()
+        components.path = likedOnly ? "/api/songs/liked" : "/api/songs"
+        components.queryItems = items
+        let data = try await send(components.string ?? "/api/songs", token: token)
+        return try JestyJSON.decoder.decode(PagedSongs.self, from: data)
+    }
+
     func playlists(token: String) async throws -> [PlaylistSummary] {
         let data = try await send("/api/playlists", token: token)
         return try JestyJSON.decoder.decode([PlaylistSummary].self, from: data)

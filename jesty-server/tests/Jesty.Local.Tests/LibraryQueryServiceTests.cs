@@ -1,0 +1,139 @@
+using Jesty.Music.Api.Domain;
+using Jesty.Music.Api.Infrastructure;
+using Jesty.Music.Api.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace Jesty.Local.Tests;
+
+public sealed class LibraryQueryServiceTests
+{
+    [Fact]
+    public async Task MetaSwitchesToPagedModeAboveTheThresholdAndHonoursAnOverride()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Alpha", "Artist A", "Album One", 1),
+            Song("Beta", "Artist B", "Album Two", 2),
+            Song("Gamma", "Artist C", "Album Three", 3));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var full = await service.GetMetaAsync(threshold: 5);
+        Assert.Equal(3, full.SongCount);
+        Assert.Equal("full", full.SearchMode);
+        Assert.Equal("full", (await service.GetMetaAsync(10, "full")).SearchMode);
+        Assert.Equal("paged", (await service.GetMetaAsync(10, "paged")).SearchMode);
+        Assert.Equal("full", (await service.GetMetaAsync(2, "full")).SearchMode);
+        Assert.Equal("paged", (await service.GetMetaAsync(2)).SearchMode);
+        Assert.NotEqual("0", full.LibraryVersion);
+    }
+
+    [Fact]
+    public async Task QueryPagesSearchAndSortSongs()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Alpha", "Artist A", "Weekend", 1, folder: "Synth"),
+            Song("Beta", "Artist B", "Morning", 2, folder: "Jazz"),
+            Song("Gamma", "Artist A", "Weekend", 3, folder: "Synth"),
+            Song("Delta", "Artist C", "Night", 4, folder: "Rock"),
+            Song("Epsilon", "Artist D", "Morning", 5, folder: "Jazz"));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var first = await service.QueryAsync(new LibrarySongsQuery(Page: 1, PageSize: 2));
+        Assert.Equal(5, first.Total);
+        Assert.Equal(2, first.Songs.Length);
+        Assert.True(first.HasMore);
+        Assert.Equal(["Alpha", "Beta"], first.Songs.Select(song => song.Title).ToArray());
+
+        var second = await service.QueryAsync(new LibrarySongsQuery(Page: 2, PageSize: 2));
+        Assert.Equal(["Delta", "Epsilon"], second.Songs.Select(song => song.Title).ToArray());
+        Assert.True(second.HasMore);
+
+        var third = await service.QueryAsync(new LibrarySongsQuery(Page: 3, PageSize: 2));
+        Assert.Equal(["Gamma"], third.Songs.Select(song => song.Title).ToArray());
+        Assert.False(third.HasMore);
+
+        var search = await service.QueryAsync(new LibrarySongsQuery(Search: "weekend artist a"));
+        Assert.Equal(["Alpha", "Gamma"], search.Songs.Select(song => song.Title).ToArray());
+
+        var album = await service.QueryAsync(new LibrarySongsQuery(Search: "morning"));
+        Assert.Equal(2, album.Total);
+
+        var folder = await service.QueryAsync(new LibrarySongsQuery(Search: "synth"));
+        Assert.Equal(2, folder.Total);
+
+        var sorted = await service.QueryAsync(new LibrarySongsQuery(
+            Sort: "added",
+            Direction: "desc",
+            PageSize: 5));
+        Assert.Equal(
+            ["Epsilon", "Delta", "Gamma", "Beta", "Alpha"],
+            sorted.Songs.Select(song => song.Title).ToArray());
+
+        var filteredAlbum = await service.QueryAsync(new LibrarySongsQuery(Album: "morning"));
+        Assert.Equal(2, filteredAlbum.Total);
+
+        var clamped = await service.QueryAsync(new LibrarySongsQuery(PageSize: 9999));
+        Assert.Equal(LibraryQueryService.MaxPageSize, clamped.PageSize);
+    }
+
+    [Fact]
+    public async Task QueryLikedPagesAndSearchesTheListenersLikes()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var otherUser = Guid.NewGuid();
+        var first = Song("Alpha", "Artist A", "Weekend", 1);
+        var second = Song("Beta", "Artist B", "Morning", 2);
+        var third = Song("Gamma", "Artist C", "Night", 3);
+        database.Songs.AddRange(first, second, third);
+        database.LikedSongs.AddRange(
+            new LikedSong { UserId = userId, SongId = first.Id, LikedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero) },
+            new LikedSong { UserId = userId, SongId = second.Id, LikedAt = new DateTimeOffset(2026, 1, 3, 0, 0, 0, TimeSpan.Zero) },
+            new LikedSong { UserId = userId, SongId = third.Id, LikedAt = new DateTimeOffset(2026, 1, 2, 0, 0, 0, TimeSpan.Zero) },
+            new LikedSong { UserId = otherUser, SongId = first.Id, LikedAt = new DateTimeOffset(2026, 1, 4, 0, 0, 0, TimeSpan.Zero) });
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+        var firstPage = await service.QueryLikedAsync(userId, new LibrarySongsQuery(PageSize: 2));
+        Assert.Equal(3, firstPage.Total);
+        Assert.Equal(["Beta", "Gamma"], firstPage.Songs.Select(song => song.Title).ToArray());
+        Assert.True(firstPage.HasMore);
+
+        var search = await service.QueryLikedAsync(userId, new LibrarySongsQuery(Search: "alpha"));
+        Assert.Equal(["Alpha"], search.Songs.Select(song => song.Title).ToArray());
+
+        var sorted = await service.QueryLikedAsync(
+            userId,
+            new LibrarySongsQuery(Sort: "title", Direction: "asc", PageSize: 10));
+        Assert.Equal(["Alpha", "Beta", "Gamma"], sorted.Songs.Select(song => song.Title).ToArray());
+    }
+
+    private static Song Song(
+        string title,
+        string artist,
+        string album,
+        int order,
+        string folder = "Music") =>
+        new()
+        {
+            Id = Guid.NewGuid(),
+            Title = title,
+            Artist = artist,
+            Album = album,
+            Genre = "Pop",
+            FilePath = $"/music/{folder}/{title}.mp3",
+            Format = "mp3",
+            IndexedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(order),
+            ModifiedAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(order),
+        };
+
+    private static MusicDbContext CreateDatabase() =>
+        new(new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options);
+}

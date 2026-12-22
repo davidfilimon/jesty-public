@@ -107,6 +107,7 @@ builder.Services.AddScoped<LocalMusicDeleter>();
 builder.Services.AddSingleton<ISyncDiskSpace, SystemSyncDiskSpace>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<UserLibraryService>();
+builder.Services.AddScoped<LibraryQueryService>();
 builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();
@@ -765,6 +766,22 @@ app.MapGet("/api/library/root", (
     IHostEnvironment environment) =>
 {
     return Results.Ok(new { path = LibraryLocation.CurrentRoot(configuration, environment) });
+}).RequireAuthorization("UserAccess");
+
+// Tells clients whether to load the whole library into memory or page/search it
+// on the server. The threshold is configurable and the mode can be forced with
+// ?mode=paged or ?mode=full so a large-mode client can be tested on any library.
+app.MapGet("/api/library/meta", async (
+    string? mode,
+    IConfiguration configuration,
+    LibraryQueryService library,
+    CancellationToken cancellationToken) =>
+{
+    var threshold = Math.Max(
+        1,
+        configuration.GetValue<int?>("Library:PagedThreshold")
+            ?? LibraryQueryService.DefaultPagedThreshold);
+    return Results.Ok(await library.GetMetaAsync(threshold, mode, cancellationToken));
 }).RequireAuthorization("UserAccess");
 
 // The artist page's photo and discography. The client merges this with the songs
@@ -1951,9 +1968,39 @@ app.MapPost("/api/admin/users/{id:guid}/reset-password", async (
 }).RequireAuthorization("Admin");
 
 app.MapGet("/api/songs", async (
+    int? page,
+    int? pageSize,
+    string? q,
+    string? sort,
+    string? direction,
+    string? artist,
+    string? album,
     MusicDbContext database,
+    LibraryQueryService library,
     CancellationToken cancellationToken) =>
 {
+    var paged = page is not null
+        || pageSize is not null
+        || !string.IsNullOrWhiteSpace(q)
+        || !string.IsNullOrWhiteSpace(sort)
+        || !string.IsNullOrWhiteSpace(direction)
+        || !string.IsNullOrWhiteSpace(artist)
+        || !string.IsNullOrWhiteSpace(album);
+    if (paged)
+    {
+        return Results.Ok(await library.QueryAsync(
+            new LibrarySongsQuery(
+                q,
+                sort,
+                direction,
+                page ?? 1,
+                pageSize ?? 100,
+                artist,
+                album),
+            cancellationToken));
+    }
+
+    // Older clients and small libraries still use the full response.
     var songs = await database.Songs
         .AsNoTracking()
         .OrderBy(song => song.Artist)
@@ -2279,14 +2326,34 @@ app.MapGet("/api/songs/{id:guid}/stream", async (
 }).RequireAuthorization("MediaStream");
 
 app.MapGet("/api/songs/liked", async (
+    int? page,
+    int? pageSize,
+    string? q,
+    string? sort,
+    string? direction,
     ClaimsPrincipal user,
     UserLibraryService library,
+    LibraryQueryService query,
     CancellationToken cancellationToken) =>
 {
     var userId = user.GetUserId();
-    return userId is null
-        ? Results.Unauthorized()
-        : Results.Ok(await library.GetLikedSongsAsync(userId.Value, cancellationToken));
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+    var paged = page is not null
+        || pageSize is not null
+        || !string.IsNullOrWhiteSpace(q)
+        || !string.IsNullOrWhiteSpace(sort)
+        || !string.IsNullOrWhiteSpace(direction);
+    if (paged)
+    {
+        return Results.Ok(await query.QueryLikedAsync(
+            userId.Value,
+            new LibrarySongsQuery(q, sort, direction, page ?? 1, pageSize ?? 100),
+            cancellationToken));
+    }
+    return Results.Ok(await library.GetLikedSongsAsync(userId.Value, cancellationToken));
 }).RequireAuthorization("UserAccess");
 
 app.MapPut("/api/songs/{id:guid}/like", async (

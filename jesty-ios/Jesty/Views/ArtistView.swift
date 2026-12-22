@@ -37,6 +37,7 @@ struct ArtistView: View {
     /// Everything below is computed once when the sheet opens: filtering the whole
     /// library on every render is what made the sheet feel slow.
     @State private var artistSongs: [Song] = []
+    @State private var localLibrarySongs: [Song] = []
     @State private var localAlbumList: [LocalAlbum] = []
     @State private var albumCards: [AlbumCard] = []
     @State private var songsExpanded = false
@@ -271,7 +272,7 @@ struct ArtistView: View {
             if let local = card.local {
                 selectedAlbum = AlbumRecommendation.fromLibrary(
                     song: local.cover,
-                    songs: library.songs
+                    songs: localLibrarySongs
                 )
             } else if let url = validatedWebURL(card.link) {
                 UIApplication.shared.open(url)
@@ -427,7 +428,22 @@ struct ArtistView: View {
     private func prepare() async {
         // One pass over the library, kept in state so scrolling and the profile
         // arriving later do not recompute it.
-        let songs = library.songs
+        var source = library.songs
+        if library.isPaged {
+            let page = try? await session.authorized { api, token in
+                try await api.songsPage(
+                    token: token,
+                    page: 1,
+                    pageSize: 200,
+                    query: artist,
+                    sort: "title",
+                    direction: "asc"
+                )
+            }
+            source = page?.songs ?? []
+        }
+        localLibrarySongs = source
+        let songs = source
             .filter { ArtistMatching.isLead($0.artist, artist: artist) }
             .sorted { left, right in
                 let leftAlbum = left.album ?? ""

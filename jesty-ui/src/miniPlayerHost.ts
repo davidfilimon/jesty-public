@@ -56,7 +56,7 @@ export interface MiniPlayerHostInput {
   partyError: string
   partyNotice: string
   findSong: (songId: string) => Song | undefined
-  searchSongs: (query: string) => Song[]
+  searchSongs: (query: string) => Song[] | Promise<Song[]>
   withAccessToken: WithAccessToken
   actions: MiniPlayerActions
 }
@@ -184,8 +184,16 @@ export function useMiniPlayerHost(input: MiniPlayerHostInput): void {
           current.actions.removeQueueItem(message.index)
           break
         case 'search': {
-          const results = current.searchSongs(message.query).map(miniSongFromSong)
-          post(channel, { type: 'search-results', requestId: message.requestId, results })
+          const requestId = message.requestId
+          Promise.resolve(current.searchSongs(message.query))
+            .catch(() => [] as Song[])
+            .then((songs) => {
+              post(channel, {
+                type: 'search-results',
+                requestId,
+                results: songs.map(miniSongFromSong),
+              })
+            })
           break
         }
         case 'setTuner':

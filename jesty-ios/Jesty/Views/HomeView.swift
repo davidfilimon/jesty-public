@@ -187,7 +187,7 @@ struct HomeView: View {
                 // MainTabView normally loads both stores at launch; this covers
                 // a search started during a slow or failed first load.
                 if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   library.songs.isEmpty {
+                   library.songCount == 0 {
                     Task { await library.loadIfNeeded(session: session) }
                 }
             }
@@ -196,11 +196,30 @@ struct HomeView: View {
             }
             .task(id: SearchTaskKey(query: searchQuery, version: library.songsVersion)) {
                 let query = searchQuery
-                let entries = library.searchEntries
                 guard !query.isEmpty else {
                     if !searchResults.isEmpty { searchResults = [] }
                     return
                 }
+                if library.isPaged {
+                    // Large libraries search on the server instead of scanning
+                    // every song in memory on the phone.
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if Task.isCancelled { return }
+                    let page = try? await session.authorized { api, token in
+                        try await api.songsPage(
+                            token: token,
+                            page: 1,
+                            pageSize: Self.searchLimit,
+                            query: query,
+                            sort: "title",
+                            direction: "asc"
+                        )
+                    }
+                    guard !Task.isCancelled else { return }
+                    searchResults = page?.songs ?? []
+                    return
+                }
+                let entries = library.searchEntries
                 // A fast typist should not trigger a full library scan per key.
                 try? await Task.sleep(for: .milliseconds(70))
                 if Task.isCancelled { return }
@@ -678,7 +697,10 @@ struct HomeView: View {
     }
 
     private func originLabel(_ origin: String) -> String {
-        origin.count == 2
+        if let label = store.data?.originLabels?[origin], !label.isEmpty {
+            return label
+        }
+        return origin.count == 2
             ? origin.uppercased()
             : origin.prefix(1).uppercased() + origin.dropFirst()
     }

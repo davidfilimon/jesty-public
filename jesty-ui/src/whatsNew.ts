@@ -10,19 +10,19 @@ export interface WhatsNewFeature {
 /** Shown once per installed client version after an update. */
 export const whatsNewFeatures: WhatsNewFeature[] = [
   {
+    icon: 'library',
+    title: 'Big libraries stay light',
+    detail: 'Once a library grows past the threshold, browsing and search page on the server instead of loading every song into memory. Enabled on web, desktop, iPhone and Android.',
+  },
+  {
     icon: 'sparkles',
-    title: 'Smart playlists that follow your rules',
-    detail: 'Create your own smart playlists from genres, languages, artists, years, ratings and liked or unplayed filters. Rules are evaluated live as your library changes.',
+    title: 'Your taste, one step at a time',
+    detail: 'Onboarding and Profile now walk through genres, languages and artists one screen at a time with Next and Back, and Your taste sits at the top of Account.',
   },
   {
-    icon: 'music',
-    title: 'Daily mixes and your taste',
-    detail: 'Pick the genres, scenes and artists you want on first launch or later in Profile. Home now builds fresh Daily mixes every day from what you actually listen to.',
-  },
-  {
-    icon: 'users',
-    title: 'Synced playlists that tidy up',
-    detail: 'Playlists added from a synced server now leave the “From your synced server” list once they are copied into your library, on every client.',
+    icon: 'devices',
+    title: 'Full names for every scene',
+    detail: 'Your taste and the Home origin filter now show full country and language names instead of two-letter codes.',
   },
 ]
 

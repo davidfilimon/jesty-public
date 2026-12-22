@@ -109,6 +109,10 @@ export interface HomeData {
   yearMax?: number | null
   analyzedSongs?: number
   dailyMixes?: DailyMix[]
+  /** Newest tracks for Home when the client does not keep the whole library in memory. */
+  recentlyAdded?: Song[]
+  /** Human labels for origin ids, e.g. "za" -> "South Africa". */
+  originLabels?: Record<string, string>
 }
 
 export type HomePreset = 'for-you' | 'right-now' | 'rediscover' | 'deep-cuts' | 'fresh'
@@ -1415,6 +1419,66 @@ export async function logout(refreshToken: string): Promise<void> {
 
 export function getSongs(accessToken: string): Promise<Song[]> {
   return request('/api/songs', authorizedRequest(accessToken))
+}
+
+export interface LibraryMeta {
+  songCount: number
+  libraryVersion: string
+  searchMode: 'full' | 'paged'
+  threshold: number
+}
+
+export interface PagedSongsResponse {
+  songs: Song[]
+  total: number
+  page: number
+  pageSize: number
+  hasMore: boolean
+}
+
+export interface SongsQuery {
+  page?: number
+  pageSize?: number
+  q?: string
+  sort?: 'title' | 'album' | 'added' | 'artist'
+  direction?: 'asc' | 'desc'
+  artist?: string
+  album?: string
+}
+
+function songsQueryString(query: SongsQuery): string {
+  const params = new URLSearchParams()
+  if (query.page !== undefined) params.set('page', String(query.page))
+  if (query.pageSize !== undefined) params.set('pageSize', String(query.pageSize))
+  if (query.q?.trim()) params.set('q', query.q.trim())
+  if (query.sort) params.set('sort', query.sort)
+  if (query.direction) params.set('direction', query.direction)
+  if (query.artist?.trim()) params.set('artist', query.artist.trim())
+  if (query.album?.trim()) params.set('album', query.album.trim())
+  const value = params.toString()
+  return value ? `?${value}` : ''
+}
+
+export function getLibraryMeta(
+  accessToken: string,
+  mode?: 'paged' | 'full',
+): Promise<LibraryMeta> {
+  const query = mode ? `?mode=${mode}` : ''
+  return request(`/api/library/meta${query}`, authorizedRequest(accessToken))
+}
+
+export function getSongsPage(
+  accessToken: string,
+  query: SongsQuery = {},
+): Promise<PagedSongsResponse> {
+  return request(`/api/songs${songsQueryString(query)}`, authorizedRequest(accessToken))
+}
+
+export function getLikedSongsPage(
+  accessToken: string,
+  query: SongsQuery = {},
+): Promise<PagedSongsResponse> {
+  return request(`/api/songs/liked${songsQueryString(query)}`, authorizedRequest(accessToken))
 }
 
 export async function getSongCover(

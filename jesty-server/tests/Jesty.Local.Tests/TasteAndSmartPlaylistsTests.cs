@@ -135,6 +135,15 @@ public sealed class TasteAndSmartPlaylistsTests
     }
 
     [Fact]
+    public void OriginLabelTurnsCountryCodesIntoFullNames()
+    {
+        Assert.Equal("South Africa", TasteProfileService.OriginLabel("za"));
+        Assert.Equal("Nigeria", TasteProfileService.OriginLabel("ng"));
+        Assert.Equal("Latin / Spanish", TasteProfileService.OriginLabel("latin"));
+        Assert.Equal("Romanian", TasteProfileService.OriginLabel("romanian"));
+    }
+
+    [Fact]
     public async Task TasteProfileMatchesArtistsAndOrigins()
     {
         var song = Song("Manele", "Artist", "Manele", "RO");

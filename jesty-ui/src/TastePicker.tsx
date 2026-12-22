@@ -13,6 +13,8 @@ export interface TasteSelection {
  * the Profile taste card. Every section is optional: leaving it empty keeps
  * everything in the library welcome.
  */
+const tasteSteps = ['Genres', 'Languages & scenes', 'Artists'] as const
+
 export function TastePickerDialog({
   profile,
   mode = 'profile',
@@ -30,10 +32,12 @@ export function TastePickerDialog({
   onSkip?: () => void
   onClose?: () => void
 }) {
+  const [step, setStep] = useState(0)
   const [genres, setGenres] = useState<Set<string>>(() => new Set(profile.genres))
   const [origins, setOrigins] = useState<Set<string>>(() => new Set(profile.origins))
   const [artists, setArtists] = useState<Set<string>>(() => new Set(profile.artists))
   const [artistQuery, setArtistQuery] = useState('')
+  const lastStep = tasteSteps.length - 1
 
   const artistMatches = useMemo(() => {
     const query = artistQuery.trim().toLocaleLowerCase()
@@ -77,6 +81,9 @@ export function TastePickerDialog({
               Choose genres, languages or artists you want in recommendations, smart
               playlists and Daily mixes. Leave a section empty to keep everything.
             </p>
+            <p className="dialog__note taste-dialog__step">
+              Step {step + 1} of {tasteSteps.length} · {tasteSteps[step]}
+            </p>
           </div>
           {onClose && (
             <button
@@ -91,87 +98,108 @@ export function TastePickerDialog({
           )}
         </header>
 
+        <nav className="taste-dialog__steps" aria-label="Taste sections">
+          {tasteSteps.map((label, index) => (
+            <button
+              key={label}
+              className={`taste-dialog__step-button${step === index ? ' taste-dialog__step-button--active' : ''}`}
+              type="button"
+              disabled={busy}
+              aria-current={step === index ? 'step' : undefined}
+              onClick={() => setStep(index)}
+            >
+              {index + 1}. {label}
+            </button>
+          ))}
+        </nav>
+
         <div className="taste-dialog__body">
-          <fieldset className="taste-group">
-            <legend>Genres</legend>
-            {profile.availableGenres.length === 0 ? (
-              <p className="dialog__note">No genre tags have been found in the library yet.</p>
-            ) : (
-              <div className="taste-chips">
-                {profile.availableGenres.map((facet) => (
-                  <label className="taste-chip" key={facet.id}>
-                    <input
-                      checked={genres.has(facet.id)}
-                      onChange={() => toggle(genres, facet.id, setGenres)}
-                      type="checkbox"
-                    />
-                    <span>{facet.label}</span>
-                    <small>{facet.songCount}</small>
-                  </label>
-                ))}
-              </div>
-            )}
-          </fieldset>
-
-          <fieldset className="taste-group">
-            <legend>Languages &amp; scenes</legend>
-            {profile.availableOrigins.length === 0 ? (
-              <p className="dialog__note">No language or scene tags have been found yet.</p>
-            ) : (
-              <div className="taste-chips">
-                {profile.availableOrigins.map((facet) => (
-                  <label className="taste-chip" key={facet.id}>
-                    <input
-                      checked={origins.has(facet.id)}
-                      onChange={() => toggle(origins, facet.id, setOrigins)}
-                      type="checkbox"
-                    />
-                    <span>{facet.label}</span>
-                    <small>{facet.songCount}</small>
-                  </label>
-                ))}
-              </div>
-            )}
-          </fieldset>
-
-          <fieldset className="taste-group">
-            <legend>Artists</legend>
-            {profile.availableArtists.length === 0 ? (
-              <p className="dialog__note">Artists appear here once songs are indexed.</p>
-            ) : (
-              <>
-                <input
-                  aria-label="Search artists"
-                  className="taste-artist-search"
-                  onChange={(event) => setArtistQuery(event.target.value)}
-                  placeholder="Search artists"
-                  type="search"
-                  value={artistQuery}
-                />
-                {artists.size > 0 && (
-                  <p className="dialog__note">
-                    {artists.size} {artists.size === 1 ? 'artist' : 'artists'} selected
-                  </p>
-                )}
-                <div className="taste-chip-list taste-chip-list--artists">
-                  {artistMatches.map((artist) => (
-                    <label className="taste-chip" key={artist.name}>
+          {step === 0 && (
+            <fieldset className="taste-group">
+              <legend>Genres</legend>
+              {profile.availableGenres.length === 0 ? (
+                <p className="dialog__note">No genre tags have been found in the library yet.</p>
+              ) : (
+                <div className="taste-chips">
+                  {profile.availableGenres.map((facet) => (
+                    <label className="taste-chip" key={facet.id}>
                       <input
-                        checked={artists.has(artist.name)}
-                        onChange={() => toggle(artists, artist.name, setArtists)}
+                        checked={genres.has(facet.id)}
+                        onChange={() => toggle(genres, facet.id, setGenres)}
                         type="checkbox"
                       />
-                      <span>{artist.name}</span>
-                      <small>{artist.songCount}</small>
+                      <span>{facet.label}</span>
+                      <small>{facet.songCount}</small>
                     </label>
                   ))}
-                  {artistMatches.length === 0 && (
-                    <p className="dialog__note">No artists match that search.</p>
-                  )}
                 </div>
-              </>
-            )}
-          </fieldset>
+              )}
+            </fieldset>
+          )}
+
+          {step === 1 && (
+            <fieldset className="taste-group">
+              <legend>Languages &amp; scenes</legend>
+              {profile.availableOrigins.length === 0 ? (
+                <p className="dialog__note">No language or scene tags have been found yet.</p>
+              ) : (
+                <div className="taste-chips">
+                  {profile.availableOrigins.map((facet) => (
+                    <label className="taste-chip" key={facet.id}>
+                      <input
+                        checked={origins.has(facet.id)}
+                        onChange={() => toggle(origins, facet.id, setOrigins)}
+                        type="checkbox"
+                      />
+                      <span>{facet.label}</span>
+                      <small>{facet.songCount}</small>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </fieldset>
+          )}
+
+          {step === 2 && (
+            <fieldset className="taste-group">
+              <legend>Artists</legend>
+              {profile.availableArtists.length === 0 ? (
+                <p className="dialog__note">Artists appear here once songs are indexed.</p>
+              ) : (
+                <>
+                  <input
+                    aria-label="Search artists"
+                    className="taste-artist-search"
+                    onChange={(event) => setArtistQuery(event.target.value)}
+                    placeholder="Search artists"
+                    type="search"
+                    value={artistQuery}
+                  />
+                  {artists.size > 0 && (
+                    <p className="dialog__note">
+                      {artists.size} {artists.size === 1 ? 'artist' : 'artists'} selected
+                    </p>
+                  )}
+                  <div className="taste-chip-list taste-chip-list--artists">
+                    {artistMatches.map((artist) => (
+                      <label className="taste-chip" key={artist.name}>
+                        <input
+                          checked={artists.has(artist.name)}
+                          onChange={() => toggle(artists, artist.name, setArtists)}
+                          type="checkbox"
+                        />
+                        <span>{artist.name}</span>
+                        <small>{artist.songCount}</small>
+                      </label>
+                    ))}
+                    {artistMatches.length === 0 && (
+                      <p className="dialog__note">No artists match that search.</p>
+                    )}
+                  </div>
+                </>
+              )}
+            </fieldset>
+          )}
         </div>
 
         {error && <p className="dialog__error" role="alert">{error}</p>}
@@ -197,20 +225,41 @@ export function TastePickerDialog({
               Cancel
             </button>
           )}
-          <button
-            className="primary-button"
-            type="button"
-            disabled={busy}
-            onClick={() => onSave({
-              genres: [...genres],
-              origins: [...origins],
-              artists: [...artists],
-            })}
-          >
-            {busy
-              ? 'Saving…'
-              : mode === 'onboarding' ? 'Save and start listening' : 'Save taste'}
-          </button>
+          {step > 0 && (
+            <button
+              className="dialog-secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => setStep((current) => Math.max(0, current - 1))}
+            >
+              Back
+            </button>
+          )}
+          {step < lastStep ? (
+            <button
+              className="primary-button"
+              type="button"
+              disabled={busy}
+              onClick={() => setStep((current) => Math.min(lastStep, current + 1))}
+            >
+              Next
+            </button>
+          ) : (
+            <button
+              className="primary-button"
+              type="button"
+              disabled={busy}
+              onClick={() => onSave({
+                genres: [...genres],
+                origins: [...origins],
+                artists: [...artists],
+              })}
+            >
+              {busy
+                ? 'Saving…'
+                : mode === 'onboarding' ? 'Save and start listening' : 'Save taste'}
+            </button>
+          )}
         </footer>
       </section>
     </div>

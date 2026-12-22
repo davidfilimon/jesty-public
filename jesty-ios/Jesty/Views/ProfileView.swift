@@ -161,11 +161,11 @@ struct ProfileView: View {
     private func tabContent(_ tab: ProfileTab) -> some View {
         switch tab {
         case .account:
+            TasteSettingsSection()
+            divider
             accountSection
             divider
             playbackSection
-            divider
-            TasteSettingsSection()
             divider
             scrobblingSection
             divider
@@ -2172,10 +2172,13 @@ struct TastePickerView: View {
     var onSkip: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
 
+    @State private var step = 0
     @State private var genres: Set<String>
     @State private var origins: Set<String>
     @State private var artists: Set<String>
     @State private var artistQuery = ""
+
+    private let stepLabels = ["Genres", "Languages & scenes", "Artists"]
 
     init(
         profile: TasteProfile,
@@ -2217,6 +2220,9 @@ struct TastePickerView: View {
                         Text("Choose genres, languages or artists you want in recommendations, smart playlists and Daily mixes. Leave a section empty to keep everything.")
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
+                        Text("Step \(step + 1) of \(stepLabels.count) · \(stepLabels[step])")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.accent)
                     }
                     Spacer(minLength: 8)
                     if let onClose {
@@ -2233,34 +2239,37 @@ struct TastePickerView: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        facetSection("Genres", facets: profile.availableGenres, selection: $genres, emptyNote: "No genre tags have been found in the library yet.")
-                        facetSection("Languages & scenes", facets: profile.availableOrigins, selection: $origins, emptyNote: "No language or scene tags have been found yet.")
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Artists").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
-                            if profile.availableArtists.isEmpty {
-                                Text("Artists appear here once songs are indexed.")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            } else {
-                                TextField("Search artists", text: $artistQuery)
-                                    .textFieldStyle(.plain)
-                                    .foregroundStyle(Theme.text)
-                                    .padding(10)
-                                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-                                if !artists.isEmpty {
-                                    Text("\(artists.count) artist\(artists.count == 1 ? "" : "s") selected")
+                        if step == 0 {
+                            facetSection("Genres", facets: profile.availableGenres, selection: $genres, emptyNote: "No genre tags have been found in the library yet.")
+                        } else if step == 1 {
+                            facetSection("Languages & scenes", facets: profile.availableOrigins, selection: $origins, emptyNote: "No language or scene tags have been found yet.")
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Artists").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
+                                if profile.availableArtists.isEmpty {
+                                    Text("Artists appear here once songs are indexed.")
                                         .font(.caption2)
                                         .foregroundStyle(Theme.muted)
-                                }
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
-                                    ForEach(artistOptions) { artist in
-                                        facetChip(
-                                            label: artist.name,
-                                            count: artist.songCount,
-                                            isOn: artists.contains(artist.name)
-                                        ) {
-                                            toggle(artist.name, in: $artists)
+                                } else {
+                                    TextField("Search artists", text: $artistQuery)
+                                        .textFieldStyle(.plain)
+                                        .foregroundStyle(Theme.text)
+                                        .padding(10)
+                                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+                                    if !artists.isEmpty {
+                                        Text("\(artists.count) artist\(artists.count == 1 ? "" : "s") selected")
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.muted)
+                                    }
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], alignment: .leading, spacing: 8) {
+                                        ForEach(artistOptions) { artist in
+                                            facetChip(
+                                                label: artist.name,
+                                                count: artist.songCount,
+                                                isOn: artists.contains(artist.name)
+                                            ) {
+                                                toggle(artist.name, in: $artists)
+                                            }
                                         }
                                     }
                                 }
@@ -2297,14 +2306,25 @@ struct TastePickerView: View {
                             if !busy { onClose() }
                         }
                     }
-                    JestyPillButton(
-                        title: busy
-                            ? "Saving…"
-                            : (onboarding ? "Save and start listening" : "Save taste"),
-                        disabled: busy
-                    ) {
-                        if !busy {
-                            onSave(Array(genres), Array(origins), Array(artists))
+                    if step > 0 {
+                        JestyPillButton(title: "Back", kind: .secondary, disabled: busy) {
+                            if !busy { step -= 1 }
+                        }
+                    }
+                    if step < stepLabels.count - 1 {
+                        JestyPillButton(title: "Next", disabled: busy) {
+                            if !busy { step += 1 }
+                        }
+                    } else {
+                        JestyPillButton(
+                            title: busy
+                                ? "Saving…"
+                                : (onboarding ? "Save and start listening" : "Save taste"),
+                            disabled: busy
+                        ) {
+                            if !busy {
+                                onSave(Array(genres), Array(origins), Array(artists))
+                            }
                         }
                     }
                 }

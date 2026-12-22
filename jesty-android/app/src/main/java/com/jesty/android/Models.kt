@@ -161,6 +161,23 @@ data class AlbumRecommendation(
 )
 
 @Serializable
+data class LibraryMeta(
+    val songCount: Int = 0,
+    val libraryVersion: String = "",
+    val searchMode: String = "full",
+    val threshold: Int = 0,
+)
+
+@Serializable
+data class PagedSongs(
+    val songs: List<Song> = emptyList(),
+    val total: Int = 0,
+    val page: Int = 1,
+    val pageSize: Int = 60,
+    val hasMore: Boolean = false,
+)
+
+@Serializable
 data class HomeData(
     val recommended: List<Recommendation> = emptyList(),
     val recentlyPlayed: List<Song> = emptyList(),
@@ -172,6 +189,7 @@ data class HomeData(
     val analyzedSongs: Int = 0,
     val community: List<Recommendation> = emptyList(),
     val dailyMixes: List<DailyMix> = emptyList(),
+    val originLabels: Map<String, String> = emptyMap(),
 )
 
 @Serializable

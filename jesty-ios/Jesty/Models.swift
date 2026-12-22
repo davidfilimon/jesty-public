@@ -339,6 +339,21 @@ struct DailyMix: Codable, Identifiable, Hashable {
     let songs: [Song]
 }
 
+struct LibraryMeta: Codable {
+    let songCount: Int
+    let libraryVersion: String
+    let searchMode: String
+    let threshold: Int
+}
+
+struct PagedSongs: Codable {
+    let songs: [Song]
+    let total: Int
+    let page: Int
+    let pageSize: Int
+    let hasMore: Bool
+}
+
 /// Distinct SF Symbol per computed smart playlist so Home and Playlists stay
 /// readable at a glance. Kept in an existing target file so the checked-in
 /// Xcode project picks it up without regenerating.
@@ -624,6 +639,8 @@ struct HomeData: Codable {
     let community: [Recommendation]?
     /// Per-day mixes built from the listener's taste and library.
     let dailyMixes: [DailyMix]?
+    /// Human labels for origin ids, e.g. "za" -> "South Africa".
+    let originLabels: [String: String]?
     let genres: [String]?
     /// Origin groups present in the library, e.g. "romanian", "latin".
     let origins: [String]?

@@ -8,6 +8,15 @@ struct LibraryView: View {
         case added = "Recently added"
 
         var id: String { rawValue }
+
+        var apiKey: String {
+            switch self {
+            case .title: return "title"
+            case .artist: return "artist"
+            case .album: return "album"
+            case .added: return "added"
+            }
+        }
     }
 
     @EnvironmentObject private var session: Session
@@ -30,6 +39,14 @@ struct LibraryView: View {
     @State private var visibleCount = Self.pageSize
     @State private var displayedSongs: [Song] = []
     @State private var filteredOnce = false
+    @State private var pagedSongs: [Song] = []
+    @State private var pagedTotal = 0
+    @State private var pagedHasMore = false
+    @State private var pagedPage = 1
+    @State private var pagedLoading = false
+    @State private var pagedLoaded = false
+    @State private var pagedError: String?
+    @State private var pagedReloadNonce = 0
 
     private struct SearchFilterKey: Equatable {
         let query: String
@@ -37,6 +54,18 @@ struct LibraryView: View {
         let sortField: SortField
         let ascending: Bool
         let version: Int
+        let paged: Bool
+        let metaVersion: String
+    }
+
+    private struct PagedKey: Equatable {
+        let query: String
+        let likedOnly: Bool
+        let sortField: SortField
+        let ascending: Bool
+        let paged: Bool
+        let metaVersion: String
+        let reload: Int
     }
 
     /// A phone renders only one chunk at a time: a 3000-song library otherwise
@@ -59,13 +88,23 @@ struct LibraryView: View {
     }
 
     private var collectionSongs: [Song] {
-        showLikedOnly
+        if library.isPaged {
+            return pagedSongs
+        }
+        return showLikedOnly
             ? library.songs.filter { library.likedSongIds.contains($0.id) }
             : library.songs
     }
 
+    private var activeTotal: Int {
+        library.isPaged ? pagedTotal : displayedSongs.count
+    }
+
     private var visibleSongs: [Song] {
-        Array(displayedSongs.prefix(visibleCount))
+        if library.isPaged {
+            return pagedSongs
+        }
+        return Array(displayedSongs.prefix(visibleCount))
     }
 
     /// Filters and sorts the pre-normalised search index away from the main
@@ -155,6 +194,9 @@ struct LibraryView: View {
                 if let error = library.actionError {
                     banner(error, color: .red)
                 }
+                if let error = pagedError {
+                    banner(error, color: .red)
+                }
                 if let notice = library.actionNotice {
                     banner(notice, color: Theme.accent)
                 }
@@ -166,8 +208,11 @@ struct LibraryView: View {
                 likedOnly: showLikedOnly,
                 sortField: sortField,
                 ascending: sortAscending,
-                version: library.songsVersion
+                version: library.songsVersion,
+                paged: library.isPaged,
+                metaVersion: library.libraryMeta?.libraryVersion ?? ""
             )) {
+                guard !library.isPaged else { return }
                 let query = searchQuery
                 let entries = library.searchEntries
                 let likedIds = library.likedSongIds
@@ -191,6 +236,58 @@ struct LibraryView: View {
                 guard !Task.isCancelled else { return }
                 displayedSongs = result
                 filteredOnce = true
+            }
+            .task(id: PagedKey(
+                query: searchQuery,
+                likedOnly: showLikedOnly,
+                sortField: sortField,
+                ascending: sortAscending,
+                paged: library.isPaged,
+                metaVersion: library.libraryMeta?.libraryVersion ?? "",
+                reload: pagedReloadNonce
+            )) {
+                guard library.isPaged else {
+                    pagedSongs = []
+                    pagedTotal = 0
+                    pagedHasMore = false
+                    pagedLoaded = false
+                    pagedError = nil
+                    return
+                }
+                let query = searchQuery
+                if !query.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if Task.isCancelled { return }
+                }
+                pagedLoading = true
+                pagedError = nil
+                defer { pagedLoading = false }
+                do {
+                    let result = try await session.authorized { api, token in
+                        try await api.songsPage(
+                            token: token,
+                            page: 1,
+                            pageSize: 60,
+                            query: query,
+                            sort: sortField.apiKey,
+                            direction: sortAscending ? "asc" : "desc",
+                            likedOnly: showLikedOnly
+                        )
+                    }
+                    guard !Task.isCancelled else { return }
+                    pagedSongs = result.songs
+                    pagedTotal = result.total
+                    pagedHasMore = result.hasMore
+                    pagedPage = result.page
+                    pagedLoaded = true
+                } catch {
+                    if error is CancellationError { return }
+                    pagedError = error.localizedDescription
+                    pagedSongs = []
+                    pagedTotal = 0
+                    pagedHasMore = false
+                    pagedLoaded = true
+                }
             }
             .background(Theme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -225,6 +322,10 @@ struct LibraryView: View {
                     pendingDelete = nil
                     Task {
                         if await library.deleteSong(song, session: session) {
+                            if library.isPaged {
+                                pagedSongs.removeAll { $0.id == song.id }
+                                pagedTotal = max(0, pagedTotal - 1)
+                            }
                             if player.currentSong?.id == song.id {
                                 player.stop()
                             }
@@ -282,7 +383,7 @@ struct LibraryView: View {
     private var header: some View {
         JestyPageHeader(
             title: "Library",
-            subtitle: "\(displayedSongs.count) \(displayedSongs.count == 1 ? "song" : "songs")"
+            subtitle: "\(activeTotal) \(activeTotal == 1 ? "song" : "songs")"
         ) {
             HStack(spacing: 8) {
                 JestyIconButton(
@@ -296,7 +397,10 @@ struct LibraryView: View {
                 sortMenu
 
                 JestyIconButton(systemName: "arrow.clockwise", help: "Refresh") {
-                    Task { await library.refresh(session: session) }
+                    Task {
+                        await library.refresh(session: session)
+                        pagedReloadNonce += 1
+                    }
                 }
 
                 JestyPartyButton()
@@ -344,7 +448,29 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var content: some View {
-        if library.songs.isEmpty {
+        if library.isPaged && (!pagedLoaded || (pagedLoading && pagedSongs.isEmpty)) {
+            ProgressView()
+                .tint(Theme.accent)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if library.isPaged && pagedSongs.isEmpty {
+            if let error = pagedError {
+                EmptyStateView(
+                    icon: "wifi.exclamationmark",
+                    title: "Could not load your library",
+                    message: error
+                )
+                .frame(maxHeight: .infinity)
+            } else {
+                EmptyStateView(
+                    icon: "music.note",
+                    title: showLikedOnly ? "No liked songs yet" : "No matching songs",
+                    message: searchQuery.isEmpty
+                        ? "Add songs from the Home tab and they will show up here."
+                        : "Try another title, artist, album, or folder."
+                )
+                .frame(maxHeight: .infinity)
+            }
+        } else if !library.isPaged && library.songs.isEmpty {
             if library.isLoading {
                 ProgressView()
                     .tint(Theme.accent)
@@ -378,12 +504,12 @@ struct LibraryView: View {
                             .frame(height: 0.5)
                     }
 
-                    if !filteredOnce {
+                    if !library.isPaged && !filteredOnce {
                         ProgressView()
                             .tint(Theme.accent)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
-                    } else if displayedSongs.isEmpty {
+                    } else if visibleSongs.isEmpty {
                         if accountSearch.results.isEmpty {
                             Text(showLikedOnly ? "No liked songs yet" : "No matching songs")
                                 .font(.subheadline)
@@ -436,7 +562,20 @@ struct LibraryView: View {
                                 // Infinite scroll: reaching the last rendered row adds
                                 // the next chunk, so a long library keeps loading as
                                 // the listener reaches it.
-                                if song.id == visibleSongs.last?.id,
+                                if library.isPaged {
+                                    if song.id == pagedSongs.last?.id,
+                                       pagedHasMore,
+                                       !pagedLoading {
+                                        Task {
+                                            await loadMorePaged(
+                                                query: searchQuery,
+                                                likedOnly: showLikedOnly,
+                                                field: sortField,
+                                                ascending: sortAscending
+                                            )
+                                        }
+                                    }
+                                } else if song.id == visibleSongs.last?.id,
                                    visibleCount < displayedSongs.count {
                                     visibleCount = min(
                                         displayedSongs.count,
@@ -449,6 +588,34 @@ struct LibraryView: View {
                                 .fill(Theme.line)
                                 .frame(height: 0.5)
                                 .padding(.leading, 60)
+                        }
+
+                        if library.isPaged {
+                            if pagedLoading {
+                                ProgressView()
+                                    .tint(Theme.accent)
+                                    .padding(.vertical, 16)
+                            } else if pagedHasMore {
+                                Button("Load more songs") {
+                                    Task {
+                                        await loadMorePaged(
+                                            query: searchQuery,
+                                            likedOnly: showLikedOnly,
+                                            field: sortField,
+                                            ascending: sortAscending
+                                        )
+                                    }
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                                .buttonStyle(.plain)
+                                .padding(.vertical, 16)
+                            } else if pagedTotal > 0 {
+                                Text("Showing all \(pagedTotal) songs")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                                    .padding(.vertical, 16)
+                            }
                         }
                     }
                 }
@@ -484,7 +651,7 @@ struct LibraryView: View {
             library: library,
             player: player,
             radioSource: collectionSongs,
-            onOpenAlbum: { selectedAlbum = AlbumRecommendation.fromLibrary(song: $0, songs: library.songs) },
+            onOpenAlbum: { selectedAlbum = AlbumRecommendation.fromLibrary(song: $0, songs: collectionSongs) },
             onDelete: isAdmin ? { pendingDelete = song } : nil
         )
     }
@@ -496,6 +663,39 @@ struct LibraryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 4)
+    }
+
+    private func loadMorePaged(
+        query: String,
+        likedOnly: Bool,
+        field: SortField,
+        ascending: Bool
+    ) async {
+        guard library.isPaged, !pagedLoading, pagedHasMore else { return }
+        pagedLoading = true
+        defer { pagedLoading = false }
+        do {
+            let next = try await session.authorized { api, token in
+                try await api.songsPage(
+                    token: token,
+                    page: pagedPage + 1,
+                    pageSize: 60,
+                    query: query,
+                    sort: field.apiKey,
+                    direction: ascending ? "asc" : "desc",
+                    likedOnly: likedOnly
+                )
+            }
+            let seen = Set(pagedSongs.map(\.id))
+            pagedSongs.append(contentsOf: next.songs.filter { !seen.contains($0.id) })
+            pagedTotal = next.total
+            pagedHasMore = next.hasMore
+            pagedPage = next.page
+        } catch {
+            if !(error is CancellationError) {
+                pagedError = error.localizedDescription
+            }
+        }
     }
 
     private func loadAccount() async {

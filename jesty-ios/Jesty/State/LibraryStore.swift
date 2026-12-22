@@ -143,8 +143,17 @@ struct SongSearchEntry {
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published private(set) var songs: [Song] = []
+    @Published private(set) var libraryMeta: LibraryMeta?
     @Published private(set) var songsVersion = 0
     private(set) var searchEntries: [SongSearchEntry] = []
+
+    var isPaged: Bool {
+        libraryMeta?.searchMode == "paged"
+    }
+
+    var songCount: Int {
+        libraryMeta?.songCount ?? songs.count
+    }
     @Published private(set) var playlists: [PlaylistSummary] = []
     @Published private(set) var likedSongIds: Set<UUID> = []
     @Published private(set) var ratings: [UUID: Int] = [:]
@@ -221,21 +230,38 @@ final class LibraryStore: ObservableObject {
         }
         errorMessage = nil
         do {
+            // The server decides whether this library fits in memory or should
+            // be browsed and searched page by page.
+            let modeOverride = UserDefaults.standard.string(forKey: "jesty-library-mode")
+            let meta = try? await session.authorized { api, token in
+                try await api.libraryMeta(token: token, mode: modeOverride)
+            }
+            let paged = meta?.searchMode == "paged"
             let (songs, playlists, liked, ratingList) = try await session.authorized { api, token in
-                async let songs = api.songs(token: token)
                 async let playlists = api.playlists(token: token)
                 async let liked = api.likedSongs(token: token)
                 async let ratings = api.ratings(token: token)
+                let songs: [Song]
+                if paged {
+                    songs = []
+                } else {
+                    songs = try await api.songs(token: token)
+                }
                 return try await (songs, playlists, liked, ratings)
             }
-            // Sorting thousands of titles with locale-aware comparison is too
-            // expensive for the main thread, especially right after sign-in.
-            let prepared = await Task.detached(priority: .userInitiated) {
-                let sorted = songs.sorted {
-                    $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-                }
-                return (sorted, Self.makeSearchEntries(sorted))
-            }.value
+            let prepared: ([Song], [SongSearchEntry])
+            if paged {
+                prepared = ([], [])
+            } else {
+                // Sorting thousands of titles with locale-aware comparison is too
+                // expensive for the main thread, especially right after sign-in.
+                prepared = await Task.detached(priority: .userInitiated) {
+                    let sorted = songs.sorted {
+                        $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                    }
+                    return (sorted, Self.makeSearchEntries(sorted))
+                }.value
+            }
             let sortedSongs = prepared.0
             let likedIds = await Task.detached(priority: .userInitiated) {
                 Set(liked.map(\.id))
@@ -244,6 +270,12 @@ final class LibraryStore: ObservableObject {
             for item in ratingList {
                 ratingMap[item.songId] = item.rating
             }
+            self.libraryMeta = meta ?? LibraryMeta(
+                songCount: songs.count,
+                libraryVersion: "",
+                searchMode: "full",
+                threshold: 0
+            )
             self.songs = sortedSongs
             self.searchEntries = prepared.1
             self.songsVersion += 1
@@ -252,7 +284,9 @@ final class LibraryStore: ObservableObject {
             self.ratings = ratingMap
             self.isOffline = false
             loadedFor = session.tokens?.userId
-            persistCache()
+            if !paged {
+                persistCache()
+            }
         } catch {
             // A cancelled refresh (the view went away mid-request) must not touch
             // the live library or label it offline.
@@ -275,6 +309,7 @@ final class LibraryStore: ObservableObject {
                 }.value
                 if let (cached, entries) = restored {
                     songs = cached.songs
+                    libraryMeta = nil
                     searchEntries = entries
                     songsVersion += 1
                     playlists = cached.playlists
@@ -305,6 +340,7 @@ final class LibraryStore: ObservableObject {
         inFlightLoad?.cancel()
         inFlightLoad = nil
         songs = []
+        libraryMeta = nil
         searchEntries = []
         songsVersion += 1
         playlists = []
@@ -584,7 +620,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private func persistCache() {
-        guard let userId = loadedFor else {
+        guard let userId = loadedFor, !isPaged else {
             return
         }
         let cached = CachedLibrary(

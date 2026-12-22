@@ -35,7 +35,7 @@ struct MainTabView: View {
 
     private var showTasteOnboarding: Bool {
         guard let taste = tasteProfile, !tasteLoading else { return false }
-        return !taste.configured && !library.songs.isEmpty && !library.isOffline
+        return !taste.configured && library.songCount > 0 && !library.isOffline
     }
 
     var body: some View {

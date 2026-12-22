@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -96,6 +97,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -1474,8 +1476,23 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             }
         } else {
             val searchQuery = remember(query) { prepareSearchQuery(query) }
-            val songEntries = remember(viewModel.songs) { buildSongSearchIndex(viewModel.songs) }
-            val songResults = remember(songEntries, searchQuery) {
+            var pagedSearchResults by remember { mutableStateOf<List<Song>>(emptyList()) }
+            LaunchedEffect(query, viewModel.libraryPaged) {
+                if (!viewModel.libraryPaged || query.trim().length < 2) {
+                    pagedSearchResults = emptyList()
+                    return@LaunchedEffect
+                }
+                delay(250)
+                pagedSearchResults = try {
+                    viewModel.fetchSongsPage(query = query, pageSize = 20).songs
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val songEntries = remember(viewModel.songs, viewModel.libraryPaged) {
+                if (viewModel.libraryPaged) emptyList() else buildSongSearchIndex(viewModel.songs)
+            }
+            val localSongResults = remember(songEntries, searchQuery) {
                 if (searchQuery.isEmpty) {
                     emptyList()
                 } else {
@@ -1488,6 +1505,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                         .toList()
                 }
             }
+            val songResults = if (viewModel.libraryPaged) pagedSearchResults else localSongResults
             if (songResults.isNotEmpty()) {
                 SectionTitle("Songs")
                 songResults.forEach { song ->
@@ -1551,6 +1569,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             filters = viewModel.homeFilters,
             genres = home?.genres.orEmpty(),
             origins = home?.origins.orEmpty(),
+            originLabels = home?.originLabels.orEmpty(),
             onApply = { viewModel.updateHomeFilters(it) },
             onDismiss = { showFilters = false },
         )
@@ -1623,11 +1642,11 @@ private fun RecommendationRow(
     }
 }
 
-private enum class LibrarySortField(val label: String) {
-    Title("Title"),
-    Artist("Artist"),
-    Album("Album"),
-    Added("Added"),
+private enum class LibrarySortField(val label: String, val apiKey: String) {
+    Title("Title", "title"),
+    Artist("Artist", "artist"),
+    Album("Album", "album"),
+    Added("Added", "added"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1640,6 +1659,16 @@ fun LibraryScreen(viewModel: JestyViewModel) {
     var sortField by remember { mutableStateOf(LibrarySortField.Title) }
     var sortAscending by remember { mutableStateOf(true) }
     var sortMenuOpen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val pagedMode = viewModel.libraryPaged
+    var pagedSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var pagedTotal by remember { mutableIntStateOf(0) }
+    var pagedHasMore by remember { mutableStateOf(false) }
+    var pagedLoading by remember { mutableStateOf(false) }
+    var pagedError by remember { mutableStateOf<String?>(null) }
+    var pagedPage by remember { mutableIntStateOf(1) }
+    var pagedQuery by remember { mutableStateOf("") }
+    var pagedReloadNonce by remember { mutableIntStateOf(0) }
     var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
     var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
     var pendingDelete by remember { mutableStateOf<Song?>(null) }
@@ -1658,43 +1687,129 @@ fun LibraryScreen(viewModel: JestyViewModel) {
         }
     }
 
-    val searchEntries = remember(viewModel.songs) { buildSongSearchIndex(viewModel.songs) }
+    LaunchedEffect(query) {
+        if (query.isNotBlank()) delay(250)
+        pagedQuery = query
+    }
+
+    LaunchedEffect(
+        pagedMode,
+        pagedQuery,
+        sortField,
+        sortAscending,
+        showLikedOnly,
+        viewModel.libraryMeta?.libraryVersion,
+        pagedReloadNonce,
+    ) {
+        if (!pagedMode) return@LaunchedEffect
+        pagedLoading = true
+        pagedError = null
+        pagedPage = 1
+        try {
+            val result = viewModel.fetchSongsPage(
+                query = pagedQuery,
+                page = 1,
+                pageSize = 60,
+                sort = sortField.apiKey,
+                direction = if (sortAscending) "asc" else "desc",
+                likedOnly = showLikedOnly,
+            )
+            pagedSongs = result.songs
+            pagedTotal = result.total
+            pagedHasMore = result.hasMore
+            pagedPage = result.page
+        } catch (failure: Exception) {
+            pagedError = failure.message ?: "Could not load the library."
+            pagedSongs = emptyList()
+            pagedTotal = 0
+            pagedHasMore = false
+        } finally {
+            pagedLoading = false
+        }
+    }
+
+    fun loadMorePaged() {
+        if (!pagedMode || pagedLoading || !pagedHasMore) return
+        scope.launch {
+            pagedLoading = true
+            pagedError = null
+            try {
+                val next = viewModel.fetchSongsPage(
+                    query = pagedQuery,
+                    page = pagedPage + 1,
+                    pageSize = 60,
+                    sort = sortField.apiKey,
+                    direction = if (sortAscending) "asc" else "desc",
+                    likedOnly = showLikedOnly,
+                )
+                val seen = pagedSongs.map { it.id }.toSet()
+                pagedSongs = pagedSongs + next.songs.filter { it.id !in seen }
+                pagedTotal = next.total
+                pagedHasMore = next.hasMore
+                pagedPage = next.page
+            } catch (failure: Exception) {
+                pagedError = failure.message ?: "Could not load more songs."
+            } finally {
+                pagedLoading = false
+            }
+        }
+    }
+
+    val searchEntries = remember(viewModel.songs, pagedMode) {
+        if (pagedMode) emptyList() else buildSongSearchIndex(viewModel.songs)
+    }
     val likedIds = viewModel.likedIds
     val searchQuery = remember(query) { prepareSearchQuery(query) }
-    val filtered = remember(searchEntries, likedIds, searchQuery, showLikedOnly, sortField, sortAscending) {
-        val matches: List<SongSearchEntry> = if (searchQuery.isEmpty) {
-            if (showLikedOnly) searchEntries.filter { it.song.id in likedIds } else searchEntries
+    val filtered = remember(searchEntries, likedIds, searchQuery, showLikedOnly, sortField, sortAscending, pagedMode) {
+        if (pagedMode) {
+            emptyList()
         } else {
-            searchEntries.asSequence()
-                .filter { !showLikedOnly || it.song.id in likedIds }
-                .map { entry -> entry to scoreSongSearch(entry, searchQuery) }
-                .filter { it.second > 0 }
-                .sortedWith(
-                    compareByDescending<Pair<SongSearchEntry, Int>> { it.second }
-                        .thenBy { it.first.titleKey },
-                )
-                .take(20)
-                .map { it.first }
-                .toList()
-        }
-        if (searchQuery.isEmpty && sortField == LibrarySortField.Title && sortAscending) {
-            // The library list is already kept sorted by title.
-            matches.map { it.song }
-        } else if (!searchQuery.isEmpty) {
-            matches.map { it.song }
-        } else {
-            val comparator = Comparator<SongSearchEntry> { left, right ->
-                val primary = when (sortField) {
-                    LibrarySortField.Title -> left.titleKey.compareTo(right.titleKey)
-                    LibrarySortField.Artist -> left.artistKey.compareTo(right.artistKey)
-                    LibrarySortField.Album -> left.albumKey.compareTo(right.albumKey)
-                    LibrarySortField.Added -> left.song.indexedAt.compareTo(right.song.indexedAt)
-                }
-                val ordered = if (primary != 0) primary else left.titleKey.compareTo(right.titleKey)
-                if (sortAscending) ordered else -ordered
+            val matches: List<SongSearchEntry> = if (searchQuery.isEmpty) {
+                if (showLikedOnly) searchEntries.filter { it.song.id in likedIds } else searchEntries
+            } else {
+                searchEntries.asSequence()
+                    .filter { !showLikedOnly || it.song.id in likedIds }
+                    .map { entry -> entry to scoreSongSearch(entry, searchQuery) }
+                    .filter { it.second > 0 }
+                    .sortedWith(
+                        compareByDescending<Pair<SongSearchEntry, Int>> { it.second }
+                            .thenBy { it.first.titleKey },
+                    )
+                    .take(20)
+                    .map { it.first }
+                    .toList()
             }
-            matches.sortedWith(comparator).map { it.song }
+            if (searchQuery.isEmpty && sortField == LibrarySortField.Title && sortAscending) {
+                // The library list is already kept sorted by title.
+                matches.map { it.song }
+            } else if (!searchQuery.isEmpty) {
+                matches.map { it.song }
+            } else {
+                val comparator = Comparator<SongSearchEntry> { left, right ->
+                    val primary = when (sortField) {
+                        LibrarySortField.Title -> left.titleKey.compareTo(right.titleKey)
+                        LibrarySortField.Artist -> left.artistKey.compareTo(right.artistKey)
+                        LibrarySortField.Album -> left.albumKey.compareTo(right.albumKey)
+                        LibrarySortField.Added -> left.song.indexedAt.compareTo(right.song.indexedAt)
+                    }
+                    val ordered = if (primary != 0) primary else left.titleKey.compareTo(right.titleKey)
+                    if (sortAscending) ordered else -ordered
+                }
+                matches.sortedWith(comparator).map { it.song }
+            }
         }
+    }
+    val displayed = if (pagedMode) pagedSongs else filtered
+    val totalCount = if (pagedMode) pagedTotal else filtered.size
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(shouldLoadMore, pagedMode, pagedHasMore, pagedLoading) {
+        if (pagedMode && shouldLoadMore && pagedHasMore && !pagedLoading) loadMorePaged()
     }
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -1702,13 +1817,14 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             refreshing = true
             scope.launch {
                 viewModel.refreshLibraryNow()
+                pagedReloadNonce += 1
                 refreshing = false
             }
         },
         modifier = Modifier.fillMaxSize(),
     ) {
     Column(Modifier.fillMaxSize()) {
-        JestyTopBar(title = "Library", subtitle = "${filtered.size} song${if (filtered.size == 1) "" else "s"}") {
+        JestyTopBar(title = "Library", subtitle = "$totalCount song${if (totalCount == 1) "" else "s"}") {
             IconButton(onClick = { showLikedOnly = !showLikedOnly }) {
                 Icon(
                     if (showLikedOnly) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -1762,14 +1878,17 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             singleLine = true,
         )
         ErrorNote(viewModel.libraryError)
+        ErrorNote(pagedError)
         NoticeNote(viewModel.actionNotice)
         ErrorNote(viewModel.actionError)
-        if (viewModel.loadingLibrary && viewModel.songs.isEmpty()) {
+        if ((viewModel.loadingLibrary && viewModel.songs.isEmpty() && !pagedMode) ||
+            (pagedMode && pagedLoading && displayed.isEmpty())
+        ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = JestyColors.Accent)
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), state = listState) {
                 if (accountResults.isNotEmpty()) {
                     item { SectionTitle("People") }
                     items(accountResults, key = { "user-${it.userId}" }) { user ->
@@ -1802,7 +1921,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                         }
                     }
                 }
-                if (filtered.isEmpty()) {
+                if (displayed.isEmpty()) {
                     item {
                         Text(
                             text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
@@ -1813,7 +1932,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                     }
                 } else {
                     item { Spacer(Modifier.height(8.dp)) }
-                    itemsIndexed(filtered, key = { index, song -> "$index-${song.id}" }) { _, song ->
+                    itemsIndexed(displayed, key = { index, song -> "$index-${song.id}" }) { _, song ->
                         SongRow(
                             song = song,
                             viewModel = viewModel,
@@ -1821,7 +1940,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                             // One song starts the collection lazily: the rest of the
                             // library or liked songs follows the radio tail, so thousands
                             // of rows are never queued at once.
-                            onPlay = { viewModel.player.play(song, listOf(song), 0, radioQueue = filtered) },
+                            onPlay = { viewModel.player.play(song, listOf(song), 0, radioQueue = displayed) },
                             onPlayNext = { viewModel.player.playNext(song) },
                             onAddToQueue = { viewModel.player.addToQueue(song) },
                             onDelete = if (isAdmin) {
@@ -1830,6 +1949,32 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                                 null
                             },
                         )
+                    }
+                    if (pagedMode) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                when {
+                                    pagedLoading -> CircularProgressIndicator(
+                                        color = JestyColors.Accent,
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                    pagedHasMore -> PillButton(
+                                        text = "Load more songs",
+                                        secondary = true,
+                                        onClick = { loadMorePaged() },
+                                    )
+                                    pagedTotal > 0 -> Text(
+                                        "Showing all $pagedTotal songs",
+                                        color = JestyColors.Secondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
                 }
@@ -2963,6 +3108,7 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
 
         when (activeTab) {
             ProfileTab.Account -> {
+                TasteProfileSection(viewModel)
                 ProfileSectionBlock("Account") {
                     ProfileKeyValueRow("Username", profile?.username ?: tokens?.username ?: "—")
                     HorizontalDivider(color = JestyColors.Line)
@@ -3010,7 +3156,6 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                         ),
                     )
                 }
-                TasteProfileSection(viewModel)
                 ScrobblingSection(viewModel)
                 DevicesSection(viewModel)
                 SessionsSection(viewModel)

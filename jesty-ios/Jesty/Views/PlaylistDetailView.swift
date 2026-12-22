@@ -594,6 +594,20 @@ private struct AddSongsSheet: View {
     @State private var busyIds: Set<UUID> = []
     @State private var errorMessage: String?
     @State private var visibleCount = Self.pageSize
+    @State private var pagedSongs: [Song] = []
+    @State private var pagedTotal = 0
+    @State private var pagedHasMore = false
+    @State private var pagedPage = 1
+    @State private var pagedLoading = false
+    @State private var pagedLoaded = false
+    @State private var pagedError: String?
+
+    private struct PagedKey: Equatable {
+        let query: String
+        let paged: Bool
+        let metaVersion: String
+        let version: Int
+    }
 
     private static let pageSize = 50
     /// Searching the sheet shows the first 20 matches only.
@@ -608,6 +622,11 @@ private struct AddSongsSheet: View {
     }
 
     private var candidates: [Song] {
+        if library.isPaged {
+            return pagedSongs.filter { song in
+                !existingIds.contains(song.id) || addedIds.contains(song.id)
+            }
+        }
         let query = SongSearch.prepare(searchQuery)
         let available = library.songs.lazy.filter { song in
             !existingIds.contains(song.id) || addedIds.contains(song.id)
@@ -626,7 +645,10 @@ private struct AddSongsSheet: View {
     }
 
     private var visibleCandidates: [Song] {
-        Array(candidates.prefix(visibleCount))
+        if library.isPaged {
+            return candidates
+        }
+        return Array(candidates.prefix(visibleCount))
     }
 
     var body: some View {
@@ -665,9 +687,21 @@ private struct AddSongsSheet: View {
                         .padding(.horizontal, 20)
                         .padding(.bottom, 4)
                 }
+                if let pagedError {
+                    Text(pagedError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 4)
+                }
 
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        if library.isPaged && pagedLoading && visibleCandidates.isEmpty {
+                            ProgressView()
+                                .tint(Theme.accent)
+                                .padding(.top, 32)
+                        }
                         ForEach(visibleCandidates) { song in
                             Button {
                                 add(song)
@@ -702,7 +736,13 @@ private struct AddSongsSheet: View {
                             .disabled(busyIds.contains(song.id))
                             .onAppear {
                                 // Infinite scroll over the library candidates.
-                                if song.id == visibleCandidates.last?.id,
+                                if library.isPaged {
+                                    if song.id == pagedSongs.last?.id,
+                                       pagedHasMore,
+                                       !pagedLoading {
+                                        Task { await loadMorePaged() }
+                                    }
+                                } else if song.id == visibleCandidates.last?.id,
                                    visibleCount < candidates.count {
                                     visibleCount = min(
                                         candidates.count,
@@ -716,6 +756,27 @@ private struct AddSongsSheet: View {
                                 .frame(height: 0.5)
                                 .padding(.leading, 56)
                         }
+
+                        if library.isPaged {
+                            if pagedLoading && !visibleCandidates.isEmpty {
+                                ProgressView()
+                                    .tint(Theme.accent)
+                                    .padding(.vertical, 16)
+                            } else if pagedHasMore {
+                                Button("Load more songs") {
+                                    Task { await loadMorePaged() }
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.accent)
+                                .buttonStyle(.plain)
+                                .padding(.vertical, 16)
+                            } else if pagedTotal > 0 {
+                                Text("Showing all \(pagedTotal) songs")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.secondary)
+                                    .padding(.vertical, 16)
+                            }
+                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 24)
@@ -724,8 +785,83 @@ private struct AddSongsSheet: View {
             }
         }
         .presentationDragIndicator(.hidden)
+        .task(id: PagedKey(
+            query: searchQuery,
+            paged: library.isPaged,
+            metaVersion: library.libraryMeta?.libraryVersion ?? "",
+            version: library.songsVersion
+        )) {
+            guard library.isPaged else {
+                pagedSongs = []
+                pagedTotal = 0
+                pagedHasMore = false
+                pagedLoaded = false
+                pagedError = nil
+                return
+            }
+            let query = searchQuery
+            if !query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(250))
+                if Task.isCancelled { return }
+            }
+            pagedLoading = true
+            pagedError = nil
+            defer { pagedLoading = false }
+            do {
+                let result = try await session.authorized { api, token in
+                    try await api.songsPage(
+                        token: token,
+                        page: 1,
+                        pageSize: 60,
+                        query: query,
+                        sort: "title",
+                        direction: "asc"
+                    )
+                }
+                guard !Task.isCancelled else { return }
+                pagedSongs = result.songs
+                pagedTotal = result.total
+                pagedHasMore = result.hasMore
+                pagedPage = result.page
+                pagedLoaded = true
+            } catch {
+                if error is CancellationError { return }
+                pagedError = error.localizedDescription
+                pagedSongs = []
+                pagedTotal = 0
+                pagedHasMore = false
+                pagedLoaded = true
+            }
+        }
         .onChange(of: search) { _, _ in
             visibleCount = Self.pageSize
+        }
+    }
+
+    private func loadMorePaged() async {
+        guard library.isPaged, !pagedLoading, pagedHasMore else { return }
+        pagedLoading = true
+        defer { pagedLoading = false }
+        do {
+            let next = try await session.authorized { api, token in
+                try await api.songsPage(
+                    token: token,
+                    page: pagedPage + 1,
+                    pageSize: 60,
+                    query: searchQuery,
+                    sort: "title",
+                    direction: "asc"
+                )
+            }
+            let seen = Set(pagedSongs.map(\.id))
+            pagedSongs.append(contentsOf: next.songs.filter { !seen.contains($0.id) })
+            pagedTotal = next.total
+            pagedHasMore = next.hasMore
+            pagedPage = next.page
+        } catch {
+            if !(error is CancellationError) {
+                pagedError = error.localizedDescription
+            }
         }
     }
 

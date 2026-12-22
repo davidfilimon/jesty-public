@@ -31,6 +31,7 @@ services:
       Mongo__ConnectionString: mongodb://mongo:27017
       Mongo__Database: jesty
       Music__Root: /music
+      Library__PagedThreshold: ${LIBRARY_PAGED_THRESHOLD:-20000}
       Analysis__Python: python3
       Analysis__Script: /app/analyze-audio.py
       Setup__FilePath: /data/setup.json

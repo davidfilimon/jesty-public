@@ -288,6 +288,14 @@ export function ProfilePage({
           >
             {profile && activeTab === 'account' && (
               <>
+                <TasteProfileCard
+                  withAccessToken={withAccessToken}
+                  onSaved={() => {
+                    onLibraryChanged?.()
+                    onRefresh?.()
+                  }}
+                />
+
                 <div className="profile-grid">
                   <form className="profile-card profile-form" onSubmit={(event) => void submitEmail(event)}>
                     <div className="profile-card__head">
@@ -379,13 +387,6 @@ export function ProfilePage({
                 </div>
 
                 <PlaybackSettingsCard />
-                <TasteProfileCard
-                  withAccessToken={withAccessToken}
-                  onSaved={() => {
-                    onLibraryChanged?.()
-                    onRefresh?.()
-                  }}
-                />
                 <ScrobblingCard withAccessToken={withAccessToken} />
                 <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
                 <div className="profile-card profile-form">

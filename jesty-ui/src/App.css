@@ -10318,6 +10318,39 @@ a.message-card--album {
   flex: 1;
 }
 
+.taste-dialog__step {
+  margin: 4px 0 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.taste-dialog__steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.taste-dialog__step-button {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.taste-dialog__step-button--active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.taste-dialog__footer > .dialog-secondary:first-child {
+  margin-right: auto;
+}
+
 .taste-dialog__body,
 .smart-editor__body {
   display: flex;

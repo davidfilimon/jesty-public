@@ -98,6 +98,8 @@ fun TastePickerDialog(
     onSkip: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
 ) {
+    var step by remember(profile) { mutableStateOf(0) }
+    val stepLabels = listOf("Genres", "Languages & scenes", "Artists")
     var genres by remember(profile) { mutableStateOf(profile.genres.toSet()) }
     var origins by remember(profile) { mutableStateOf(profile.origins.toSet()) }
     var artists by remember(profile) { mutableStateOf(profile.artists.toSet()) }
@@ -145,6 +147,12 @@ fun TastePickerDialog(
                             color = JestyColors.Secondary,
                             fontSize = 12.sp,
                         )
+                        Text(
+                            "Step ${step + 1} of ${stepLabels.size} · ${stepLabels[step]}",
+                            color = JestyColors.Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
                 HorizontalDivider(color = JestyColors.Line)
@@ -156,76 +164,82 @@ fun TastePickerDialog(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Text("Genres", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    if (profile.availableGenres.isEmpty()) {
-                        Text("No genre tags have been found in the library yet.", color = JestyColors.Secondary, fontSize = 12.sp)
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            profile.availableGenres.forEach { facet ->
-                                FacetChip(
-                                    label = facet.label,
-                                    count = facet.songCount,
-                                    checked = facet.id in genres,
-                                    onToggle = { genres = toggle(genres, facet.id) },
-                                )
+                    when (step) {
+                        0 -> {
+                            Text("Genres", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            if (profile.availableGenres.isEmpty()) {
+                                Text("No genre tags have been found in the library yet.", color = JestyColors.Secondary, fontSize = 12.sp)
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    profile.availableGenres.forEach { facet ->
+                                        FacetChip(
+                                            label = facet.label,
+                                            count = facet.songCount,
+                                            checked = facet.id in genres,
+                                            onToggle = { genres = toggle(genres, facet.id) },
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    Text("Languages & scenes", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    if (profile.availableOrigins.isEmpty()) {
-                        Text("No language or scene tags have been found yet.", color = JestyColors.Secondary, fontSize = 12.sp)
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            profile.availableOrigins.forEach { facet ->
-                                FacetChip(
-                                    label = facet.label,
-                                    count = facet.songCount,
-                                    checked = facet.id in origins,
-                                    onToggle = { origins = toggle(origins, facet.id) },
-                                )
+                        1 -> {
+                            Text("Languages & scenes", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            if (profile.availableOrigins.isEmpty()) {
+                                Text("No language or scene tags have been found yet.", color = JestyColors.Secondary, fontSize = 12.sp)
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    profile.availableOrigins.forEach { facet ->
+                                        FacetChip(
+                                            label = facet.label,
+                                            count = facet.songCount,
+                                            checked = facet.id in origins,
+                                            onToggle = { origins = toggle(origins, facet.id) },
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    Text("Artists", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    if (profile.availableArtists.isEmpty()) {
-                        Text("Artists appear here once songs are indexed.", color = JestyColors.Secondary, fontSize = 12.sp)
-                    } else {
-                        OutlinedTextField(
-                            value = artistQuery,
-                            onValueChange = { artistQuery = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("Search artists", color = JestyColors.Muted) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp),
-                            colors = fieldColors(),
-                        )
-                        val selectedCount = artists.size
-                        if (selectedCount > 0) {
-                            Text(
-                                "$selectedCount artist${if (selectedCount == 1) "" else "s"} selected",
-                                color = JestyColors.Secondary,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            artistMatches.forEach { artist ->
-                                FacetChip(
-                                    label = artist.name,
-                                    count = artist.songCount,
-                                    checked = artist.name in artists,
-                                    onToggle = { artists = toggle(artists, artist.name) },
+                        else -> {
+                            Text("Artists", color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            if (profile.availableArtists.isEmpty()) {
+                                Text("Artists appear here once songs are indexed.", color = JestyColors.Secondary, fontSize = 12.sp)
+                            } else {
+                                OutlinedTextField(
+                                    value = artistQuery,
+                                    onValueChange = { artistQuery = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = { Text("Search artists", color = JestyColors.Muted) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = fieldColors(),
                                 )
+                                val selectedCount = artists.size
+                                if (selectedCount > 0) {
+                                    Text(
+                                        "$selectedCount artist${if (selectedCount == 1) "" else "s"} selected",
+                                        color = JestyColors.Secondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    artistMatches.forEach { artist ->
+                                        FacetChip(
+                                            label = artist.name,
+                                            count = artist.songCount,
+                                            checked = artist.name in artists,
+                                            onToggle = { artists = toggle(artists, artist.name) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -256,11 +270,27 @@ fun TastePickerDialog(
                             onClick = onDismiss,
                         )
                     }
-                    PillButton(
-                        text = if (busy) "Saving…" else if (onboarding) "Save and start listening" else "Save taste",
-                        enabled = !busy,
-                        onClick = { onSave(genres.toList(), origins.toList(), artists.toList()) },
-                    )
+                    if (step > 0) {
+                        PillButton(
+                            text = "Back",
+                            enabled = !busy,
+                            secondary = true,
+                            onClick = { step -= 1 },
+                        )
+                    }
+                    if (step < stepLabels.lastIndex) {
+                        PillButton(
+                            text = "Next",
+                            enabled = !busy,
+                            onClick = { step += 1 },
+                        )
+                    } else {
+                        PillButton(
+                            text = if (busy) "Saving…" else if (onboarding) "Save and start listening" else "Save taste",
+                            enabled = !busy,
+                            onClick = { onSave(genres.toList(), origins.toList(), artists.toList()) },
+                        )
+                    }
                 }
             }
         }

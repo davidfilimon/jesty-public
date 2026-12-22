@@ -89,4 +89,8 @@ public sealed record HomeData(
     // Origin groups present in the library, e.g. "romanian", "latin", "english".
     string[]? Origins = null,
     // Fresh collections built from the listener's taste and listening history.
-    DailyMix[]? DailyMixes = null);
+    DailyMix[]? DailyMixes = null,
+    // Newest tracks for Home when the client does not keep the whole library in memory.
+    Song[]? RecentlyAdded = null,
+    // Human labels for the origin ids, so filters do not show two-letter codes.
+    Dictionary<string, string>? OriginLabels = null);

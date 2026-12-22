@@ -559,10 +559,12 @@ export function HomeView({
     })
   }
   const recentlyAdded = useMemo(
-    () => [...songs]
-      .sort((left, right) => Date.parse(right.indexedAt) - Date.parse(left.indexedAt))
-      .slice(0, recentlyAddedLimit),
-    [songs],
+    () => data?.recentlyAdded?.length
+      ? data.recentlyAdded.slice(0, recentlyAddedLimit)
+      : [...songs]
+        .sort((left, right) => Date.parse(right.indexedAt) - Date.parse(left.indexedAt))
+        .slice(0, recentlyAddedLimit),
+    [data?.recentlyAdded, recentlyAddedLimit, songs],
   )
   const recommended = data?.recommended ?? []
   const recommendedAlbums = data?.recommendedAlbums ?? []
@@ -696,9 +698,10 @@ export function HomeView({
                           { value: '', label: 'Any origin' },
                           ...dataOrigins.map((origin) => ({
                             value: origin,
-                            label: origin.length === 2
-                              ? origin.toUpperCase()
-                              : origin.charAt(0).toUpperCase() + origin.slice(1),
+                            label: data?.originLabels?.[origin]
+                              ?? (origin.length === 2
+                                ? origin.toUpperCase()
+                                : origin.charAt(0).toUpperCase() + origin.slice(1)),
                           })),
                         ]}
                       />

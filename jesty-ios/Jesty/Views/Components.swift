@@ -765,19 +765,19 @@ enum WhatsNew {
 
     static let features: [WhatsNewFeature] = [
         WhatsNewFeature(
+            "books.vertical",
+            "Big libraries stay light",
+            "Once a library grows past the threshold, browsing and search page on the server instead of loading every song into memory."
+        ),
+        WhatsNewFeature(
             "wand.and.stars",
-            "Smart playlists that follow your rules",
-            "Create your own smart playlists from genres, languages, artists, years, ratings and liked or unplayed filters. Rules are evaluated live as your library changes."
+            "Your taste, one step at a time",
+            "Onboarding and Profile now walk through genres, languages and artists one screen at a time with Next and Back."
         ),
         WhatsNewFeature(
-            "music.note.list",
-            "Daily mixes and your taste",
-            "Pick the genres, scenes and artists you want on first launch or later in Profile. Home now builds fresh Daily mixes every day."
-        ),
-        WhatsNewFeature(
-            "checkmark.circle",
-            "Synced playlists that tidy up",
-            "Playlists added from a synced server now leave the synced list once they are copied into your library."
+            "globe",
+            "Full names for every scene",
+            "Your taste and the Home origin filter now show full country and language names instead of two-letter codes."
         ),
     ]
 

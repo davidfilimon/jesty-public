@@ -50,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -470,7 +472,20 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
     val isAdmin = viewModel.tokens?.role == "admin"
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val artistSongs = remember(artist, viewModel.songs) { songsForArtist(viewModel.songs, artist) }
+    var remoteSongs by remember(artist) { mutableStateOf<List<Song>>(emptyList()) }
+    LaunchedEffect(artist, viewModel.libraryPaged) {
+        if (!viewModel.libraryPaged) {
+            remoteSongs = emptyList()
+            return@LaunchedEffect
+        }
+        remoteSongs = try {
+            viewModel.fetchSongsPage(query = artist, pageSize = 200).songs
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+    val sourceSongs = if (viewModel.libraryPaged) remoteSongs else viewModel.songs
+    val artistSongs = remember(artist, sourceSongs) { songsForArtist(sourceSongs, artist) }
     val localAlbums = remember(artistSongs) {
         artistSongs.filter { !it.album.isNullOrBlank() }.groupBy { it.album ?: "" }.map { (album, songs) ->
             LocalArtistAlbum(album, songs.first(), songs)
@@ -975,6 +990,7 @@ fun HomeFiltersDialog(
     filters: HomeFilters,
     genres: List<String>,
     origins: List<String>,
+    originLabels: Map<String, String> = emptyMap(),
     onApply: (HomeFilters) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1100,7 +1116,7 @@ fun HomeFiltersDialog(
                     ) {
                         PillButton("Any", secondary = origin.isBlank(), onClick = { origin = "" })
                         origins.forEach { option ->
-                            val label = if (option.length == 2) {
+                            val label = originLabels[option] ?: if (option.length == 2) {
                                 option.uppercase()
                             } else {
                                 option.replaceFirstChar { it.uppercase() }
@@ -1215,22 +1231,93 @@ fun AddSongsDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val searchQuery = remember(query) { prepareSearchQuery(query) }
-    val candidates = remember(viewModel.songs, existingIds, addedIds, searchQuery) {
-        val available = viewModel.songs.filter { song ->
-            song.id !in existingIds || song.id in addedIds
+    var pagedQuery by remember { mutableStateOf("") }
+    var pagedSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var pagedTotal by remember { mutableIntStateOf(0) }
+    var pagedHasMore by remember { mutableStateOf(false) }
+    var pagedPage by remember { mutableIntStateOf(1) }
+    var pagedLoading by remember { mutableStateOf(false) }
+    var pagedError by remember { mutableStateOf<String?>(null) }
+    val pagedMode = viewModel.libraryPaged
+    LaunchedEffect(query) {
+        if (query.isNotBlank()) delay(250)
+        pagedQuery = query
+    }
+    LaunchedEffect(pagedMode, pagedQuery) {
+        if (!pagedMode) return@LaunchedEffect
+        pagedLoading = true
+        pagedError = null
+        pagedPage = 1
+        try {
+            val result = viewModel.fetchSongsPage(
+                query = pagedQuery,
+                page = 1,
+                pageSize = 60,
+                sort = "title",
+                direction = "asc",
+            )
+            pagedSongs = result.songs
+            pagedTotal = result.total
+            pagedHasMore = result.hasMore
+            pagedPage = result.page
+        } catch (failure: Exception) {
+            pagedError = failure.message ?: "Could not load the library."
+            pagedSongs = emptyList()
+            pagedTotal = 0
+            pagedHasMore = false
+        } finally {
+            pagedLoading = false
         }
-        if (searchQuery.isEmpty) {
-            available
+    }
+    fun loadMorePaged() {
+        if (!pagedMode || pagedLoading || !pagedHasMore) return
+        scope.launch {
+            pagedLoading = true
+            try {
+                val next = viewModel.fetchSongsPage(
+                    query = pagedQuery,
+                    page = pagedPage + 1,
+                    pageSize = 60,
+                    sort = "title",
+                    direction = "asc",
+                )
+                val seen = pagedSongs.map { it.id }.toSet()
+                pagedSongs = pagedSongs + next.songs.filter { it.id !in seen }
+                pagedTotal = next.total
+                pagedHasMore = next.hasMore
+                pagedPage = next.page
+            } catch (failure: Exception) {
+                pagedError = failure.message ?: "Could not load more songs."
+            } finally {
+                pagedLoading = false
+            }
+        }
+    }
+    val localCandidates = remember(viewModel.songs, existingIds, addedIds, searchQuery, pagedMode) {
+        if (pagedMode) {
+            emptyList()
         } else {
-            available.asSequence()
-                .mapNotNull { song ->
-                    val score = scoreSongSearch(song, searchQuery)
-                    if (score > 0) song to score else null
-                }
-                .sortedByDescending { it.second }
-                .map { it.first }
-                .toList()
+            val available = viewModel.songs.filter { song ->
+                song.id !in existingIds || song.id in addedIds
+            }
+            if (searchQuery.isEmpty) {
+                available
+            } else {
+                available.asSequence()
+                    .mapNotNull { song ->
+                        val score = scoreSongSearch(song, searchQuery)
+                        if (score > 0) song to score else null
+                    }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+                    .toList()
+            }
         }
+    }
+    val candidates = if (pagedMode) {
+        pagedSongs.filter { it.id !in existingIds || it.id in addedIds }
+    } else {
+        localCandidates
     }
     Dialog(
         onDismissRequest = onDismiss,
@@ -1244,7 +1331,11 @@ fun AddSongsDialog(
                     }
                     Column(Modifier.weight(1f)) {
                         Text("Add songs", color = JestyColors.Text, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Text("${candidates.size} available", color = JestyColors.Secondary, fontSize = 12.sp)
+                        Text(
+                            "${if (pagedMode) pagedTotal else candidates.size} available",
+                            color = JestyColors.Secondary,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
                 OutlinedTextField(
@@ -1256,8 +1347,13 @@ fun AddSongsDialog(
                     singleLine = true,
                 )
                 ErrorNote(error)
+                ErrorNote(pagedError)
                 NoticeNote(viewModel.actionNotice)
-                if (candidates.isEmpty()) {
+                if (pagedMode && pagedLoading && candidates.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = JestyColors.Accent)
+                    }
+                } else if (candidates.isEmpty()) {
                     Text(
                         "No songs left to add.",
                         color = JestyColors.Secondary,
@@ -1306,6 +1402,21 @@ fun AddSongsDialog(
                                     contentDescription = if (alreadyAdded) "Added" else "Add",
                                     tint = if (alreadyAdded) JestyColors.Accent else JestyColors.Text,
                                 )
+                            }
+                        }
+                        if (pagedMode && pagedHasMore) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    PillButton(
+                                        text = if (pagedLoading) "Loading…" else "Load more songs",
+                                        secondary = true,
+                                        enabled = !pagedLoading,
+                                        onClick = { loadMorePaged() },
+                                    )
+                                }
                             }
                         }
                         item { Spacer(Modifier.height(16.dp)) }

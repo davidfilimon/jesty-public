@@ -270,6 +270,14 @@ public sealed class RecommendationService(
             .OrderBy(origin => origin, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var dailyMixes = BuildDailyMixes(userId, snapshot, songsById, now);
+        var recentlyAdded = songs
+            .OrderByDescending(song => song.IndexedAt)
+            .Take(12)
+            .ToArray();
+        var originLabels = origins.ToDictionary(
+            origin => origin,
+            origin => TasteProfileService.OriginLabel(origin),
+            StringComparer.OrdinalIgnoreCase);
         return new HomeData(
             recommended,
             recentlyPlayed,
@@ -280,7 +288,9 @@ public sealed class RecommendationService(
             snapshot.Features.Count,
             community,
             origins,
-            dailyMixes);
+            dailyMixes,
+            recentlyAdded,
+            originLabels);
     }
 
     private const int DailyMixSize = 20;

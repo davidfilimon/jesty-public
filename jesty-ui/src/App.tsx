@@ -24,6 +24,7 @@ import {
   getRadioRecommendations,
   getSharedPlaylists,
   getLikedSongs,
+  getLibraryMeta,
   getLibraryRoot,
   getPlaybackTicket,
   getPlaylist,
@@ -33,6 +34,7 @@ import {
   getSmartPlaylists,
   getTasteProfile,
   getSongs,
+  getSongsPage,
   getSongCoverUrl,
   getUnreadMessageCount,
   playbackUrlFor,
@@ -73,6 +75,7 @@ import {
   type GenreMatch,
   type HomeData,
   type HomeFilters,
+  type LibraryMeta,
   type MessagePerson,
   type RecommendationFeedback,
   type SongEdit,
@@ -802,6 +805,7 @@ interface LibraryData {
   playlists: PlaylistSummary[]
   ratings: Record<string, number>
   smartPlaylists: SmartPlaylistSummary[]
+  meta: LibraryMeta
 }
 
 interface CollectionCoverInfo {
@@ -823,8 +827,24 @@ interface DuplicatePrompt {
 
 async function loadLibraryForSession(tokens: AuthTokens): Promise<LibraryData & { tokens: AuthTokens }> {
   const load = async (accessToken: string) => {
+    // ?libraryMode=paged|full (or localStorage for the desktop shell) lets a
+    // large-library client be tested on any server without changing the threshold.
+    let forced: string | null = null
+    if (typeof window !== 'undefined') {
+      forced = new URLSearchParams(window.location.search).get('libraryMode')
+      if (forced !== 'paged' && forced !== 'full') {
+        try {
+          forced = window.localStorage.getItem('jesty-library-mode')
+        } catch {
+          forced = null
+        }
+      }
+    }
+    const modeOverride = forced === 'paged' || forced === 'full' ? forced : undefined
+    const meta = await getLibraryMeta(accessToken, modeOverride).catch(() => null)
+    const paged = meta?.searchMode === 'paged'
     const [songs, likedSongs, playlists, ratingList, smartPlaylists] = await Promise.all([
-      getSongs(accessToken),
+      paged ? Promise.resolve([] as Song[]) : getSongs(accessToken),
       getLikedSongs(accessToken),
       getPlaylists(accessToken),
       // Older servers do not have ratings or smart playlists; the library still loads.
@@ -833,7 +853,13 @@ async function loadLibraryForSession(tokens: AuthTokens): Promise<LibraryData & 
     ])
     const ratings: Record<string, number> = {}
     for (const item of ratingList) ratings[item.songId] = item.rating
-    return { songs, likedSongs, playlists, ratings, smartPlaylists }
+    const resolvedMeta: LibraryMeta = meta ?? {
+      songCount: songs.length,
+      libraryVersion: '',
+      searchMode: 'full',
+      threshold: 0,
+    }
+    return { songs, likedSongs, playlists, ratings, smartPlaylists, meta: resolvedMeta }
   }
 
   try {
@@ -1413,6 +1439,9 @@ interface VolumeFade {
 function LibraryScreen({
   tokens,
   songs,
+  libraryPaged,
+  libraryTotal,
+  libraryVersion,
   likedSongs,
   ratings,
   smartPlaylists,
@@ -1527,6 +1556,9 @@ function LibraryScreen({
 }: {
   tokens: AuthTokens
   songs: Song[]
+  libraryPaged: boolean
+  libraryTotal: number
+  libraryVersion: string
   likedSongs: Song[]
   ratings: Record<string, number>
   smartPlaylists: SmartPlaylistSummary[]
@@ -1653,6 +1685,17 @@ function LibraryScreen({
   onToggleTheme: () => void
 }) {
   const [page, setPage] = useState(1)
+  const [pagedSongs, setPagedSongs] = useState<Song[]>([])
+  const [pagedTotal, setPagedTotal] = useState(libraryTotal)
+  const [pagedHasMore, setPagedHasMore] = useState(false)
+  const [pagedLoading, setPagedLoading] = useState(false)
+  const [pagedError, setPagedError] = useState('')
+  const pagedPageRef = useRef(1)
+  const pagedRequestSeq = useRef(0)
+  const [pagedAddSongs, setPagedAddSongs] = useState<Song[]>([])
+  const [pagedAddLoading, setPagedAddLoading] = useState(false)
+  const pagedAddSeq = useRef(0)
+  const [pagedArtistSongs, setPagedArtistSongs] = useState<Song[]>([])
   const [showActivity, setShowActivity] = useState(readShowActivity)
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(readSidebarMode)
   const [narrowWindow, setNarrowWindow] = useState(windowIsNarrow)
@@ -2505,7 +2548,21 @@ function LibraryScreen({
     // primaryArtist keeps band names whole ("Earth, Wind & Fire") and opens the
     // first collaborator otherwise ("T.I., Young Thug" -> "T.I.").
     const target = primaryArtist(name)
-    if (target) setArtistDialog(target)
+    if (!target) return
+    setArtistDialog(target)
+    if (!libraryPaged) return
+    setPagedArtistSongs([])
+    void withAccessToken((accessToken) => getSongsPage(accessToken, {
+      page: 1,
+      pageSize: 200,
+      q: target,
+      sort: 'title',
+      direction: 'asc',
+    }))
+      .then((result) => {
+        setPagedArtistSongs(result.songs)
+      })
+      .catch(() => setPagedArtistSongs([]))
   }
 
   function openAlbumFor(song: Song) {
@@ -2521,14 +2578,34 @@ function LibraryScreen({
       .filter((candidate) => albumKey(candidate.album ?? '') === key)
       .slice()
       .sort((left, right) => textCollator.compare(left.filePath, right.filePath))
-    if (tracks.length === 0) return
-    setAlbumDialog({
+    const open = (albumTracks: Song[]) => {
+      setAlbumDialog({
+        album: albumName,
+        artist: resolveAlbumArtist(albumTracks),
+        cover: song,
+        songs: albumTracks,
+        queueName: collectionQueueName,
+      })
+    }
+    if (tracks.length > 0) {
+      open(tracks)
+      return
+    }
+    if (!libraryPaged) return
+    void withAccessToken((accessToken) => getSongsPage(accessToken, {
+      page: 1,
+      pageSize: 200,
       album: albumName,
-      artist: resolveAlbumArtist(tracks),
-      cover: song,
-      songs: tracks,
-      queueName: collectionQueueName,
-    })
+      sort: 'title',
+      direction: 'asc',
+    }))
+      .then((result) => {
+        const found = result.songs
+          .filter((candidate) => albumKey(candidate.album ?? '') === key)
+          .sort((left, right) => textCollator.compare(left.filePath, right.filePath))
+        open(found.length > 0 ? found : [song])
+      })
+      .catch(() => open([song]))
   }
 
   function cancelSongLongPress() {
@@ -2688,7 +2765,104 @@ function LibraryScreen({
       ))
       .map((entry) => entry.name)
   }, [songs, editingSong?.artist])
+  const pagedQueryActive = libraryPaged && (
+    activeCollection === 'library' || (showHome && query.trim().length > 0)
+  )
+  const fetchPagedLibrary = useCallback(async (targetPage: number, replace: boolean) => {
+    if (!pagedQueryActive) return
+    const seq = replace ? pagedRequestSeq.current + 1 : pagedRequestSeq.current
+    if (replace) pagedRequestSeq.current = seq
+    setPagedLoading(true)
+    setPagedError('')
+    try {
+      const result = await withAccessToken((accessToken) => getSongsPage(accessToken, {
+        page: targetPage,
+        pageSize: 60,
+        q: deferredQuery,
+        sort: sortField,
+        direction: sortDirection,
+      }))
+      if (pagedRequestSeq.current !== seq) return
+      pagedPageRef.current = result.page
+      setPagedTotal(result.total)
+      setPagedHasMore(result.hasMore)
+      setPagedSongs((current) => {
+        if (replace) return result.songs
+        const seen = new Set(current.map((song) => song.id))
+        return [...current, ...result.songs.filter((song) => !seen.has(song.id))]
+      })
+    } catch (error) {
+      if (pagedRequestSeq.current !== seq) return
+      if (replace) setPagedSongs([])
+      setPagedError(error instanceof Error ? error.message : 'Could not load the library.')
+    } finally {
+      if (pagedRequestSeq.current === seq) setPagedLoading(false)
+    }
+  }, [deferredQuery, pagedQueryActive, sortDirection, sortField, withAccessToken])
+
+  useEffect(() => {
+    if (!pagedQueryActive) {
+      pagedRequestSeq.current += 1
+      setPagedLoading(false)
+      setPagedSongs([])
+      setPagedHasMore(false)
+      setPagedError('')
+      return
+    }
+    pagedPageRef.current = 1
+    setPagedSongs([])
+    setPagedHasMore(false)
+    void fetchPagedLibrary(1, true)
+  }, [
+    activeCollection,
+    deferredQuery,
+    fetchPagedLibrary,
+    libraryPaged,
+    libraryTotal,
+    libraryVersion,
+    pagedQueryActive,
+    sortDirection,
+    sortField,
+    tokens.userId,
+  ])
+
+  const loadMorePaged = useCallback(() => {
+    if (!pagedQueryActive || pagedLoading || !pagedHasMore) return
+    void fetchPagedLibrary(pagedPageRef.current + 1, false)
+  }, [fetchPagedLibrary, pagedHasMore, pagedLoading, pagedQueryActive])
+
+  useEffect(() => {
+    if (!libraryPaged || !showAddSongDialog) return
+    const seq = ++pagedAddSeq.current
+    setPagedAddLoading(true)
+    void withAccessToken((accessToken) => getSongsPage(accessToken, {
+      page: 1,
+      pageSize: Math.max(100, addSongLimit),
+      q: deferredAddSongQuery,
+      sort: 'title',
+      direction: 'asc',
+    }))
+      .then((result) => {
+        if (pagedAddSeq.current !== seq) return
+        setPagedAddSongs(result.songs)
+      })
+      .catch(() => {
+        if (pagedAddSeq.current === seq) setPagedAddSongs([])
+      })
+      .finally(() => {
+        if (pagedAddSeq.current === seq) setPagedAddLoading(false)
+      })
+  }, [
+    addSongLimit,
+    deferredAddSongQuery,
+    libraryPaged,
+    showAddSongDialog,
+    tokens.userId,
+    withAccessToken,
+  ])
+
   const filteredSongs = useMemo(() => {
+    if (pagedQueryActive) return pagedSongs
     const searchQuery = prepareSearchQuery(deferredQuery)
     const compareBySort = (left: Song, right: Song) => {
       const comparison = sortField === 'title'
@@ -2711,8 +2885,18 @@ function LibraryScreen({
         ? right.score - left.score
         : compareBySort(left.song, right.song))
       .map((item) => item.song)
-  }, [orderedCollectionSongs, songSearchIndex, searchRecordFor, deferredQuery, sortDirection, sortField])
+  }, [
+    orderedCollectionSongs,
+    pagedQueryActive,
+    pagedSongs,
+    songSearchIndex,
+    searchRecordFor,
+    deferredQuery,
+    sortDirection,
+    sortField,
+  ])
   const addSongCandidates = useMemo(() => {
+    if (libraryPaged) return pagedAddSongs
     const searchQuery = prepareSearchQuery(deferredAddSongQuery)
     if (searchQuery.tokens.length === 0) return libraryQueueSongs
     return libraryQueueSongs
@@ -2723,7 +2907,14 @@ function LibraryScreen({
       .filter((item) => item.score > 0)
       .sort((left, right) => right.score - left.score || compareSongs(left.song, right.song))
       .map((item) => item.song)
-  }, [libraryQueueSongs, songSearchIndex, searchRecordFor, deferredAddSongQuery])
+  }, [
+    deferredAddSongQuery,
+    libraryPaged,
+    libraryQueueSongs,
+    pagedAddSongs,
+    songSearchIndex,
+    searchRecordFor,
+  ])
   const visibleAddSongCandidates = addSongCandidates.slice(0, addSongLimit)
   const alreadyInPlaylistCount = addSongCandidates.reduce(
     (count, song) => count + Number(playlistSongIds.has(song.id)),
@@ -2739,12 +2930,17 @@ function LibraryScreen({
     && selectableAddSongIds.every((id) => selectedAddSongIds.has(id))
   // Infinite scroll: the first page is rendered immediately and each load
   // appends the next one. `page` only grows; filters and sorts reset it to 1.
-  const visibleCount = Math.min(filteredSongs.length, page * pageSize)
+  const visibleCount = pagedQueryActive
+    ? filteredSongs.length
+    : Math.min(filteredSongs.length, page * pageSize)
   const visibleSongs = filteredSongs.slice(0, visibleCount)
+  const canLoadMoreSongs = pagedQueryActive
+    ? pagedHasMore
+    : visibleCount < filteredSongs.length
 
   useEffect(() => {
     const target = loadMoreRef.current
-    if (!target || visibleCount >= filteredSongs.length) return
+    if (!target || !canLoadMoreSongs) return
 
     // The desktop shell scrolls the main column while phones scroll the window.
     // Follow whichever one actually scrolls so the sentinel preloads before the
@@ -2760,7 +2956,11 @@ function LibraryScreen({
     const loadMore = () => {
       if (requested) return
       requested = true
-      setPage((current) => current + 1)
+      if (pagedQueryActive) {
+        if (!pagedLoading && pagedHasMore) loadMorePaged()
+      } else {
+        setPage((current) => current + 1)
+      }
     }
 
     // IntersectionObserver is the fast path; the scroll listener keeps loading
@@ -2791,7 +2991,15 @@ function LibraryScreen({
       scrollTarget.removeEventListener('scroll', onScroll)
       observer.disconnect()
     }
-  }, [filteredSongs.length, visibleCount])
+  }, [
+    canLoadMoreSongs,
+    filteredSongs.length,
+    loadMorePaged,
+    pagedHasMore,
+    pagedLoading,
+    pagedQueryActive,
+    visibleCount,
+  ])
 
   const togglePlayback = useCallback(() => {
     const audio = audioRef.current
@@ -4299,7 +4507,8 @@ function LibraryScreen({
 
   async function submitSelectedSongs() {
     if (!activePlaylist || selectedAddSongIds.size === 0 || addingSelectedSongs) return
-    const selectedSongs = libraryQueueSongs.filter((song) => selectedAddSongIds.has(song.id))
+    const selectedSongs = (libraryPaged ? pagedAddSongs : libraryQueueSongs)
+      .filter((song) => selectedAddSongIds.has(song.id))
     setAddingSelectedSongs(true)
     const added = await onAddSongsToPlaylist(selectedSongs, activePlaylist.id)
     setAddingSelectedSongs(false)
@@ -4357,8 +4566,21 @@ function LibraryScreen({
     partyBusy: partySession.busy,
     partyError: partySession.error,
     partyNotice: partySession.notice,
-    findSong: (songId) => songs.find((song) => song.id === songId),
+    findSong: (songId) => songs.find((song) => song.id === songId)
+      ?? playbackQueue.find((song) => song.id === songId)
+      ?? pagedSongs.find((song) => song.id === songId)
+      ?? pagedAddSongs.find((song) => song.id === songId),
     searchSongs: (query) => {
+      if (libraryPaged) {
+        if (!query.trim()) return []
+        return withAccessToken((accessToken) => getSongsPage(accessToken, {
+          page: 1,
+          pageSize: 25,
+          q: query,
+          sort: 'title',
+          direction: 'asc',
+        })).then((result) => result.songs)
+      }
       const searchQuery = prepareSearchQuery(query)
       if (searchQuery.tokens.length === 0) return []
       return songs
@@ -4474,7 +4696,7 @@ function LibraryScreen({
           >
             <Icon name="library" size={19} />
             <span>Library</span>
-            <span className="nav-count">{songs.length}</span>
+            <span className="nav-count">{libraryPaged ? (pagedTotal || libraryTotal) : songs.length}</span>
           </button>
           <button
             className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'liked' ? ' sidebar-nav__item--active' : ''}`}
@@ -5333,7 +5555,10 @@ function LibraryScreen({
                   <>
                     <span>Songs on this server.</span>
                     <span className="meta-dot" aria-hidden="true">·</span>
-                    <span>{collectionSongs.length} {collectionSongs.length === 1 ? 'song' : 'songs'}</span>
+                    <span>
+                      {(libraryPaged ? (pagedTotal || libraryTotal) : collectionSongs.length)}{' '}
+                      {(libraryPaged ? (pagedTotal || libraryTotal) : collectionSongs.length) === 1 ? 'song' : 'songs'}
+                    </span>
                   </>
                 ) : activePlaylist ? (
                   <>
@@ -5594,6 +5819,18 @@ function LibraryScreen({
                 </button>
               </div>
             )}
+            {pagedError && (
+              <div className="notice notice--error" role="alert">
+                <span>{pagedError}</span>
+                <button
+                  className="text-button"
+                  type="button"
+                  onClick={() => void fetchPagedLibrary(1, true)}
+                >
+                  Try again
+                </button>
+              </div>
+            )}
 
             <div className="songs-table">
               <div className="songs-table__head">
@@ -5630,7 +5867,7 @@ function LibraryScreen({
                 <span className="actions-column" />
               </div>
 
-              {(loading || (activePlaylist && playlistLoading)) ? (
+              {(loading || (activePlaylist && playlistLoading) || (pagedQueryActive && pagedLoading && visibleSongs.length === 0)) ? (
                 <div className="library-state" role="status">Loading your library…</div>
               ) : visibleSongs.length > 0 ? (
                 visibleSongs.map((song, index) => {
@@ -5872,16 +6109,20 @@ function LibraryScreen({
             {filteredSongs.length > 0 && (
               <div className="library-footer">
                 <span>
-                  {`Showing 1–${visibleCount} of ${filteredSongs.length} songs`}
+                  {`Showing 1–${visibleCount} of ${pagedQueryActive ? pagedTotal : filteredSongs.length} songs`}
                 </span>
-                {visibleCount < filteredSongs.length && (
+                {canLoadMoreSongs && (
                   <button
                     className="text-button"
                     type="button"
                     ref={loadMoreRef}
-                    onClick={() => setPage((current) => current + 1)}
+                    disabled={pagedQueryActive && pagedLoading}
+                    onClick={() => {
+                      if (pagedQueryActive) loadMorePaged()
+                      else setPage((current) => current + 1)
+                    }}
                   >
-                    Load more songs
+                    {pagedQueryActive && pagedLoading ? 'Loading…' : 'Load more songs'}
                   </button>
                 )}
               </div>
@@ -6338,10 +6579,13 @@ function LibraryScreen({
         <ArtistDialog
           key={artistDialog}
           artist={artistDialog}
-          songs={songs}
+          songs={libraryPaged ? pagedArtistSongs : songs}
           accessToken={tokens.accessToken}
           withAccessToken={withAccessToken}
-          onClose={() => setArtistDialog(null)}
+          onClose={() => {
+            setArtistDialog(null)
+            setPagedArtistSongs([])
+          }}
           onPlaySong={partyPlaySong}
           onShufflePlay={onShufflePlay}
           onOpenAlbum={(song) => {
@@ -6426,7 +6670,7 @@ function LibraryScreen({
               />
             </label>
             <div className="add-song-dialog__list" aria-label="Songs in your library">
-              {loading ? (
+              {(loading || (libraryPaged && pagedAddLoading && addSongCandidates.length === 0)) ? (
                 <div className="library-state" role="status">Loading your library…</div>
               ) : addSongCandidates.length > 0 ? (
                 <>
@@ -7006,6 +7250,7 @@ function App() {
   const [playlists, setPlaylists] = useState<PlaylistSummary[]>([])
   const [ratings, setRatings] = useState<Record<string, number>>({})
   const [smartPlaylists, setSmartPlaylists] = useState<SmartPlaylistSummary[]>([])
+  const [libraryMeta, setLibraryMeta] = useState<LibraryMeta | null>(null)
   const [smartRevision, setSmartRevision] = useState(0)
   const [selectedSmart, setSelectedSmart] = useState<SmartPlaylistDetails | null>(null)
   const [tasteProfile, setTasteProfile] = useState<TasteProfile | null>(null)
@@ -7103,6 +7348,7 @@ function App() {
     setPlaylists([])
     setRatings({})
     setSmartPlaylists([])
+    setLibraryMeta(null)
     setSmartRevision(0)
     setSelectedSmart(null)
     setTasteProfile(null)
@@ -7452,6 +7698,7 @@ function App() {
         setPlaylists(result.playlists)
         setRatings(result.ratings)
         setSmartPlaylists(result.smartPlaylists)
+        setLibraryMeta(result.meta)
         setOfflineMode(false)
         if (result.tokens.accessToken !== session.accessToken) {
           storeRefreshedTokens(result.tokens, session.refreshToken)
@@ -7715,7 +7962,7 @@ function App() {
     && !loading
     && tasteProfile !== null
     && !tasteProfile.configured
-    && songs.length > 0
+    && (libraryMeta?.searchMode === 'paged' ? libraryMeta.songCount : songs.length) > 0
 
   // Warm the covers around the active track (previous 2 + current + next 8) so
   // both the player bar and the macOS notch swap artwork in the same frame.
@@ -8102,6 +8349,7 @@ function App() {
       setPlaylists(result.playlists)
       setRatings(result.ratings)
       setSmartPlaylists(result.smartPlaylists)
+      setLibraryMeta(result.meta)
       setOfflineMode(false)
       if (result.tokens.accessToken !== session.accessToken) {
         storeRefreshedTokens(result.tokens, session.refreshToken)
@@ -9354,6 +9602,7 @@ function App() {
       setSongs(library.songs)
       setLikedSongs(library.likedSongs)
       setPlaylists(library.playlists)
+      setLibraryMeta(library.meta)
       if (library.tokens.accessToken !== activeTokens.accessToken) {
         acceptRefreshedTokens(library.tokens, activeTokens.refreshToken)
       }
@@ -9419,6 +9668,9 @@ function App() {
         playlistNotice={playlistNotice}
         onDismissPlaylistNotice={() => setPlaylistNotice('')}
         activeCollection={activeCollection}
+        libraryPaged={!offlineMode && libraryMeta?.searchMode === 'paged'}
+        libraryTotal={libraryMeta?.songCount ?? songs.length}
+        libraryVersion={libraryMeta?.libraryVersion ?? ''}
         currentSong={currentSong}
         duplicateBusy={duplicateBusy}
         duplicatePrompt={duplicatePrompt}

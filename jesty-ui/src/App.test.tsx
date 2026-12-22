@@ -22,6 +22,7 @@ import {
   getDevices,
   getGenreLookup,
   getHome,
+  getLibraryMeta,
   getLikedSongs,
   getRatings,
   getSmartPlaylist,
@@ -42,6 +43,7 @@ import {
   getReleaseNotifications,
   getReleaseSeen,
   getSimilarSongs,
+  getSongsPage,
   getRegistrationStatus,
   getServerSettings,
   getServerUpdate,
@@ -139,6 +141,8 @@ vi.mock('./api', async (importOriginal) => {
     }),
     getGenreLookup: vi.fn().mockResolvedValue(null),
     getHome: vi.fn(),
+    getLibraryMeta: vi.fn(),
+    getSongsPage: vi.fn(),
     getLibraryRoot: vi.fn().mockResolvedValue({ path: '/music' }),
     getSharedPlaylists: vi.fn().mockResolvedValue([]),
     getSharedPlaylist: vi.fn(),
@@ -340,6 +344,19 @@ beforeEach(() => {
   } satisfies AccountProfile)
   vi.mocked(getAvatar).mockResolvedValue(null)
   vi.mocked(getHome).mockResolvedValue({ recommended: [], recentlyPlayed: [] })
+  vi.mocked(getLibraryMeta).mockResolvedValue({
+    songCount: 0,
+    libraryVersion: 'test',
+    searchMode: 'full',
+    threshold: 20000,
+  })
+  vi.mocked(getSongsPage).mockResolvedValue({
+    songs: [],
+    total: 0,
+    page: 1,
+    pageSize: 60,
+    hasMore: false,
+  })
   vi.mocked(getRegistrationStatus).mockResolvedValue({
     registrationOpen: true,
     requiresInvite: false,
@@ -5510,6 +5527,12 @@ describe('Jesty UI', () => {
       { timeout: 3000 },
     )
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /Pop/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    expect(within(dialog).getByRole('checkbox', { name: /Latino/ })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Back' }))
+    expect((within(dialog).getByRole('checkbox', { name: /Pop/ }) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /City Lights/ }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save and start listening' }))
 
@@ -5613,7 +5636,9 @@ describe('Jesty UI', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Your taste' })
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /Pop/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /Latino/ }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Next' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save taste' }))
 
     await waitFor(() => expect(updateTasteProfile).toHaveBeenCalledWith(
@@ -5779,6 +5804,49 @@ describe('Jesty UI', () => {
     const shelf = await screen.findByRole('region', { name: 'Daily mixes' })
     fireEvent.click(within(shelf).getByRole('button', { name: 'Open Pop mix' }))
     expect(await screen.findByRole('dialog', { name: 'Pop mix' })).toBeTruthy()
+  })
+
+  it('pages and searches a large library on the server', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 3,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
+      if (query?.q === 'third') {
+        return { songs: [thirdSong], total: 1, page: 1, pageSize: 60, hasMore: false }
+      }
+      if (query?.page === 2) {
+        return { songs: [thirdSong], total: 3, page: 2, pageSize: 60, hasMore: false }
+      }
+      return { songs, total: 3, page: 1, pageSize: 60, hasMore: true }
+    })
+    render(<App />)
+    openLibrary()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+    expect(getSongs).not.toHaveBeenCalled()
+    await waitFor(() => expect(getSongsPage).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ page: 1, pageSize: 60, sort: 'title', direction: 'asc' }),
+    ))
+    expect(screen.getByText('Showing 1–2 of 3 songs')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more songs' }))
+    expect(await screen.findByText('Third Rail')).toBeTruthy()
+    expect(screen.getByText('Showing 1–3 of 3 songs')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Search your library and accounts'), {
+      target: { value: 'third' },
+    })
+    await waitFor(() => expect(getSongsPage).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ q: 'third', page: 1 }),
+    ))
+    expect(await screen.findByText('Third Rail')).toBeTruthy()
   })
 
   it('drops a synced playlist from the sidebar after it is added', async () => {

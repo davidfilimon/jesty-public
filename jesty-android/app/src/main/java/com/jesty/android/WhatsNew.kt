@@ -61,19 +61,19 @@ object WhatsNew {
 
     val features = listOf(
         WhatsNewFeature(
-            Icons.Default.AutoAwesome,
-            "Big libraries stay light",
-            "Once a library grows past the threshold, browsing and search page on the server instead of loading every song into memory.",
+            Icons.Default.Search,
+            "Accent-free search everywhere",
+            "Server-side library search now folds diacritics and ignores the library root folder, so “acasa” finds “Acasă”.",
         ),
         WhatsNewFeature(
             Icons.Default.MusicNote,
-            "Your taste, one step at a time",
-            "Onboarding and Profile now walk through genres, languages and artists one screen at a time with Next and Back.",
+            "Artist pages show every track",
+            "Opening an artist in a large library now asks for that artist directly and loads every page instead of stopping at the first 200 matches.",
         ),
         WhatsNewFeature(
-            Icons.Default.Search,
-            "Full names for every scene",
-            "Your taste and the Home origin filter now show full country and language names instead of two-letter codes.",
+            Icons.Default.AutoAwesome,
+            "Faster custom smart playlists",
+            "Custom smart playlist counts are now computed from one library read per request instead of re-reading the library for every playlist.",
         ),
     )
 

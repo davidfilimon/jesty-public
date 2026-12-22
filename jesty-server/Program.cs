@@ -107,7 +107,11 @@ builder.Services.AddScoped<LocalMusicDeleter>();
 builder.Services.AddSingleton<ISyncDiskSpace, SystemSyncDiskSpace>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<UserLibraryService>();
-builder.Services.AddScoped<LibraryQueryService>();
+builder.Services.AddScoped(serviceProvider => new LibraryQueryService(
+    serviceProvider.GetRequiredService<MusicDbContext>(),
+    LibraryLocation.CurrentRoot(
+        serviceProvider.GetRequiredService<IConfiguration>(),
+        serviceProvider.GetRequiredService<IHostEnvironment>())));
 builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();

@@ -135,6 +135,66 @@ public sealed class TasteAndSmartPlaylistsTests
     }
 
     [Fact]
+    public async Task CustomSmartPlaylistSummariesEvaluateSeveralRuleSetsFromOneLoad()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        database.Users.Add(new UserAccount
+        {
+            Id = userId,
+            Username = "listener",
+            PasswordHash = "hash",
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        var liked = Song("Liked Pop", "Artist A", "Pop", "US", year: 2020);
+        var rated = Song("Rated Jazz", "Artist B", "Jazz", "US", year: 1995);
+        var unplayed = Song("Unplayed Rock", "Artist C", "Rock", "US", year: 2022);
+        database.Songs.AddRange(liked, rated, unplayed);
+        database.LikedSongs.Add(new LikedSong
+        {
+            UserId = userId,
+            SongId = liked.Id,
+            LikedAt = DateTimeOffset.UtcNow,
+        });
+        database.SongRatings.Add(new SongRating
+        {
+            UserId = userId,
+            SongId = rated.Id,
+            Rating = 5,
+            RatedAt = DateTimeOffset.UtcNow,
+        });
+        database.PlayEvents.Add(new PlayEvent
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            SongId = liked.Id,
+            PlayedAt = DateTimeOffset.UtcNow.AddDays(-1),
+            Completed = true,
+        });
+        await database.SaveChangesAsync();
+
+        var service = new SmartPlaylistService(database, new TasteProfileService(database));
+        await service.CreateAsync(
+            userId,
+            new UserSmartPlaylistRequest("Liked", new SmartPlaylistRules(LikedOnly: true)));
+        await service.CreateAsync(
+            userId,
+            new UserSmartPlaylistRequest("Rated", new SmartPlaylistRules(MinRating: 4, Sort: "rating")));
+        await service.CreateAsync(
+            userId,
+            new UserSmartPlaylistRequest("Unplayed", new SmartPlaylistRules(UnplayedOnly: true)));
+
+        var summaries = await service.GetSummariesAsync(userId);
+        Assert.Equal(1, summaries.Single(item => item.Name == "Liked").SongCount);
+        Assert.Equal(1, summaries.Single(item => item.Name == "Rated").SongCount);
+        Assert.Equal(2, summaries.Single(item => item.Name == "Unplayed").SongCount);
+        var ratedSummary = summaries.Single(item => item.Name == "Rated");
+        Assert.Equal(
+            [rated.Id],
+            (await service.GetAsync(userId, ratedSummary.Id))!.Songs.Select(song => song.Id).ToArray());
+    }
+
+    [Fact]
     public void OriginLabelTurnsCountryCodesIntoFullNames()
     {
         Assert.Equal("South Africa", TasteProfileService.OriginLabel("za"));

@@ -711,8 +711,11 @@ PostgreSQL database: `jesty`. The application owns these tables:
 EF Core migrations run at startup (`Database.MigrateAsync()`), so the recent
 migrations (`AddDirectMessages`, `AddServerSync`, `AddBlockedArtists`,
 `AddCollectionCovers`, `AddPushNotifications`, `AddReleaseSeenDate`,
-`AddSharedPlaylistDismissals`, `AddRefreshGraceUsedAt`) need no manual SQL. Back
-up first if you might roll back to an older build.
+`AddSharedPlaylistDismissals`, `AddRefreshGraceUsedAt`,
+`AddSmartPlaylistsAndTasteProfile`, `EnableServerSearchUnaccent`) need no manual
+SQL. `EnableServerSearchUnaccent` installs PostgreSQL's `unaccent` extension,
+which server-side library search uses to match text without diacritics. Back up
+first if you might roll back to an older build.
 
 `file_path` is the absolute local filesystem path. The scanner updates the
 existing row for a path rather than inserting duplicates. Original audio stays

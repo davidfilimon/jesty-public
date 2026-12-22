@@ -5786,6 +5786,28 @@ describe('Jesty UI', () => {
     ))
   })
 
+  it('collapses and restores the smart playlists sidebar section', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getSmartPlaylists).mockResolvedValue([{
+      id: 'never-played',
+      name: 'Never played',
+      description: 'Songs you have not played yet.',
+      songCount: 2,
+    }])
+    render(<App />)
+    openLibrary()
+
+    expect(await screen.findByRole('group', { name: 'Smart playlists' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide smart playlists' }))
+    expect(screen.queryByRole('group', { name: 'Smart playlists' })).toBeNull()
+    expect(localStorage.getItem('jesty-smart-playlists-hidden')).toBe('true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show smart playlists' }))
+    expect(await screen.findByRole('group', { name: 'Smart playlists' })).toBeTruthy()
+    expect(localStorage.getItem('jesty-smart-playlists-hidden')).toBe('false')
+  })
+
   it('shows Daily mixes on Home and opens a mix', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
@@ -5847,6 +5869,51 @@ describe('Jesty UI', () => {
       expect.objectContaining({ q: 'third', page: 1 }),
     ))
     expect(await screen.findByText('Third Rail')).toBeTruthy()
+  })
+
+  it('opens a paged artist with the artist filter and loads every page', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    const guestTrack: Song = {
+      ...songs[1],
+      id: 'song-guest',
+      title: 'Guest Track',
+      artist: 'City Lights feat. Soft Circuits',
+    }
+    vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
+      if (query?.artist === 'City Lights') {
+        if (query.page === 2) {
+          return { songs: [guestTrack], total: 2, page: 2, pageSize: 200, hasMore: false }
+        }
+        return { songs: [songs[0]], total: 2, page: 1, pageSize: 200, hasMore: true }
+      }
+      return { songs, total: songs.length, page: 1, pageSize: 60, hasMore: false }
+    })
+    render(<App />)
+    openLibrary()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'City Lights' }))
+    const dialog = await screen.findByRole('dialog', { name: 'City Lights' })
+    await waitFor(() => expect(getSongsPage).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ artist: 'City Lights', page: 1 }),
+    ))
+    await waitFor(() => expect(getSongsPage).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ artist: 'City Lights', page: 2 }),
+    ))
+    expect(await within(dialog).findByRole('button', { name: 'Play Guest Track' })).toBeTruthy()
+    expect(getSongsPage).not.toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ q: 'City Lights' }),
+    )
   })
 
   it('drops a synced playlist from the sidebar after it is added', async () => {

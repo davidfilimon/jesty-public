@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Jesty.Music.Api.Domain;
 
@@ -6,6 +8,34 @@ namespace Jesty.Music.Api.Infrastructure;
 public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
     : DbContext(options)
 {
+    /// <summary>
+    /// Folds accented characters to their base letters. In PostgreSQL this is
+    /// translated to the <c>unaccent</c> function so server-side search matches
+    /// the accent-insensitive index clients build in memory. The body below is
+    /// the fallback for providers that evaluate it in C# (the in-memory tests).
+    /// </summary>
+    public static string Unaccent(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var decomposed = value.Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(decomposed.Length);
+        foreach (var character in decomposed)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) == UnicodeCategory.NonSpacingMark)
+            {
+                continue;
+            }
+
+            builder.Append(character);
+        }
+
+        return builder.ToString();
+    }
+
     public DbSet<Song> Songs => Set<Song>();
     public DbSet<UserAccount> Users => Set<UserAccount>();
     public DbSet<DirectMessage> DirectMessages => Set<DirectMessage>();
@@ -35,6 +65,12 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasPostgresExtension("unaccent");
+        modelBuilder.HasDbFunction(
+                typeof(MusicDbContext).GetMethod(nameof(Unaccent), [typeof(string)])!)
+            .HasName("unaccent")
+            .HasSchema("public");
+
         modelBuilder.Entity<Song>(entity =>
         {
             entity.ToTable("songs");

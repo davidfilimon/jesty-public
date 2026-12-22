@@ -430,17 +430,25 @@ struct ArtistView: View {
         // arriving later do not recompute it.
         var source = library.songs
         if library.isPaged {
-            let page = try? await session.authorized { api, token in
-                try await api.songsPage(
-                    token: token,
-                    page: 1,
-                    pageSize: 200,
-                    query: artist,
-                    sort: "title",
-                    direction: "asc"
-                )
+            var collected: [Song] = []
+            var page = 1
+            while page <= 100 {
+                let result = try? await session.authorized { api, token in
+                    try await api.songsPage(
+                        token: token,
+                        page: page,
+                        pageSize: 200,
+                        sort: "title",
+                        direction: "asc",
+                        artist: artist
+                    )
+                }
+                guard let result else { break }
+                collected.append(contentsOf: result.songs)
+                if !result.hasMore { break }
+                page = result.page + 1
             }
-            source = page?.songs ?? []
+            source = collected
         }
         localLibrarySongs = source
         let songs = source

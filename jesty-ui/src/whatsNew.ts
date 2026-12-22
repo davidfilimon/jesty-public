@@ -10,19 +10,19 @@ export interface WhatsNewFeature {
 /** Shown once per installed client version after an update. */
 export const whatsNewFeatures: WhatsNewFeature[] = [
   {
-    icon: 'library',
-    title: 'Big libraries stay light',
-    detail: 'Once a library grows past the threshold, browsing and search page on the server instead of loading every song into memory. Enabled on web, desktop, iPhone and Android.',
+    icon: 'search',
+    title: 'Accent-free search everywhere',
+    detail: 'Server-side library search now folds diacritics and ignores the library root folder, so “acasa” finds “Acasă” on web, desktop, iPhone and Android.',
   },
   {
-    icon: 'sparkles',
-    title: 'Your taste, one step at a time',
-    detail: 'Onboarding and Profile now walk through genres, languages and artists one screen at a time with Next and Back, and Your taste sits at the top of Account.',
+    icon: 'music',
+    title: 'Artist pages show every track',
+    detail: 'Opening an artist in a large library now asks for that artist directly and loads every page instead of stopping at the first 200 matches.',
   },
   {
-    icon: 'devices',
-    title: 'Full names for every scene',
-    detail: 'Your taste and the Home origin filter now show full country and language names instead of two-letter codes.',
+    icon: 'sidebar',
+    title: 'A tidier sidebar',
+    detail: 'Smart playlists can be collapsed from the arrow next to the plus, and Jesty remembers your choice between sessions.',
   },
 ]
 

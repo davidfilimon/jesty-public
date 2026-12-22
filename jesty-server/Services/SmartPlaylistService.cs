@@ -74,22 +74,30 @@ public sealed class SmartPlaylistService(
             .OrderBy(playlist => playlist.Name)
             .ThenBy(playlist => playlist.CreatedAt)
             .ToListAsync(cancellationToken);
-        foreach (var playlist in custom)
+        if (custom.Count > 0)
         {
-            var rules = TasteProfileService.DeserializeRules(playlist.RulesJson);
-            var songs = await EvaluateCustomAsync(
+            var parsed = custom
+                .Select(playlist => (
+                    Playlist: playlist,
+                    Rules: TasteProfileService.DeserializeRules(playlist.RulesJson)))
+                .ToArray();
+            // Every custom playlist filters the same library and listener data, so
+            // load them once for the whole request instead of once per playlist.
+            var data = await LoadCustomPlaylistDataAsync(
                 userId,
-                rules,
-                blocked,
-                taste,
+                parsed.Select(item => item.Rules),
                 cancellationToken);
-            summaries.Add(new SmartPlaylistSummary(
-                playlist.Id.ToString(),
-                playlist.Name,
-                DescribeRules(rules),
-                songs.Length,
-                Custom: true,
-                Rules: rules));
+            foreach (var (playlist, rules) in parsed)
+            {
+                var songs = EvaluateCustom(rules, data, blocked, taste);
+                summaries.Add(new SmartPlaylistSummary(
+                    playlist.Id.ToString(),
+                    playlist.Name,
+                    DescribeRules(rules),
+                    songs.Length,
+                    Custom: true,
+                    Rules: rules));
+            }
         }
 
         return summaries.ToArray();
@@ -138,12 +146,8 @@ public sealed class SmartPlaylistService(
         }
 
         var rules = TasteProfileService.DeserializeRules(playlist.RulesJson);
-        var customSongs = await EvaluateCustomAsync(
-            userId,
-            rules,
-            blocked,
-            taste,
-            cancellationToken);
+        var data = await LoadCustomPlaylistDataAsync(userId, [rules], cancellationToken);
+        var customSongs = EvaluateCustom(rules, data, blocked, taste);
         return new SmartPlaylistDetails(
             playlist.Id.ToString(),
             playlist.Name,
@@ -251,37 +255,54 @@ public sealed class SmartPlaylistService(
             _ => []
         };
 
-    private async Task<Domain.Song[]> EvaluateCustomAsync(
+    private sealed record CustomPlaylistData(
+        Domain.Song[] Songs,
+        HashSet<Guid> Liked,
+        Dictionary<Guid, int> Ratings,
+        HashSet<Guid> Played);
+
+    private async Task<CustomPlaylistData> LoadCustomPlaylistDataAsync(
         Guid userId,
-        SmartPlaylistRules rules,
-        HashSet<string>? blocked,
-        UserTasteProfile taste,
+        IEnumerable<SmartPlaylistRules> ruleSets,
         CancellationToken cancellationToken)
     {
-        var songs = await database.Songs.AsNoTracking().ToListAsync(cancellationToken);
-        HashSet<Guid> liked = rules.LikedOnly
+        var rules = ruleSets.ToArray();
+        var songs = await database.Songs.AsNoTracking().ToArrayAsync(cancellationToken);
+        var needsLiked = rules.Any(rule => rule.LikedOnly);
+        var needsRatings = rules.Any(rule =>
+            rule.MinRating is not null
+            || string.Equals(rule.Sort, "rating", StringComparison.Ordinal));
+        var needsPlayed = rules.Any(rule => rule.UnplayedOnly);
+        HashSet<Guid> liked = needsLiked
             ? (await database.LikedSongs
                 .AsNoTracking()
                 .Where(like => like.UserId == userId)
                 .Select(like => like.SongId)
-                .ToListAsync(cancellationToken)).ToHashSet()
+                .ToArrayAsync(cancellationToken)).ToHashSet()
             : [];
-        Dictionary<Guid, int> ratings = rules.MinRating is not null
-            || string.Equals(rules.Sort, "rating", StringComparison.Ordinal)
+        Dictionary<Guid, int> ratings = needsRatings
             ? await database.SongRatings
                 .AsNoTracking()
                 .Where(rating => rating.UserId == userId)
                 .ToDictionaryAsync(rating => rating.SongId, rating => rating.Rating, cancellationToken)
             : [];
-        HashSet<Guid> played = rules.UnplayedOnly
+        HashSet<Guid> played = needsPlayed
             ? (await database.PlayEvents
                 .AsNoTracking()
                 .Where(play => play.UserId == userId)
                 .Select(play => play.SongId)
-                .ToListAsync(cancellationToken)).ToHashSet()
+                .ToArrayAsync(cancellationToken)).ToHashSet()
             : [];
+        return new CustomPlaylistData(songs, liked, ratings, played);
+    }
 
-        IEnumerable<Domain.Song> filtered = songs.Where(song =>
+    private static Domain.Song[] EvaluateCustom(
+        SmartPlaylistRules rules,
+        CustomPlaylistData data,
+        HashSet<string>? blocked,
+        UserTasteProfile taste)
+    {
+        IEnumerable<Domain.Song> filtered = data.Songs.Where(song =>
             !BlockedArtistFilter.IsBlocked(song.Artist, blocked)
             && TasteProfileService.Matches(song, taste)
             && TasteProfileService.MatchesGenre(song, rules.Genres)
@@ -300,17 +321,17 @@ public sealed class SmartPlaylistService(
         if (rules.MinRating is { } minRating)
         {
             filtered = filtered.Where(song =>
-                ratings.TryGetValue(song.Id, out var rating) && rating >= minRating);
+                data.Ratings.TryGetValue(song.Id, out var rating) && rating >= minRating);
         }
 
         if (rules.LikedOnly)
         {
-            filtered = filtered.Where(song => liked.Contains(song.Id));
+            filtered = filtered.Where(song => data.Liked.Contains(song.Id));
         }
 
         if (rules.UnplayedOnly)
         {
-            filtered = filtered.Where(song => !played.Contains(song.Id));
+            filtered = filtered.Where(song => !data.Played.Contains(song.Id));
         }
 
         filtered = rules.Sort switch
@@ -325,7 +346,7 @@ public sealed class SmartPlaylistService(
                 .OrderByDescending(song => song.Year ?? 0)
                 .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
             "rating" => filtered
-                .OrderByDescending(song => ratings.GetValueOrDefault(song.Id))
+                .OrderByDescending(song => data.Ratings.GetValueOrDefault(song.Id))
                 .ThenBy(song => song.Title, StringComparer.OrdinalIgnoreCase),
             _ => filtered
                 .OrderByDescending(song => song.IndexedAt)

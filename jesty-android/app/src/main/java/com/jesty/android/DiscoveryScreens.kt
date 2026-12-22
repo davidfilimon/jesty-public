@@ -479,7 +479,21 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
             return@LaunchedEffect
         }
         remoteSongs = try {
-            viewModel.fetchSongsPage(query = artist, pageSize = 200).songs
+            val collected = mutableListOf<Song>()
+            var page = 1
+            while (page <= 100) {
+                val result = viewModel.fetchSongsPage(
+                    artist = artist,
+                    page = page,
+                    pageSize = 200,
+                    sort = "title",
+                    direction = "asc",
+                )
+                collected += result.songs
+                if (!result.hasMore) break
+                page = result.page + 1
+            }
+            collected
         } catch (_: Exception) {
             emptyList()
         }

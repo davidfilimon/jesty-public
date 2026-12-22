@@ -32,8 +32,20 @@ public sealed record LibrarySongsQuery(
 /// page at a time instead of keeping every song in memory. Small libraries keep
 /// using the full /api/songs response, chosen by the configured threshold.
 /// </summary>
-public sealed class LibraryQueryService(MusicDbContext database)
+public sealed class LibraryQueryService
 {
+    private readonly MusicDbContext database;
+    private readonly string? libraryRoot;
+
+    public LibraryQueryService(MusicDbContext database, string? libraryRoot = null)
+    {
+        this.database = database;
+        var trimmed = libraryRoot?.Trim();
+        this.libraryRoot = string.IsNullOrEmpty(trimmed)
+            ? null
+            : Path.TrimEndingDirectorySeparator(trimmed);
+    }
+
     public const int DefaultPagedThreshold = 20000;
     public const int MaxPageSize = 200;
 
@@ -75,15 +87,14 @@ public sealed class LibraryQueryService(MusicDbContext database)
         source = ApplyTextFilters(source, query.Search);
         if (!string.IsNullOrWhiteSpace(query.Artist))
         {
-            var artist = query.Artist.Trim().ToLowerInvariant();
-            source = source.Where(song =>
-                song.Artist != null && song.Artist.ToLower().Contains(artist));
+            source = ApplyArtistFilter(source, query.Artist);
         }
         if (!string.IsNullOrWhiteSpace(query.Album))
         {
-            var album = query.Album.Trim().ToLowerInvariant();
+            var album = MusicDbContext.Unaccent(query.Album).Trim().ToLowerInvariant();
             source = source.Where(song =>
-                song.Album != null && song.Album.ToLower().Contains(album));
+                song.Album != null
+                && MusicDbContext.Unaccent(song.Album).ToLower().Contains(album));
         }
 
         var total = await source.CountAsync(cancellationToken);
@@ -125,20 +136,73 @@ public sealed class LibraryQueryService(MusicDbContext database)
         return new PagedSongs(songs, total, page, pageSize, page * pageSize < total);
     }
 
-    private static IQueryable<Song> ApplyTextFilters(IQueryable<Song> source, string? search)
+    private IQueryable<Song> ApplyTextFilters(IQueryable<Song> source, string? search)
     {
         foreach (var token in SearchTokens(search))
         {
             var value = token;
-            source = source.Where(song =>
-                song.Title.ToLower().Contains(value)
-                || (song.Artist != null && song.Artist.ToLower().Contains(value))
-                || (song.Album != null && song.Album.ToLower().Contains(value))
-                || (song.Genre != null && song.Genre.ToLower().Contains(value))
-                || song.FilePath.ToLower().Contains(value)
-                || (song.Format != null && song.Format.ToLower().Contains(value)));
+            if (libraryRoot is null)
+            {
+                source = source.Where(song =>
+                    MusicDbContext.Unaccent(song.Title).ToLower().Contains(value)
+                    || (song.Artist != null
+                        && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(value))
+                    || (song.Album != null
+                        && MusicDbContext.Unaccent(song.Album).ToLower().Contains(value))
+                    || (song.Genre != null
+                        && MusicDbContext.Unaccent(song.Genre).ToLower().Contains(value))
+                    || (song.Format != null
+                        && MusicDbContext.Unaccent(song.Format).ToLower().Contains(value))
+                    || MusicDbContext.Unaccent(song.FilePath).ToLower().Contains(value));
+            }
+            else
+            {
+                // Search only the part below the library root. Matching the full
+                // path lets a common root folder name like "music" match every
+                // song when the client switches to server-side paging/search.
+                var prefix = libraryRoot + Path.DirectorySeparatorChar;
+                var start = prefix.Length;
+                source = source.Where(song =>
+                    MusicDbContext.Unaccent(song.Title).ToLower().Contains(value)
+                    || (song.Artist != null
+                        && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(value))
+                    || (song.Album != null
+                        && MusicDbContext.Unaccent(song.Album).ToLower().Contains(value))
+                    || (song.Genre != null
+                        && MusicDbContext.Unaccent(song.Genre).ToLower().Contains(value))
+                    || (song.Format != null
+                        && MusicDbContext.Unaccent(song.Format).ToLower().Contains(value))
+                    || (song.FilePath.StartsWith(prefix)
+                        && MusicDbContext.Unaccent(song.FilePath.Substring(start))
+                            .ToLower()
+                            .Contains(value)));
+            }
         }
         return source;
+    }
+
+    private static IQueryable<Song> ApplyArtistFilter(IQueryable<Song> source, string artistFilter)
+    {
+        var artist = MusicDbContext.Unaccent(artistFilter).Trim().ToLowerInvariant();
+        if (artist.Length == 0)
+        {
+            return source;
+        }
+
+        // The artist sheet belongs to the lead act. Matching "contains" would
+        // both pull in guests and make a short name match unrelated credits;
+        // an exact credit or one followed by a feature/co-credit separator is
+        // enough, and the clients still verify the lead artist before showing it.
+        return source.Where(song =>
+            song.Artist != null
+            && (MusicDbContext.Unaccent(song.Artist).Trim().ToLower() == artist
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + ",")
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + " ,")
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + ";")
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + " ;")
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + " feat")
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + " ft")
+                || MusicDbContext.Unaccent(song.Artist).Trim().ToLower().StartsWith(artist + " with")));
     }
 
     private static IQueryable<Song> ApplyOrder(
@@ -185,7 +249,7 @@ public sealed class LibraryQueryService(MusicDbContext database)
 
         var tokens = new List<string>();
         var current = new StringBuilder();
-        foreach (var character in search.Trim().ToLowerInvariant())
+        foreach (var character in MusicDbContext.Unaccent(search).Trim().ToLowerInvariant())
         {
             if (char.IsLetterOrDigit(character))
             {

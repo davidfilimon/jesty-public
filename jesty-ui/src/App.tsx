@@ -279,6 +279,7 @@ const themeKey = 'jesty-theme'
 const activityKey = 'jesty-show-activity'
 const volumeKey = 'jesty-volume'
 const sidebarModeKey = 'jesty-sidebar-mode'
+const smartPlaylistsHiddenKey = 'jesty-smart-playlists-hidden'
 
 /** Width at which the desktop sidebar folds into its icon rail on its own. */
 const sidebarRailQuery = '(max-width: 1100px)'
@@ -375,6 +376,14 @@ function readShowActivity(): boolean {
     return localStorage.getItem(activityKey) !== 'false'
   } catch {
     return true
+  }
+}
+
+function readSmartPlaylistsHidden(): boolean {
+  try {
+    return localStorage.getItem(smartPlaylistsHiddenKey) === 'true'
+  } catch {
+    return false
   }
 }
 
@@ -1696,6 +1705,7 @@ function LibraryScreen({
   const [pagedAddLoading, setPagedAddLoading] = useState(false)
   const pagedAddSeq = useRef(0)
   const [pagedArtistSongs, setPagedArtistSongs] = useState<Song[]>([])
+  const pagedArtistRequestSeq = useRef(0)
   const [showActivity, setShowActivity] = useState(readShowActivity)
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(readSidebarMode)
   const [narrowWindow, setNarrowWindow] = useState(windowIsNarrow)
@@ -1812,6 +1822,7 @@ function LibraryScreen({
   const [partySeekRevision, setPartySeekRevision] = useState(0)
   const [albumDialog, setAlbumDialog] = useState<AlbumView | null>(null)
   const [smartEditor, setSmartEditor] = useState<{ summary: SmartPlaylistSummary | null } | null>(null)
+  const [smartPlaylistsHidden, setSmartPlaylistsHidden] = useState(readSmartPlaylistsHidden)
   const [artistDialog, setArtistDialog] = useState<string | null>(null)
   // The song/artist/album/playlist the Share dialog is sending.
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null)
@@ -2178,6 +2189,14 @@ function LibraryScreen({
     }
   }, [showActivity])
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(smartPlaylistsHiddenKey, String(smartPlaylistsHidden))
+    } catch {
+      // Storage can be unavailable; the choice then lasts until reload.
+    }
+  }, [smartPlaylistsHidden])
+
   // Remember the volume between restarts, but never come back silent: while the
   // player is muted what is stored is the level it was muted at.
   useEffect(() => {
@@ -2541,9 +2560,30 @@ function LibraryScreen({
   const collectionQueueName = (smartId ? smartName : undefined)
     ?? activePlaylist?.name
     ?? (activeCollection === 'liked' ? 'Liked songs' : 'Your library')
-  // Opens the album a library row belongs to. The album is matched by name and
-  // artist (like the server groups recommendations) and ordered by file path,
-  // which keeps the tracks in folder order rather than alphabetical order.
+  // Walks every page of a filtered library query, so an artist or album sheet
+  // is not cut off at the server's 200 track page limit.
+  const fetchAllPages = useCallback(async (
+    query: { q?: string; artist?: string; album?: string },
+    isCurrent?: () => boolean,
+  ): Promise<Song[] | null> => {
+    const collected: Song[] = []
+    let page = 1
+    while (page <= 100) {
+      const result = await withAccessToken((accessToken) => getSongsPage(accessToken, {
+        page,
+        pageSize: 200,
+        sort: 'title',
+        direction: 'asc',
+        ...query,
+      }))
+      if (isCurrent && !isCurrent()) return null
+      collected.push(...result.songs)
+      if (!result.hasMore) break
+      page = result.page + 1
+    }
+    return collected
+  }, [withAccessToken])
+
   function openArtist(name: string | null | undefined) {
     // primaryArtist keeps band names whole ("Earth, Wind & Fire") and opens the
     // first collaborator otherwise ("T.I., Young Thug" -> "T.I.").
@@ -2551,20 +2591,20 @@ function LibraryScreen({
     if (!target) return
     setArtistDialog(target)
     if (!libraryPaged) return
+    const seq = ++pagedArtistRequestSeq.current
     setPagedArtistSongs([])
-    void withAccessToken((accessToken) => getSongsPage(accessToken, {
-      page: 1,
-      pageSize: 200,
-      q: target,
-      sort: 'title',
-      direction: 'asc',
-    }))
+    void fetchAllPages({ artist: target }, () => pagedArtistRequestSeq.current === seq)
       .then((result) => {
-        setPagedArtistSongs(result.songs)
+        if (result && pagedArtistRequestSeq.current === seq) setPagedArtistSongs(result)
       })
-      .catch(() => setPagedArtistSongs([]))
+      .catch(() => {
+        if (pagedArtistRequestSeq.current === seq) setPagedArtistSongs([])
+      })
   }
 
+  // Opens the album a library row belongs to. The album is matched by name and
+  // artist (like the server groups recommendations) and ordered by file path,
+  // which keeps the tracks in folder order rather than alphabetical order.
   function openAlbumFor(song: Song) {
     const albumName = song.album?.trim()
     if (!albumName) return
@@ -2592,15 +2632,9 @@ function LibraryScreen({
       return
     }
     if (!libraryPaged) return
-    void withAccessToken((accessToken) => getSongsPage(accessToken, {
-      page: 1,
-      pageSize: 200,
-      album: albumName,
-      sort: 'title',
-      direction: 'asc',
-    }))
+    void fetchAllPages({ album: albumName })
       .then((result) => {
-        const found = result.songs
+        const found = (result ?? [])
           .filter((candidate) => albumKey(candidate.album ?? '') === key)
           .sort((left, right) => textCollator.compare(left.filePath, right.filePath))
         open(found.length > 0 ? found : [song])
@@ -4816,36 +4850,50 @@ function LibraryScreen({
           </div>
 
           {smartPlaylists.length > 0 && (
-            <div className="sidebar-section">
+            <div className={`sidebar-section${smartPlaylistsHidden ? ' sidebar-section--collapsed' : ''}`}>
               <div className="sidebar-section__head">
                 <span className="sidebar-section__label">Smart playlists</span>
-                <button
-                  className="icon-button sidebar-section__add"
-                  type="button"
-                  aria-label="New smart playlist"
-                  title="New smart playlist"
-                  onClick={() => setSmartEditor({ summary: null })}
-                >
-                  <Icon name="plus" size={13} />
-                </button>
-              </div>
-              <div className="sidebar-playlists" role="group" aria-label="Smart playlists">
-                {smartPlaylists.map((smart) => (
+                <div className="sidebar-section__actions">
                   <button
-                    className={`sidebar-nav__item sidebar-nav__playlist${!showProfile && !showMessages && activeCollection === `${smartCollectionPrefix}${smart.id}` ? ' sidebar-nav__item--active' : ''}`}
-                    key={smart.id}
-                    onClick={() => selectCollection(`${smartCollectionPrefix}${smart.id}`)}
-                    title={smart.description}
+                    className="icon-button sidebar-section__action"
                     type="button"
+                    aria-label={smartPlaylistsHidden ? 'Show smart playlists' : 'Hide smart playlists'}
+                    aria-expanded={!smartPlaylistsHidden}
+                    title={smartPlaylistsHidden ? 'Show smart playlists' : 'Hide smart playlists'}
+                    onClick={() => setSmartPlaylistsHidden((hidden) => !hidden)}
                   >
-                    <span className="playlist-badge" aria-hidden="true">
-                      <Icon name={smartPlaylistIcon(smart.custom ? 'custom' : smart.id)} size={14} />
-                    </span>
-                    <span>{smart.name}</span>
-                    <span className="nav-count">{smart.songCount}</span>
+                    <Icon name={smartPlaylistsHidden ? 'chevronDown' : 'chevronUp'} size={14} />
                   </button>
-                ))}
+                  <button
+                    className="icon-button sidebar-section__action"
+                    type="button"
+                    aria-label="New smart playlist"
+                    title="New smart playlist"
+                    onClick={() => setSmartEditor({ summary: null })}
+                  >
+                    <Icon name="plus" size={13} />
+                  </button>
+                </div>
               </div>
+              {!smartPlaylistsHidden && (
+                <div className="sidebar-playlists" role="group" aria-label="Smart playlists">
+                  {smartPlaylists.map((smart) => (
+                    <button
+                      className={`sidebar-nav__item sidebar-nav__playlist${!showProfile && !showMessages && activeCollection === `${smartCollectionPrefix}${smart.id}` ? ' sidebar-nav__item--active' : ''}`}
+                      key={smart.id}
+                      onClick={() => selectCollection(`${smartCollectionPrefix}${smart.id}`)}
+                      title={smart.description}
+                      type="button"
+                    >
+                      <span className="playlist-badge" aria-hidden="true">
+                        <Icon name={smartPlaylistIcon(smart.custom ? 'custom' : smart.id)} size={14} />
+                      </span>
+                      <span>{smart.name}</span>
+                      <span className="nav-count">{smart.songCount}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -6583,6 +6631,7 @@ function LibraryScreen({
           accessToken={tokens.accessToken}
           withAccessToken={withAccessToken}
           onClose={() => {
+            pagedArtistRequestSeq.current += 1
             setArtistDialog(null)
             setPagedArtistSongs([])
           }}

@@ -29,7 +29,7 @@ describe('whats new', () => {
 
     expect(screen.getByRole('dialog', { name: 'Fresh in Jesty' })).toBeTruthy()
     expect(screen.getByText('v1.0.5')).toBeTruthy()
-    expect(screen.getByText('Big libraries stay light')).toBeTruthy()
+    expect(screen.getByText('Accent-free search everywhere')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Start listening' }))
     expect(onClose).toHaveBeenCalledTimes(1)
   })

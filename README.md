@@ -95,13 +95,16 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 
 - **Library & streaming** — scans a folder, edits metadata, serves range streams
   through short-lived, song-scoped playback tickets; large libraries above a
-  configurable threshold switch to server-side paged browsing and search, so
-  tens of thousands of songs stay fast and light on every client.
+  configurable threshold switch to server-side paged browsing and search with
+  accent-insensitive matching, so tens of thousands of songs stay fast and light
+  on every client.
 - **Playlists & collections** — personal and shared playlists with members,
   visibility and covers, liked songs, 1–5 star ratings, computed smart playlists
   (Recently added, Recently played, On repeat, Forgotten favourites, Top rated,
   Never played) and your own smart playlists defined by live rules over genres,
-  languages, artists, years, ratings and liked or unplayed songs.
+  languages, artists, years, ratings and liked or unplayed songs. On web and
+  desktop, the sidebar's smart-playlist list can be collapsed from the arrow
+  next to the plus and remembers the choice.
 - **Recommendations** — a self-explaining hybrid recommender with reasons,
   content-aware cold start, Home filters, mood controls, recommendation feedback,
   artist blocking, Daily mixes, a first-run taste picker (genres, languages and

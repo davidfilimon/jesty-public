@@ -82,6 +82,51 @@ public sealed class LibraryQueryServiceTests
     }
 
     [Fact]
+    public async Task QuerySearchFoldsDiacriticsAndIgnoresTheLibraryRootPath()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Acasă", "Smiley", "Album Acasă", 1, folder: "Rock"),
+            Song("Morning", "Artist B", "Morning", 2, folder: "Jazz"));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database, "/music");
+
+        var diacritics = await service.QueryAsync(new LibrarySongsQuery(Search: "acasa"));
+        Assert.Equal(["Acasă"], diacritics.Songs.Select(song => song.Title).ToArray());
+
+        var rootName = await service.QueryAsync(new LibrarySongsQuery(Search: "music"));
+        Assert.Equal(0, rootName.Total);
+
+        var folder = await service.QueryAsync(new LibrarySongsQuery(Search: "rock"));
+        Assert.Equal(["Acasă"], folder.Songs.Select(song => song.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task QueryArtistFilterMatchesLeadCreditsAndFoldsDiacritics()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Lead", "City Lights", "Album", 1),
+            Song("Feature", "City Lights feat. Soft Circuits", "Album", 2),
+            Song("Comma", "City Lights, Soft Circuits", "Album", 3),
+            Song("Guest only", "Soft Circuits feat. City Lights", "Album", 4),
+            Song("Different", "City Lights Tribute", "Album", 5),
+            Song("Accent", "Acasă", "Album", 6));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var lead = await service.QueryAsync(new LibrarySongsQuery(Artist: "city lights"));
+        Assert.Equal(
+            ["Comma", "Feature", "Lead"],
+            lead.Songs.Select(song => song.Title).ToArray());
+
+        var accent = await service.QueryAsync(new LibrarySongsQuery(Artist: "acasa"));
+        Assert.Equal(["Accent"], accent.Songs.Select(song => song.Title).ToArray());
+    }
+
+    [Fact]
     public async Task QueryLikedPagesAndSearchesTheListenersLikes()
     {
         await using var database = CreateDatabase();

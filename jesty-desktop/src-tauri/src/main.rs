@@ -351,7 +351,9 @@ pub(crate) fn media_request_allowed(request: &tiny_http::Request) -> bool {
     if let Some(value) = origin {
         let loopback = value.starts_with("http://127.0.0.1:")
             || value.starts_with("http://localhost:")
-            || value == "tauri://localhost";
+            || value == "tauri://localhost"
+            || value == "http://tauri.localhost"
+            || value == "https://tauri.localhost";
         if !loopback {
             return false;
         }

@@ -520,6 +520,17 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode([UserSearchResult].self, from: data)
     }
 
+    func searchArtists(query: String, limit: Int = 8, token: String) async throws -> [ArtistSearchResult] {
+        var components = URLComponents(string: "/api/artists/search")!
+        components.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        let path = components.string ?? "/api/artists/search"
+        let data = try await send(path, token: token)
+        return try JestyJSON.decoder.decode([ArtistSearchResult].self, from: data)
+    }
+
     func home(token: String, filters: HomeFilters = HomeFilters(), refresh: String? = nil) async throws -> HomeData {
         var query: [String] = []
         if filters.preset != .forYou {

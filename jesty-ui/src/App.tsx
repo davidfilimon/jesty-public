@@ -52,6 +52,7 @@ import {
   registerAccount,
   removePlaylistMember,
   scanSongsIfNeeded,
+  searchArtists,
   searchUsers,
   sendPresence,
   sendRecommendationFeedback,
@@ -66,6 +67,7 @@ import {
   unlikeSong,
   type AuthTokens,
   type AccountProfile,
+  type ArtistSearchResult,
   type AudioAnalysisStatus,
   type CollectionCoverScope,
   type DeviceCommand,
@@ -1752,6 +1754,7 @@ function LibraryScreen({
     && (sidebarMode === 'rail' || (sidebarMode === 'auto' && narrowWindow))
   const [selectedUser, setSelectedUser] = useState<{ userId: string; username: string } | null>(null)
   const [accountResults, setAccountResults] = useState<UserSearchResult[]>([])
+  const [artistResults, setArtistResults] = useState<ArtistSearchResult[]>([])
   const [accountSearchError, setAccountSearchError] = useState('')
   const [accountResultsOpen, setAccountResultsOpen] = useState(false)
   const accountSearchSeq = useRef(0)
@@ -2100,23 +2103,71 @@ function LibraryScreen({
   const collectionCoverInputRef = useRef<HTMLInputElement>(null)
   const deferredQuery = useDeferredValue(query)
 
-  // Accounts are searched separately from the song filter; the two-letter floor
-  // keeps a single keystroke from asking the server for everybody.
+  // Accounts and artists are searched separately from the song filter; accounts
+  // always come first when names overlap. The two-letter floor keeps a single
+  // keystroke from asking the server for everybody.
   useEffect(() => {
     const term = query.trim()
     const sequence = accountSearchSeq.current + 1
     accountSearchSeq.current = sequence
-    if (term.length < 2 || offlineMode) return
+    if (term.length < 2) {
+      setAccountResults([])
+      setArtistResults([])
+      setAccountSearchError('')
+      return
+    }
+
+    const searchArtistsLocally = (needle: string): ArtistSearchResult[] => {
+      const normalized = needle
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+      const grouped = new Map<string, ArtistSearchResult>()
+      for (const song of songsRef.current) {
+        const lead = primaryArtist(song.artist)
+        if (!lead) continue
+        const key = lead
+          .normalize('NFKD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+        if (!key.includes(normalized)) continue
+        const existing = grouped.get(key)
+        if (existing) {
+          existing.songCount += 1
+          if (!existing.coverSongId && song.id) existing.coverSongId = song.id
+        } else {
+          grouped.set(key, { name: lead, songCount: 1, coverSongId: song.id })
+        }
+      }
+      return [...grouped.entries()]
+        .sort(([keyA, a], [keyB, b]) => {
+          const rankA = keyA === normalized ? 0 : keyA.startsWith(normalized) ? 1 : 2
+          const rankB = keyB === normalized ? 0 : keyB.startsWith(normalized) ? 1 : 2
+          return rankA - rankB || b.songCount - a.songCount || a.name.localeCompare(b.name)
+        })
+        .slice(0, 8)
+        .map(([, entry]) => entry)
+    }
+
+    if (offlineMode) {
+      setAccountResults([])
+      setAccountSearchError('')
+      setArtistResults(searchArtistsLocally(term))
+      return
+    }
 
     const timer = window.setTimeout(() => {
-      withAccessToken((accessToken) => searchUsers(accessToken, term))
-        .then((results) => {
-          if (accountSearchSeq.current !== sequence) return
-          setAccountResults(Array.isArray(results) ? results : [])
+      void Promise.allSettled([
+        withAccessToken((accessToken) => searchUsers(accessToken, term)),
+        withAccessToken((accessToken) => searchArtists(accessToken, term)),
+      ]).then(([usersOutcome, artistsOutcome]) => {
+        if (accountSearchSeq.current !== sequence) return
+
+        if (usersOutcome.status === 'fulfilled') {
+          setAccountResults(Array.isArray(usersOutcome.value) ? usersOutcome.value : [])
           setAccountSearchError('')
-        })
-        .catch((caught: unknown) => {
-          if (accountSearchSeq.current !== sequence) return
+        } else {
+          const caught: unknown = usersOutcome.reason
           setAccountResults([])
           setAccountSearchError(
             caught instanceof ApiError && caught.status === 404
@@ -2125,7 +2176,14 @@ function LibraryScreen({
                 ? caught.message
                 : 'Could not search accounts.',
           )
-        })
+        }
+
+        if (artistsOutcome.status === 'fulfilled' && Array.isArray(artistsOutcome.value)) {
+          setArtistResults(artistsOutcome.value)
+        } else {
+          setArtistResults(searchArtistsLocally(term))
+        }
+      })
     }, 250)
 
     return () => window.clearTimeout(timer)
@@ -2387,7 +2445,7 @@ function LibraryScreen({
     desktopShell,
   )
   // Keeps the desktop shell's native global shortcuts in sync with the saved bindings.
-  useKeybindSettings()
+  useKeybindSettings({ resumeOnMount: true })
   const gainFactor = playbackSettings.normalizeLoudness
     && typeof playbackGainDb === 'number'
     && playbackGainDb !== 0
@@ -4354,6 +4412,7 @@ function LibraryScreen({
     setQuery('')
     setPage(1)
     setAccountResults([])
+    setArtistResults([])
     setAccountSearchError('')
     setAccountResultsOpen(false)
   }
@@ -4361,9 +4420,19 @@ function LibraryScreen({
   function openSearchAccount(account: UserSearchResult) {
     setAccountResultsOpen(false)
     setAccountResults([])
+    setArtistResults([])
     setQuery('')
     setPage(1)
     setSelectedUser({ userId: account.userId, username: account.username })
+  }
+
+  function openSearchArtist(artist: ArtistSearchResult) {
+    setAccountResultsOpen(false)
+    setAccountResults([])
+    setArtistResults([])
+    setQuery('')
+    setPage(1)
+    openArtist(artist.name)
   }
 
   function selectCollection(collection: string) {
@@ -5019,11 +5088,11 @@ function LibraryScreen({
                 </label>
                 {accountResultsOpen
                   && query.trim().length >= 2
-                  && (accountResults.length > 0 || accountSearchError) && (
+                  && (accountResults.length > 0 || artistResults.length > 0 || accountSearchError) && (
                   <div
                     className="search-accounts"
                     role="listbox"
-                    aria-label="Accounts"
+                    aria-label="Accounts and artists"
                     onMouseDown={(event) => event.preventDefault()}
                   >
                     {accountResults.length > 0 && (
@@ -5058,6 +5127,29 @@ function LibraryScreen({
                             aria-label="Online"
                           />
                         )}
+                      </button>
+                    ))}
+                    {artistResults.length > 0 && (
+                      <p className="search-accounts__title">Artists</p>
+                    )}
+                    {artistResults.map((artist) => (
+                      <button
+                        key={artist.name}
+                        className="search-account"
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        onClick={() => openSearchArtist(artist)}
+                      >
+                        <span className="search-artist__art" aria-hidden="true">
+                          <Icon name="music" size={14} />
+                        </span>
+                        <span className="search-account__text">
+                          <span className="search-account__name">{artist.name}</span>
+                          <span className="search-account__meta">
+                            Artist · {artist.songCount} {artist.songCount === 1 ? 'song' : 'songs'}
+                          </span>
+                        </span>
                       </button>
                     ))}
                     {accountSearchError && (
@@ -5408,6 +5500,31 @@ function LibraryScreen({
                               <span className="search-account__name">{account.username}</span>
                               <span className="search-account__meta">
                                 {account.role === 'admin' ? 'Administrator' : 'Account'}
+                              </span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {artistResults.length > 0 && (
+                    <section className="mobile-search-group" aria-label="Artists">
+                      <p className="mobile-search-group__title">Artists</p>
+                      <div className="mobile-search-accounts">
+                        {artistResults.map((artist) => (
+                          <button
+                            key={artist.name}
+                            className="search-account"
+                            type="button"
+                            onClick={() => openSearchArtist(artist)}
+                          >
+                            <span className="search-artist__art" aria-hidden="true">
+                              <Icon name="music" size={14} />
+                            </span>
+                            <span className="search-account__text">
+                              <span className="search-account__name">{artist.name}</span>
+                              <span className="search-account__meta">
+                                Artist · {artist.songCount} {artist.songCount === 1 ? 'song' : 'songs'}
                               </span>
                             </span>
                           </button>

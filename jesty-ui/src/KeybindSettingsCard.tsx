@@ -7,6 +7,7 @@ import {
   recordableKeyCode,
   setDesktopKeybindsSuspended,
   useKeybindSettings,
+  useKeybindSyncStatus,
   type KeybindAction,
 } from './keybinds'
 
@@ -17,8 +18,15 @@ import {
  */
 export function KeybindSettingsCard() {
   const [settings, update] = useKeybindSettings()
+  const syncStatus = useKeybindSyncStatus()
   const [recording, setRecording] = useState<KeybindAction | null>(null)
   const [error, setError] = useState('')
+  const syncErrorsByAction = new Map(
+    (syncStatus?.errors ?? [])
+      .filter((item): item is { action: KeybindAction; error: string } => Boolean(item.action))
+      .map((item) => [item.action, item.error]),
+  )
+  const generalSyncErrors = (syncStatus?.errors ?? []).filter((item) => !item.action)
 
   useEffect(() => {
     if (!recording) return
@@ -105,11 +113,19 @@ export function KeybindSettingsCard() {
       <div className="keybind-list">
         {keybindActions.map((action) => {
           const active = recording === action.id
+          const actionError = syncErrorsByAction.get(action.id)
           return (
             <div className="keybind-row" key={action.id}>
-              <span className="keybind-row__label">{action.label}</span>
+              <div className="keybind-row__meta">
+                <span className="keybind-row__label">{action.label}</span>
+                {actionError && (
+                  <span className="keybind-row__error" role="status">
+                    Could not register globally: {actionError}
+                  </span>
+                )}
+              </div>
               <button
-                className={`keybind-key${active ? ' keybind-key--recording' : ''}`}
+                className={`keybind-key${active ? ' keybind-key--recording' : ''}${actionError ? ' keybind-key--error' : ''}`}
                 type="button"
                 aria-label={`Change shortcut for ${action.label}`}
                 aria-pressed={active}
@@ -130,6 +146,9 @@ export function KeybindSettingsCard() {
         </p>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
+      {generalSyncErrors.map((item, index) => (
+        <p className="form-error" key={index} role="status">{item.error}</p>
+      ))}
       <div className="keybind-settings__footer">
         <button
           className="dialog-secondary"

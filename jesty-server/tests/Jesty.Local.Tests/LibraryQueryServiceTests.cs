@@ -127,6 +127,31 @@ public sealed class LibraryQueryServiceTests
     }
 
     [Fact]
+    public async Task SearchArtistsGroupsLeadCreditsFoldsDiacriticsAndRanksExactFirst()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Track 1", "Smiley", "Album 1", 1),
+            Song("Track 2", "Smiley feat. Alex Velea", "Album 2", 2),
+            Song("Track 3", "Smiley, Connect-R", "Album 3", 3),
+            Song("Track 4", "Smiley Band", "Album 4", 4),
+            Song("Track 5", "Other feat. Smiley", "Album 5", 5),
+            Song("Track 6", "Ștefan Bănică", "Album 6", 6));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var smiley = await service.SearchArtistsAsync("smiley");
+        Assert.Equal(["Smiley", "Smiley Band"], smiley.Select(artist => artist.Name).ToArray());
+        Assert.Equal(3, smiley[0].SongCount);
+        Assert.NotNull(smiley[0].CoverSongId);
+
+        var diacritics = await service.SearchArtistsAsync("stefan");
+        Assert.Equal(["Ștefan Bănică"], diacritics.Select(artist => artist.Name).ToArray());
+        Assert.Empty(await service.SearchArtistsAsync("s"));
+    }
+
+    [Fact]
     public async Task QueryLikedPagesAndSearchesTheListenersLikes()
     {
         await using var database = CreateDatabase();

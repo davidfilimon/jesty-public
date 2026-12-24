@@ -63,6 +63,7 @@ import {
   markReleaseSeen,
   refreshTokens,
   registerAccount,
+  searchArtists,
   searchRadioStations,
   searchUsers,
   recordPlay,
@@ -246,8 +247,17 @@ vi.mock('./api', async (importOriginal) => {
     requestPartySong: vi.fn(),
     refreshTokens: vi.fn(),
     registerAccount: vi.fn(),
+    scanLibrary: vi.fn().mockResolvedValue({
+      discoveredCount: 0,
+      addedCount: 0,
+      updatedCount: 0,
+      skippedCount: 0,
+      removedCount: 0,
+    }),
     scanSongsIfNeeded: vi.fn(),
+    startAudioAnalysis: vi.fn().mockResolvedValue(null),
     startGenreLookup: vi.fn(),
+    searchArtists: vi.fn().mockResolvedValue([]),
     searchRadioStations: vi.fn(),
     searchUsers: vi.fn(),
     sendPresence: vi.fn(),
@@ -1458,7 +1468,7 @@ describe('Jesty UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open profile' }))
     fireEvent.click(await screen.findByRole('tab', { name: 'Library' }))
-    fireEvent.click(await screen.findByRole('button', { name: 'Fetch metadata' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Update library' }))
 
     await waitFor(() => expect(startGenreLookup).toHaveBeenCalledWith('access-token'))
     expect(await screen.findByText('Looking up genres 0 / 3…')).toBeTruthy()
@@ -5914,6 +5924,42 @@ describe('Jesty UI', () => {
       authTokens.accessToken,
       expect.objectContaining({ q: 'City Lights' }),
     )
+  })
+
+  it('shows matching accounts ahead of matching artists in the search bar and opens the artist dialog', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(searchUsers).mockResolvedValue([
+      {
+        userId: 'user-city',
+        username: 'City Lights',
+        role: 'user',
+        hasAvatar: false,
+        isOnline: true,
+      },
+    ])
+    vi.mocked(searchArtists).mockResolvedValue([
+      {
+        name: 'City Lights',
+        songCount: 4,
+        coverSongId: songs[0].id,
+      },
+    ])
+    render(<App />)
+    openLibrary()
+
+    const searchInput = await screen.findByPlaceholderText(/Search/i)
+    fireEvent.focus(searchInput)
+    fireEvent.change(searchInput, { target: { value: 'City' } })
+
+    const listbox = await screen.findByRole('listbox', { name: 'Accounts and artists' })
+    const options = within(listbox).getAllByRole('option')
+    expect(options).toHaveLength(2)
+    expect(options[0].textContent).toContain('Account')
+    expect(options[1].textContent).toContain('Artist · 4 songs')
+
+    fireEvent.click(options[1])
+    expect(await screen.findByRole('dialog', { name: 'City Lights' })).toBeTruthy()
   })
 
   it('drops a synced playlist from the sidebar after it is added', async () => {

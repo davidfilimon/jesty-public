@@ -600,6 +600,14 @@ struct UserSearchResult: Codable, Identifiable, Hashable {
     var id: UUID { userId }
 }
 
+struct ArtistSearchResult: Codable, Identifiable, Hashable {
+    let name: String
+    let songCount: Int
+    let coverSongId: UUID?
+
+    var id: String { name }
+}
+
 struct FavoriteArtist: Codable, Hashable {
     let name: String
     let playCount: Int

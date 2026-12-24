@@ -176,4 +176,40 @@ describe('EqualizerCard', () => {
       preampDb: 0,
     })
   })
+
+  it('drags a band vertically on the equalizer graph and flattens on double-click', () => {
+    writeEqualizerSettings({
+      enabled: true,
+      preset: 'flat',
+      gains: Array(10).fill(0),
+      preampDb: 0,
+    })
+    render(<EqualizerCard />)
+    const canvas = screen.getByTestId('equalizer-graph-canvas')
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 600,
+      height: 216,
+      right: 600,
+      bottom: 216,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // First band center is x = 30 (5% of 600). Top usable edge is y = 22 (+12 dB).
+    fireEvent.pointerDown(canvas, { button: 0, clientX: 30, clientY: 22, pointerId: 1 })
+    expect(readEqualizerSettings().gains[0]).toBe(12)
+    expect(readEqualizerSettings().preset).toBe('custom')
+
+    // Drag down to the bottom usable edge (y = 194 -> -12 dB).
+    fireEvent.pointerMove(canvas, { clientX: 30, clientY: 194, pointerId: 1 })
+    fireEvent.pointerUp(canvas, { clientX: 30, clientY: 194, pointerId: 1 })
+    expect(readEqualizerSettings().gains[0]).toBe(-12)
+
+    // Double-clicking the same band resets it back to 0 dB.
+    fireEvent.doubleClick(canvas, { clientX: 30, clientY: 108 })
+    expect(readEqualizerSettings().gains[0]).toBe(0)
+  })
 })

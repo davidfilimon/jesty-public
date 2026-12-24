@@ -28,6 +28,7 @@ struct LibraryView: View {
     @FocusState private var searchFocused: Bool
     @StateObject private var accountSearch = UserSearchModel()
     @State private var selectedAccount: UserSearchResult?
+    @State private var selectedArtist: ArtistSearchResult?
     @State private var showLikedOnly = false
     @State private var sortField: SortField = .title
     @State private var sortAscending = true
@@ -341,11 +342,20 @@ struct LibraryView: View {
                 await loadAccount()
             }
             .task(id: searchQuery) {
-                await accountSearch.search(query: searchQuery, session: session)
+                await accountSearch.search(
+                    query: searchQuery,
+                    session: session,
+                    fallbackSongs: library.songs
+                )
             }
             .sheet(item: $selectedAccount) { account in
                 PublicProfileSheet(result: account)
                     .environmentObject(session)
+            }
+            .sheet(item: $selectedArtist) { artist in
+                NavigationStack {
+                    ArtistView(artist: artist.name)
+                }
             }
             .sheet(item: $selectedAlbum) { album in
                 AlbumDetailView(album: album)
@@ -504,13 +514,24 @@ struct LibraryView: View {
                             .frame(height: 0.5)
                     }
 
+                    if !accountSearch.artistResults.isEmpty {
+                        ArtistSearchSection(results: accountSearch.artistResults) { artist in
+                            selectArtist(artist)
+                        }
+                        .padding(.vertical, 8)
+
+                        Rectangle()
+                            .fill(Theme.line)
+                            .frame(height: 0.5)
+                    }
+
                     if !library.isPaged && !filteredOnce {
                         ProgressView()
                             .tint(Theme.accent)
                             .frame(maxWidth: .infinity)
                             .padding(.top, 40)
                     } else if visibleSongs.isEmpty {
-                        if accountSearch.results.isEmpty {
+                        if accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
                             Text(showLikedOnly ? "No liked songs yet" : "No matching songs")
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.secondary)
@@ -638,6 +659,12 @@ struct LibraryView: View {
         search = ""
         searchFocused = false
         selectedAccount = account
+    }
+
+    private func selectArtist(_ artist: ArtistSearchResult) {
+        search = ""
+        searchFocused = false
+        selectedArtist = artist
     }
 
     @ViewBuilder

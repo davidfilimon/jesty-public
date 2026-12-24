@@ -40,9 +40,8 @@ export function AudioAnalysisCard({
   const [analysis, setAnalysis] = useState<AudioAnalysisStatus | null>(null)
   const [genres, setGenres] = useState<GenreLookupStatus | null>(null)
   const [error, setError] = useState('')
-  const [startingAnalysis, setStartingAnalysis] = useState(false)
+  const [startingUpdate, setStartingUpdate] = useState(false)
   const [stoppingAnalysis, setStoppingAnalysis] = useState(false)
-  const [startingGenres, setStartingGenres] = useState(false)
   const [scanBusy, setScanBusy] = useState(false)
   const [scanMessage, setScanMessage] = useState('')
   const [pollKey, setPollKey] = useState(0)
@@ -123,21 +122,6 @@ export function AudioAnalysisCard({
     }
   }, [noteFinished, onAnalysisStatus, onGenreLookupStatus, pollKey, withAccessToken])
 
-  async function startAnalysis() {
-    setStartingAnalysis(true)
-    setError('')
-    try {
-      const next = await withAccessToken((token) => startAudioAnalysis(token))
-      setAnalysis(next)
-      onAnalysisStatus?.(next)
-      setPollKey((key) => key + 1)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not start the analysis.')
-    } finally {
-      setStartingAnalysis(false)
-    }
-  }
-
   async function stopAnalysis() {
     setStoppingAnalysis(true)
     setError('')
@@ -153,41 +137,66 @@ export function AudioAnalysisCard({
     }
   }
 
-  async function startGenres() {
-    setStartingGenres(true)
-    setError('')
-    try {
-      const next = await withAccessToken((token) => startGenreLookup(token))
-      setGenres(next)
-      onGenreLookupStatus?.(next)
-      setPollKey((key) => key + 1)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not start the genre lookup.')
-    } finally {
-      setStartingGenres(false)
-    }
-  }
-
-  async function rescan() {
+  async function updateLibrary() {
+    setStartingUpdate(true)
     setScanBusy(true)
     setScanMessage('')
     setError('')
+    const errors: string[] = []
     try {
       const result = await withAccessToken((token) => scanLibrary(token))
-      setScanMessage(
-        `Scan finished: ${result.addedCount} new, ${result.updatedCount} updated.`,
-      )
+      if (result) {
+        setScanMessage(
+          `Scan finished: ${result.addedCount} new, ${result.updatedCount} updated.`,
+        )
+      }
       onRefresh?.()
       onLibraryChanged?.()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not rescan the library.')
+      errors.push(caught instanceof Error ? caught.message : 'Could not rescan the library.')
     } finally {
       setScanBusy(false)
     }
+
+    const [genreResult, analysisResult] = await Promise.allSettled([
+      genres?.running
+        ? Promise.resolve(genres)
+        : withAccessToken((token) => startGenreLookup(token)),
+      analysis?.running
+        ? Promise.resolve(analysis)
+        : withAccessToken((token) => startAudioAnalysis(token)),
+    ])
+
+    if (genreResult.status === 'fulfilled' && genreResult.value) {
+      setGenres(genreResult.value)
+      onGenreLookupStatus?.(genreResult.value)
+    } else if (genreResult.status === 'rejected') {
+      errors.push(
+        genreResult.reason instanceof Error
+          ? genreResult.reason.message
+          : 'Could not start the genre lookup.',
+      )
+    }
+
+    if (analysisResult.status === 'fulfilled' && analysisResult.value) {
+      setAnalysis(analysisResult.value)
+      onAnalysisStatus?.(analysisResult.value)
+    } else if (analysisResult.status === 'rejected') {
+      errors.push(
+        analysisResult.reason instanceof Error
+          ? analysisResult.reason.message
+          : 'Could not start the analysis.',
+      )
+    }
+
+    if (errors.length > 0) setError(errors[0])
+    setPollKey((key) => key + 1)
+    setStartingUpdate(false)
   }
 
   const analysisRunning = analysis?.running ?? false
   const genresRunning = genres?.running ?? false
+  const anyRunning = scanBusy || genresRunning || analysisRunning
   const analysisProgress = progressOf(analysis)
   const genresProgress = progressOf(genres)
 
@@ -196,41 +205,42 @@ export function AudioAnalysisCard({
       <div>
         <h2 id="audio-analysis-heading">Library tools</h2>
         <p>
-          Re-read tags, tidy imported titles, fill in missing genres and albums, or
-          analyse the audio itself for tempo, energy and mood. Tracks found in a
-          playlist folder are moved into their album folder. Analysis covers every
-          track, even the ones without tags.
+          Rescans tags and folders on disk, fills in missing genres, album names and
+          covers through Deezer, and analyses audio for tempo, energy and mood in
+          one step.
         </p>
       </div>
       <div className="library-tools-row">
         <div className="library-tools-row__text">
-          <strong>Tags</strong>
-          <span>Reads the embedded genre and year for every file on disk.</span>
+          <strong>Update library</strong>
+          <span>Runs tag rescan, metadata lookup, and audio analysis together.</span>
         </div>
-        <button
-          className="primary-button"
-          type="button"
-          disabled={scanBusy}
-          onClick={() => void rescan()}
-        >
-          {scanBusy ? 'Scanning…' : 'Rescan library'}
-        </button>
+        <div className="profile-form__actions">
+          <button
+            className="primary-button"
+            type="button"
+            disabled={startingUpdate || anyRunning}
+            onClick={() => void updateLibrary()}
+          >
+            {scanBusy
+              ? 'Scanning…'
+              : anyRunning
+                ? 'Updating…'
+                : 'Update library'}
+          </button>
+          {analysisRunning && (
+            <button
+              className="danger-button"
+              type="button"
+              disabled={stoppingAnalysis}
+              onClick={() => void stopAnalysis()}
+            >
+              {stoppingAnalysis ? 'Stopping…' : 'Stop analysis'}
+            </button>
+          )}
+        </div>
       </div>
       {scanMessage && <p className="library-tools-row__message" role="status">{scanMessage}</p>}
-      <div className="library-tools-row">
-        <div className="library-tools-row__text">
-          <strong>Genres & albums</strong>
-          <span>Fills missing genres and fixes album names and covers, through Deezer.</span>
-        </div>
-        <button
-          className="primary-button"
-          type="button"
-          disabled={startingGenres || genresRunning}
-          onClick={() => void startGenres()}
-        >
-          {genresRunning ? 'Fetching…' : genres ? 'Fetch metadata again' : 'Fetch metadata'}
-        </button>
-      </div>
       {genres && (
         <div className="audio-analysis-card__status">
           <strong>
@@ -253,22 +263,6 @@ export function AudioAnalysisCard({
           )}
         </div>
       )}
-      <div className="library-tools-row">
-        <div className="library-tools-row__text">
-          <strong>Audio features</strong>
-          <span>Adds the Calm ↔ Intense and Dark ↔ Bright controls to Home.</span>
-        </div>
-        <button
-          className={analysisRunning ? 'danger-button' : 'primary-button'}
-          type="button"
-          disabled={analysisRunning ? stoppingAnalysis : startingAnalysis}
-          onClick={() => void (analysisRunning ? stopAnalysis() : startAnalysis())}
-        >
-          {analysisRunning
-            ? stoppingAnalysis ? 'Stopping…' : 'Stop analysis'
-            : analysis ? 'Analyze again' : 'Analyze audio'}
-        </button>
-      </div>
       <div className="audio-analysis-card__body">
         {analysis && (
           <div className="audio-analysis-card__status">

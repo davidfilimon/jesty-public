@@ -184,9 +184,7 @@ struct ProfileView: View {
                 divider
                 librarySection
                 divider
-                genreSection
-                divider
-                analysisSection
+                libraryToolsSection
             }
         case .server:
             if isAdmin {
@@ -410,12 +408,19 @@ struct ProfileView: View {
         }
     }
 
-    private var genreSection: some View {
-        JestySection("Genres & albums") {
+    private var libraryToolsSection: some View {
+        let anyRunning = scanBusy || metadata.starting || metadata.isRunning || analysisBusy || analysis?.running == true
+        return JestySection("Library tools") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Looks up missing genres, fixes album names, covers and folders, and tidies song titles, using Deezer's public catalogue.")
+                Text("Rescans tags and folders on disk, fills in missing genres, album names and covers through Deezer, and analyses audio for tempo, energy and mood in one step.")
                     .font(.caption)
                     .foregroundStyle(Theme.secondary)
+
+                if let scanMessage {
+                    Text(scanMessage)
+                        .font(.caption)
+                        .foregroundStyle(Theme.accent)
+                }
 
                 if let genreLookup = metadata.status {
                     Text(
@@ -441,27 +446,6 @@ struct ProfileView: View {
                         .foregroundStyle(.red)
                 }
 
-                JestyPillButton(
-                    title: metadata.isRunning ? "Fetching…" : "Fetch metadata",
-                    systemImage: "tag",
-                    kind: .secondary,
-                    busy: metadata.starting || metadata.isRunning,
-                    disabled: metadata.starting || metadata.isRunning
-                ) {
-                    Task { await metadata.startLookup() }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var analysisSection: some View {
-        JestySection("Audio analysis") {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Reads tempo, energy and mood from the audio files, so the Home mood controls work even for tracks without genre or year tags.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.secondary)
-
                 if let analysis {
                     Text(
                         analysis.running
@@ -486,32 +470,14 @@ struct ProfileView: View {
                         .foregroundStyle(.red)
                 }
 
-                if let scanMessage {
-                    Text(scanMessage)
-                        .font(.caption)
-                        .foregroundStyle(Theme.accent)
-                }
-
-                HStack(spacing: 10) {
-                    JestyPillButton(
-                        title: scanBusy ? "Scanning…" : "Rescan metadata",
-                        systemImage: "arrow.clockwise",
-                        kind: .secondary,
-                        busy: scanBusy,
-                        disabled: scanBusy
-                    ) {
-                        Task { await rescanLibrary() }
-                    }
-
-                    JestyPillButton(
-                        title: analysis?.running == true ? "Analyzing…" : "Analyze audio",
-                        systemImage: "waveform",
-                        kind: .secondary,
-                        busy: analysisBusy || analysis?.running == true,
-                        disabled: analysisBusy || analysis?.running == true
-                    ) {
-                        Task { await startAnalysis() }
-                    }
+                JestyPillButton(
+                    title: scanBusy ? "Scanning…" : (anyRunning ? "Updating…" : "Update library"),
+                    systemImage: "arrow.clockwise",
+                    kind: .primary,
+                    busy: anyRunning,
+                    disabled: anyRunning
+                ) {
+                    Task { await updateLibraryAll() }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -529,6 +495,16 @@ struct ProfileView: View {
                     break
                 }
             }
+        }
+    }
+
+    private func updateLibraryAll() async {
+        await rescanLibrary()
+        if !metadata.isRunning {
+            await metadata.startLookup()
+        }
+        if analysis?.running != true {
+            await startAnalysis()
         }
     }
 

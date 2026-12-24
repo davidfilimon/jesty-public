@@ -1,10 +1,17 @@
-import { useMemo, useState, type CSSProperties, type FormEvent } from 'react'
+import {
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { Select } from './Select'
 import {
   EQ_BANDS,
   EQ_GAIN_LIMIT,
   EQ_PREAMP_MIN,
-  bandFillPercent,
   equalizerPresetById,
   equalizerPresets,
   formatEqualizerGain,
@@ -37,11 +44,52 @@ const headphoneTypeLabels: Record<HeadphoneType, string> = {
   earbud: 'Earbud',
 }
 
-function sliderStyle(start: number, end: number): CSSProperties {
-  return {
-    '--eq-start': `${start}%`,
-    '--eq-end': `${end}%`,
-  } as CSSProperties
+const GRAPH_WIDTH = 600
+const GRAPH_HEIGHT = 216
+const GRAPH_PAD_X = 30
+const GRAPH_PAD_Y = 22
+const GRAPH_GRID_DB = [EQ_GAIN_LIMIT, EQ_GAIN_LIMIT / 2, 0, -EQ_GAIN_LIMIT / 2, -EQ_GAIN_LIMIT]
+
+function bandX(index: number): number {
+  const count = EQ_BANDS.length
+  if (count <= 1) return GRAPH_WIDTH / 2
+  return GRAPH_PAD_X + (index / (count - 1)) * (GRAPH_WIDTH - GRAPH_PAD_X * 2)
+}
+
+function gainToY(gain: number): number {
+  const clamped = Math.max(-EQ_GAIN_LIMIT, Math.min(EQ_GAIN_LIMIT, gain))
+  const ratio = (EQ_GAIN_LIMIT - clamped) / (EQ_GAIN_LIMIT * 2)
+  return GRAPH_PAD_Y + ratio * (GRAPH_HEIGHT - GRAPH_PAD_Y * 2)
+}
+
+function yRatioToGain(ratio: number): number {
+  const clamped = Math.max(0, Math.min(1, ratio))
+  const raw = EQ_GAIN_LIMIT - clamped * EQ_GAIN_LIMIT * 2
+  const snapped = Math.round(raw * 2) / 2
+  return Math.max(-EQ_GAIN_LIMIT, Math.min(EQ_GAIN_LIMIT, Object.is(snapped, -0) ? 0 : snapped))
+}
+
+function buildSmoothCurvePath(points: ReadonlyArray<{ x: number; y: number }>): string {
+  if (points.length === 0) return ''
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`
+  const minY = GRAPH_PAD_Y
+  const maxY = GRAPH_HEIGHT - GRAPH_PAD_Y
+  const clampY = (value: number) => Math.max(minY, Math.min(maxY, value))
+  const parts: string[] = [`M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`]
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[Math.max(0, i - 1)]
+    const p1 = points[i]
+    const p2 = points[i + 1]
+    const p3 = points[Math.min(points.length - 1, i + 2)]
+    const cp1x = p1.x + (p2.x - p0.x) / 6
+    const cp1y = clampY(p1.y + (p2.y - p0.y) / 6)
+    const cp2x = p2.x - (p3.x - p1.x) / 6
+    const cp2y = clampY(p2.y - (p3.y - p1.y) / 6)
+    parts.push(
+      `C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`,
+    )
+  }
+  return parts.join(' ')
 }
 
 export function EqualizerCard() {
@@ -60,6 +108,11 @@ export function EqualizerCard() {
   const [presetFormOpen, setPresetFormOpen] = useState(false)
   const [presetName, setPresetName] = useState('')
   const [presetError, setPresetError] = useState('')
+  const [draggingBand, setDraggingBand] = useState<number | null>(null)
+  const [hoveredBand, setHoveredBand] = useState<number | null>(null)
+  const [focusedBand, setFocusedBand] = useState<number | null>(null)
+  const graphCanvasRef = useRef<HTMLDivElement | null>(null)
+  const gradientId = useId()
 
   const headphoneActive = headphoneSettings.enabled && headphoneProfile !== null
   const enabled = settings.enabled || headphoneActive
@@ -196,6 +249,102 @@ export function EqualizerCard() {
   }
 
   const alreadyFlat = !headphoneActive && settings.preset === 'flat' && settings.preampDb === 0
+
+  const graphPoints = useMemo(
+    () =>
+      EQ_BANDS.map((band) => {
+        const gain = activeGains[band.index] ?? 0
+        return {
+          band,
+          gain,
+          x: bandX(band.index),
+          y: gainToY(gain),
+        }
+      }),
+    [activeGains],
+  )
+  const curvePath = useMemo(() => buildSmoothCurvePath(graphPoints), [graphPoints])
+  const areaPath = useMemo(() => {
+    if (graphPoints.length === 0) return ''
+    const bottomY = GRAPH_HEIGHT - GRAPH_PAD_Y
+    const first = graphPoints[0]
+    const last = graphPoints[graphPoints.length - 1]
+    return `${curvePath} L ${last.x.toFixed(2)} ${bottomY.toFixed(2)} L ${first.x.toFixed(2)} ${bottomY.toFixed(2)} Z`
+  }, [curvePath, graphPoints])
+  const zeroY = gainToY(0)
+  const activeBandIndex = draggingBand ?? hoveredBand ?? focusedBand
+
+  function bandFromClientX(clientX: number, rect: DOMRect): number {
+    if (rect.width <= 0) return 0
+    const padRatio = GRAPH_PAD_X / GRAPH_WIDTH
+    const usableStart = rect.left + rect.width * padRatio
+    const usableWidth = Math.max(1, rect.width * (1 - padRatio * 2))
+    const ratio = Math.max(0, Math.min(1, (clientX - usableStart) / usableWidth))
+    return Math.round(ratio * (EQ_BANDS.length - 1))
+  }
+
+  function gainFromClientY(clientY: number, rect: DOMRect): number {
+    if (rect.height <= 0) return 0
+    const padRatio = GRAPH_PAD_Y / GRAPH_HEIGHT
+    const usableTop = rect.top + rect.height * padRatio
+    const usableHeight = Math.max(1, rect.height * (1 - padRatio * 2))
+    return yRatioToGain((clientY - usableTop) / usableHeight)
+  }
+
+  function onGraphPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (controlsDisabled || event.button !== 0) return
+    const rect = graphCanvasRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const index = bandFromClientX(event.clientX, rect)
+    setDraggingBand(index)
+    setHoveredBand(index)
+    changeBand(index, gainFromClientY(event.clientY, rect))
+    if (typeof event.currentTarget.setPointerCapture === 'function') {
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // Synthetic pointer events in tests may not have an active pointer id.
+      }
+    }
+  }
+
+  function onGraphPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const rect = graphCanvasRef.current?.getBoundingClientRect()
+    if (!rect) return
+    if (draggingBand !== null) {
+      if (controlsDisabled) {
+        setDraggingBand(null)
+        return
+      }
+      changeBand(draggingBand, gainFromClientY(event.clientY, rect))
+      return
+    }
+    if (!controlsDisabled) {
+      setHoveredBand(bandFromClientX(event.clientX, rect))
+    }
+  }
+
+  function endGraphDrag(event: ReactPointerEvent<HTMLDivElement>) {
+    if (draggingBand === null) return
+    setDraggingBand(null)
+    if (typeof event.currentTarget.releasePointerCapture === 'function') {
+      try {
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId)
+        }
+      } catch {
+        // Ignore release errors when capture was not active.
+      }
+    }
+  }
+
+  function onGraphDoubleClick(event: React.MouseEvent<HTMLDivElement>) {
+    if (controlsDisabled) return
+    const rect = graphCanvasRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const index = bandFromClientX(event.clientX, rect)
+    changeBand(index, 0)
+  }
 
   return (
     <section
@@ -389,36 +538,148 @@ export function EqualizerCard() {
           </div>
         </div>
 
-        <div className="equalizer-bands" role="group" aria-label="Equalizer bands">
-          {EQ_BANDS.map((band) => {
-            const gain = activeGains[band.index] ?? 0
-            const fill = bandFillPercent(gain)
-            return (
-              <div
-                className={`equalizer-band${controlsDisabled ? ' equalizer-band--disabled' : ''}`}
-                key={band.frequency}
+        <div
+          className={`equalizer-graph${controlsDisabled ? ' equalizer-graph--disabled' : ''}${draggingBand !== null ? ' equalizer-graph--dragging' : ''}`}
+          role="group"
+          aria-label="Equalizer bands"
+        >
+          <div className="equalizer-graph__stage">
+            <div className="equalizer-graph__axis" aria-hidden="true">
+              <span>+{EQ_GAIN_LIMIT} dB</span>
+              <span>0 dB</span>
+              <span>-{EQ_GAIN_LIMIT} dB</span>
+            </div>
+
+            <div
+              className="equalizer-graph__canvas"
+              data-testid="equalizer-graph-canvas"
+              onDoubleClick={onGraphDoubleClick}
+              onPointerCancel={endGraphDrag}
+              onPointerDown={onGraphPointerDown}
+              onPointerLeave={() => {
+                if (draggingBand === null) setHoveredBand(null)
+              }}
+              onPointerMove={onGraphPointerMove}
+              onPointerUp={endGraphDrag}
+              ref={graphCanvasRef}
+            >
+              <svg
+                aria-hidden="true"
+                className="equalizer-graph__svg"
+                preserveAspectRatio="none"
+                viewBox={`0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`}
               >
-                <label htmlFor={`equalizer-band-${band.index}`}>
-                  <span className="equalizer-band__name">{band.label}</span>
-                  <span className="equalizer-band__frequency">{band.frequencyLabel}</span>
-                </label>
-                <input
-                  aria-valuetext={formatEqualizerGain(gain)}
-                  className="equalizer-band__slider"
-                  disabled={controlsDisabled}
-                  id={`equalizer-band-${band.index}`}
-                  max={EQ_GAIN_LIMIT}
-                  min={-EQ_GAIN_LIMIT}
-                  onChange={(event) => changeBand(band.index, Number(event.target.value))}
-                  step="0.5"
-                  style={sliderStyle(fill.start, fill.end)}
-                  type="range"
-                  value={gain}
-                />
-                <span className="equalizer-band__value">{formatEqualizerGain(gain)}</span>
+                <defs>
+                  <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
+                    <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.34" />
+                    <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+                  </linearGradient>
+                </defs>
+
+                {GRAPH_GRID_DB.map((db) => {
+                  const y = gainToY(db)
+                  const isZero = db === 0
+                  return (
+                    <line
+                      className={isZero ? 'equalizer-graph__zero' : 'equalizer-graph__grid'}
+                      key={db}
+                      x1={GRAPH_PAD_X}
+                      x2={GRAPH_WIDTH - GRAPH_PAD_X}
+                      y1={y}
+                      y2={y}
+                    />
+                  )
+                })}
+
+                {graphPoints.map(({ band, x, y }) => {
+                  const isActive = activeBandIndex === band.index
+                  return (
+                    <g key={band.frequency}>
+                      <line
+                        className={`equalizer-graph__guide${isActive ? ' equalizer-graph__guide--active' : ''}`}
+                        x1={x}
+                        x2={x}
+                        y1={GRAPH_PAD_Y}
+                        y2={GRAPH_HEIGHT - GRAPH_PAD_Y}
+                      />
+                      <line
+                        className="equalizer-graph__stem"
+                        x1={x}
+                        x2={x}
+                        y1={zeroY}
+                        y2={y}
+                      />
+                    </g>
+                  )
+                })}
+
+                <path className="equalizer-graph__area" d={areaPath} fill={`url(#${gradientId})`} />
+                <path className="equalizer-graph__curve" d={curvePath} />
+              </svg>
+
+              {graphPoints.map(({ band, gain, x, y }) => {
+                const isActive = activeBandIndex === band.index
+                const leftPct = (x / GRAPH_WIDTH) * 100
+                const topPct = (y / GRAPH_HEIGHT) * 100
+                return (
+                  <div
+                    className={`equalizer-graph__node${isActive ? ' equalizer-graph__node--active' : ''}`}
+                    key={band.frequency}
+                    style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                  >
+                    {isActive && !controlsDisabled && (
+                      <span className="equalizer-graph__tooltip" aria-hidden="true">
+                        {formatEqualizerGain(gain)}
+                      </span>
+                    )}
+                    <span className="equalizer-graph__dot" aria-hidden="true" />
+                  </div>
+                )
+              })}
+
+              <div className="equalizer-graph__inputs">
+                {EQ_BANDS.map((band) => {
+                  const gain = activeGains[band.index] ?? 0
+                  return (
+                    <div className="equalizer-graph__input-slot" key={band.frequency}>
+                      <label className="sr-only" htmlFor={`equalizer-band-${band.index}`}>
+                        {band.label} ({band.frequencyLabel})
+                      </label>
+                      <input
+                        aria-valuetext={formatEqualizerGain(gain)}
+                        className="equalizer-graph__range"
+                        disabled={controlsDisabled}
+                        id={`equalizer-band-${band.index}`}
+                        max={EQ_GAIN_LIMIT}
+                        min={-EQ_GAIN_LIMIT}
+                        onBlur={() => setFocusedBand((cur) => (cur === band.index ? null : cur))}
+                        onChange={(event) => changeBand(band.index, Number(event.target.value))}
+                        onFocus={() => setFocusedBand(band.index)}
+                        step="0.5"
+                        type="range"
+                        value={gain}
+                      />
+                    </div>
+                  )
+                })}
               </div>
-            )
-          })}
+            </div>
+          </div>
+
+          <div className="equalizer-graph__labels">
+            {graphPoints.map(({ band, gain }) => {
+              const isActive = activeBandIndex === band.index
+              return (
+                <div
+                  className={`equalizer-graph__col${isActive ? ' equalizer-graph__col--active' : ''}`}
+                  key={band.frequency}
+                >
+                  <span className="equalizer-graph__freq">{band.frequencyLabel}</span>
+                  <span className="equalizer-graph__val">{formatEqualizerGain(gain)}</span>
+                </div>
+              )
+            })}
+          </div>
         </div>
 
         <div className="equalizer-card__footer">
@@ -442,7 +703,7 @@ export function EqualizerCard() {
           <span className="equalizer-card__note">
             {headphoneActive
               ? 'Headphone correction replaces the graphic curve while it is enabled.'
-              : 'Adjusting a band switches the preset to Custom.'}
+              : 'Drag points up or down (double-click to flatten a band). Adjusting a band switches the preset to Custom.'}
           </span>
         </div>
 

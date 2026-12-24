@@ -1,22 +1,23 @@
 import SwiftUI
 
-/// Debounced account search shared by the Home and Library search bars. The
-/// caller runs `search(query:session:)` in a `.task(id:)`, so a new keystroke
-/// cancels the previous wait and only the latest answer reaches the UI.
+/// Debounced account and artist search shared by the Home and Library search
+/// bars. Accounts are shown before artists when names overlap.
 @MainActor
 final class UserSearchModel: ObservableObject {
     @Published private(set) var results: [UserSearchResult] = []
+    @Published private(set) var artistResults: [ArtistSearchResult] = []
     @Published private(set) var isLoading = false
 
     private var generation = 0
 
-    func search(query: String, session: Session) async {
+    func search(query: String, session: Session, fallbackSongs: [Song] = []) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         generation += 1
         let current = generation
 
         guard trimmed.count >= 2 else {
             if !results.isEmpty { results = [] }
+            if !artistResults.isEmpty { artistResults = [] }
             if isLoading { isLoading = false }
             return
         }
@@ -26,18 +27,31 @@ final class UserSearchModel: ObservableObject {
         if !isLoading { isLoading = true }
         do {
             try await Task.sleep(for: .milliseconds(250))
-            let found = try await session.authorized { api, token in
+            guard current == generation else { return }
+
+            async let usersTask: [UserSearchResult]? = try? await session.authorized { api, token in
                 try await api.searchUsers(query: trimmed, token: token)
             }
+            async let artistsTask: [ArtistSearchResult]? = try? await session.authorized { api, token in
+                try await api.searchArtists(query: trimmed, token: token)
+            }
+
+            let (foundUsers, foundArtists) = await (usersTask, artistsTask)
             guard current == generation else {
                 return
             }
-            if results != found { results = found }
+
+            let nextUsers = foundUsers ?? []
+            if results != nextUsers { results = nextUsers }
+
+            let nextArtists = foundArtists ?? Self.localArtistMatches(query: trimmed, songs: fallbackSongs)
+            if artistResults != nextArtists { artistResults = nextArtists }
         } catch {
             guard current == generation, !(error is CancellationError) else {
                 return
             }
             if !results.isEmpty { results = [] }
+            if !artistResults.isEmpty { artistResults = [] }
         }
         if current == generation, isLoading {
             isLoading = false
@@ -47,11 +61,44 @@ final class UserSearchModel: ObservableObject {
     func clear() {
         generation += 1
         if !results.isEmpty { results = [] }
+        if !artistResults.isEmpty { artistResults = [] }
         if isLoading { isLoading = false }
+    }
+
+    private static func localArtistMatches(query: String, songs: [Song]) -> [ArtistSearchResult] {
+        let needle = fold(query)
+        guard needle.count >= 2 else { return [] }
+        var grouped: [String: (name: String, count: Int, coverId: UUID?)] = [:]
+        for song in songs {
+            let lead = ArtistMatching.primary(song.artist)
+            guard !lead.isEmpty else { continue }
+            let key = fold(lead)
+            guard key.contains(needle) else { continue }
+            if let existing = grouped[key] {
+                grouped[key] = (existing.name, existing.count + 1, existing.coverId ?? song.id)
+            } else {
+                grouped[key] = (lead, 1, song.id)
+            }
+        }
+        return grouped
+            .sorted { lhs, rhs in
+                let rankL = lhs.key == needle ? 0 : (lhs.key.hasPrefix(needle) ? 1 : 2)
+                let rankR = rhs.key == needle ? 0 : (rhs.key.hasPrefix(needle) ? 1 : 2)
+                if rankL != rankR { return rankL < rankR }
+                if lhs.value.count != rhs.value.count { return lhs.value.count > rhs.value.count }
+                return lhs.value.name.localizedCaseInsensitiveCompare(rhs.value.name) == .orderedAscending
+            }
+            .prefix(8)
+            .map { ArtistSearchResult(name: $0.value.name, songCount: $0.value.count, coverSongId: $0.value.coverId) }
+    }
+
+    private static func fold(_ value: String) -> String {
+        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-/// The account rows shown above the song results in the search screens.
+/// The account rows shown above the artist and song results in the search screens.
 struct AccountSearchSection: View {
     let results: [UserSearchResult]
     let onSelect: (UserSearchResult) -> Void
@@ -97,6 +144,53 @@ struct AccountSearchSection: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open \(account.username)'s profile")
+            }
+        }
+    }
+}
+
+/// Artist matches shown right below accounts (accounts keep priority on ties).
+struct ArtistSearchSection: View {
+    let results: [ArtistSearchResult]
+    let onSelect: (ArtistSearchResult) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Artists")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.muted)
+                .textCase(.uppercase)
+                .padding(.bottom, 4)
+
+            ForEach(results) { artist in
+                Button {
+                    onSelect(artist)
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.accent.opacity(0.14))
+                                .frame(width: 40, height: 40)
+                            Image(systemName: "music.mic")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Theme.accent)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(artist.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            Text("Artist · \(artist.songCount) \(artist.songCount == 1 ? "song" : "songs")")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open artist \(artist.name)")
             }
         }
     }

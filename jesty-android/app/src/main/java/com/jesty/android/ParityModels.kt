@@ -46,6 +46,13 @@ data class UserSearchResult(
 )
 
 @Serializable
+data class ArtistSearchResult(
+    val name: String,
+    val songCount: Int = 0,
+    val coverSongId: String? = null,
+)
+
+@Serializable
 data class MessagePerson(
     val userId: String,
     val username: String = "",

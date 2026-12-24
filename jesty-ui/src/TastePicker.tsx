@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { TasteProfile } from './api'
 import { Icon } from './Icon'
 
@@ -39,6 +40,23 @@ export function TastePickerDialog({
   const [artistQuery, setArtistQuery] = useState('')
   const lastStep = tasteSteps.length - 1
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && onClose && !busy) {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [busy, onClose])
+
   const artistMatches = useMemo(() => {
     const query = artistQuery.trim().toLocaleLowerCase()
     const list = query
@@ -59,9 +77,9 @@ export function TastePickerDialog({
     setter(next)
   }
 
-  return (
+  const content = (
     <div
-      className="dialog-scrim"
+      className="dialog-scrim dialog-scrim--taste"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && onClose && !busy) onClose()
       }}
@@ -264,4 +282,6 @@ export function TastePickerDialog({
       </section>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : content
 }

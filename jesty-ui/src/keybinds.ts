@@ -128,24 +128,86 @@ export function writeKeybindSettings(settings: KeybindSettings): void {
   window.dispatchEvent(new Event(settingsEvent))
 }
 
-async function postKeybindBridge(path: string, body: unknown): Promise<void> {
-  if (!desktopBridgeAvailable()) return
+export interface KeybindSyncError {
+  action?: KeybindAction
+  key?: string
+  error: string
+}
+
+export interface KeybindSyncStatus {
+  backend?: string
+  registered: KeybindAction[]
+  errors: KeybindSyncError[]
+}
+
+const syncStatusEvent = 'jesty-keybinds-status'
+let lastSyncStatus: KeybindSyncStatus | null = null
+
+function publishSyncStatus(status: KeybindSyncStatus | null) {
+  lastSyncStatus = status
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(syncStatusEvent))
+  }
+}
+
+function parseSyncStatus(raw: unknown): KeybindSyncStatus | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as {
+    backend?: unknown
+    registered?: unknown
+    errors?: unknown
+  }
+  const registered = Array.isArray(value.registered)
+    ? value.registered.filter((item): item is KeybindAction => typeof item === 'string')
+    : []
+  const errors: KeybindSyncError[] = Array.isArray(value.errors)
+    ? value.errors
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          ...(typeof item.action === 'string' ? { action: item.action as KeybindAction } : {}),
+          ...(typeof item.key === 'string' ? { key: item.key } : {}),
+          error: typeof item.error === 'string' ? item.error : 'Could not register shortcut',
+        }))
+    : []
+  return {
+    ...(typeof value.backend === 'string' ? { backend: value.backend } : {}),
+    registered,
+    errors,
+  }
+}
+
+async function postKeybindBridge(path: string, body: unknown): Promise<Response | null> {
+  if (!desktopBridgeAvailable()) return null
   try {
-    await fetch(path, {
+    return (await fetch(path, {
       method: 'POST',
       headers: desktopBridgeHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
-    })
+    })) ?? null
   } catch {
     // The shell may be restarting; the next setting change syncs again.
+    return null
   }
 }
 
 /** Sends the saved shortcuts to the desktop shell so they work globally. */
-export async function syncDesktopKeybinds(settings: KeybindSettings): Promise<void> {
-  await postKeybindBridge('/__keybinds/sync', {
+export async function syncDesktopKeybinds(
+  settings: KeybindSettings,
+  options?: { resume?: boolean },
+): Promise<KeybindSyncStatus | null> {
+  const payload: Record<string, unknown> = {
     bindings: normalizeKeybindSettings(settings),
-  })
+  }
+  if (options?.resume) payload.resume = true
+  const response = await postKeybindBridge('/__keybinds/sync', payload)
+  if (!response || typeof response.json !== 'function' || !response.ok) return null
+  try {
+    const status = parseSyncStatus(await response.json())
+    if (status) publishSyncStatus(status)
+    return status
+  } catch {
+    return null
+  }
 }
 
 /** Pauses the native global shortcuts while the settings card records a key. */
@@ -153,11 +215,22 @@ export async function setDesktopKeybindsSuspended(suspended: boolean): Promise<v
   await postKeybindBridge('/__keybinds/suspend', { suspended })
 }
 
-export function useKeybindSettings(): [
+export function useKeybindSyncStatus(): KeybindSyncStatus | null {
+  const [status, setStatus] = useState<KeybindSyncStatus | null>(() => lastSyncStatus)
+  useEffect(() => {
+    const refresh = () => setStatus(lastSyncStatus)
+    window.addEventListener(syncStatusEvent, refresh)
+    return () => window.removeEventListener(syncStatusEvent, refresh)
+  }, [])
+  return status
+}
+
+export function useKeybindSettings(options?: { resumeOnMount?: boolean }): [
   KeybindSettings,
   (patch: Partial<KeybindSettings>) => void,
 ] {
   const [settings, setSettings] = useState(readKeybindSettings)
+  const resumeOnMount = options?.resumeOnMount === true
 
   useEffect(() => {
     const refresh = () => setSettings(readKeybindSettings())
@@ -170,8 +243,8 @@ export function useKeybindSettings(): [
   }, [])
 
   useEffect(() => {
-    void syncDesktopKeybinds(settings)
-  }, [settings])
+    void syncDesktopKeybinds(settings, resumeOnMount ? { resume: true } : undefined)
+  }, [resumeOnMount, settings])
 
   const update = useCallback((patch: Partial<KeybindSettings>) => {
     writeKeybindSettings({ ...readKeybindSettings(), ...patch })

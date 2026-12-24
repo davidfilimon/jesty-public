@@ -1497,6 +1497,52 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun searchArtists(query: String, limit: Int = 8): List<ArtistSearchResult> {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return emptyList()
+        return try {
+            authorized { token ->
+                api.get<List<ArtistSearchResult>>(
+                    "/api/artists/search?q=${Uri.encode(trimmed)}&limit=$limit",
+                    token,
+                )
+            }
+        } catch (_: Exception) {
+            searchArtistsLocally(trimmed, limit)
+        }
+    }
+
+    private fun searchArtistsLocally(query: String, limit: Int): List<ArtistSearchResult> {
+        val needle = normalizeSearchText(query)
+        if (needle.length < 2) return emptyList()
+        val grouped = linkedMapOf<String, Triple<String, Int, String?>>()
+        for (song in songs) {
+            val lead = primaryArtistName(song.artist)
+            if (lead.isEmpty()) continue
+            val key = normalizeSearchText(lead)
+            if (!key.contains(needle)) continue
+            val existing = grouped[key]
+            grouped[key] = if (existing != null) {
+                Triple(existing.first, existing.second + 1, existing.third ?: song.id)
+            } else {
+                Triple(lead, 1, song.id)
+            }
+        }
+        return grouped.entries
+            .sortedWith(
+                compareBy<Map.Entry<String, Triple<String, Int, String?>>> {
+                    when {
+                        it.key == needle -> 0
+                        it.key.startsWith(needle) -> 1
+                        else -> 2
+                    }
+                }.thenByDescending { it.value.second }
+                    .thenBy { it.value.first.lowercase() },
+            )
+            .take(limit)
+            .map { ArtistSearchResult(it.value.first, it.value.second, it.value.third) }
+    }
+
     suspend fun fetchMessagePlaylist(messageId: String): PlaylistDetails =
         authorized { token -> api.get<PlaylistDetails>("/api/messages/$messageId/playlist", token) }
 
@@ -2225,6 +2271,50 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 analysisError = friendlyError(error)
             } finally {
                 analysisBusy = false
+            }
+        }
+    }
+
+    fun updateLibraryAll() {
+        if (tokens?.role != "admin" || scanBusy) return
+        viewModelScope.launch {
+            scanBusy = true
+            scanMessage = null
+            genreError = null
+            analysisError = null
+            try {
+                val result = authorized { token ->
+                    JestyJson.decodeFromString<ScanResult>(api.raw("POST", "/api/songs/scan", token, "{}"))
+                }
+                scanMessage = "Scanned: ${result.discoveredCount} found, ${result.addedCount} added, ${result.updatedCount} updated."
+                refreshLibrary()
+                loadHome()
+            } catch (error: Exception) {
+                analysisError = friendlyError(error)
+            } finally {
+                scanBusy = false
+            }
+
+            if (genreStatus?.running != true && !genreBusy) {
+                genreBusy = true
+                try {
+                    genreStatus = authorized { token -> api.post<GenreLookupStatus>("/api/library/genres", token, "{}") }
+                } catch (error: Exception) {
+                    genreError = friendlyError(error)
+                } finally {
+                    genreBusy = false
+                }
+            }
+
+            if (analysisStatus?.running != true && !analysisBusy) {
+                analysisBusy = true
+                try {
+                    analysisStatus = authorized { token -> api.post<AudioAnalysisStatus>("/api/library/analysis", token, "{}") }
+                } catch (error: Exception) {
+                    analysisError = friendlyError(error)
+                } finally {
+                    analysisBusy = false
+                }
             }
         }
     }

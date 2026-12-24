@@ -143,27 +143,37 @@ fun AdminLibrarySections(viewModel: JestyViewModel) {
         ErrorNote(viewModel.libraryLocationError)
     }
 
-    ProfileSectionBlock("Genres & albums") {
+    ProfileSectionBlock("Library tools") {
         Text(
-            "Looks up missing genres, fixes album names, covers and folders, and tidies song titles, using Deezer's public catalogue.",
+            "Rescans tags and folders on disk, fills in missing genres, album names and covers through Deezer, and analyses audio for tempo, energy and mood in one step.",
             color = JestyColors.Secondary,
             fontSize = 12.sp,
         )
-        val status = viewModel.genreStatus
-        if (status != null) {
+        val genreStatus = viewModel.genreStatus
+        val analysisStatus = viewModel.analysisStatus
+        val anyRunning = viewModel.scanBusy ||
+            viewModel.genreBusy ||
+            genreStatus?.running == true ||
+            viewModel.analysisBusy ||
+            analysisStatus?.running == true
+
+        viewModel.scanMessage?.let { message ->
+            Text(message, color = JestyColors.Accent, fontSize = 12.sp)
+        }
+        if (genreStatus != null) {
             Text(
-                if (status.running) {
-                    "Looking up genres ${status.processed}${if (status.total > 0) " / ${status.total}" else ""}…"
+                if (genreStatus.running) {
+                    "Looking up genres ${genreStatus.processed}${if (genreStatus.total > 0) " / ${genreStatus.total}" else ""}…"
                 } else {
-                    status.message ?: "${status.tagged} songs have a genre."
+                    genreStatus.message ?: "${genreStatus.tagged} songs have a genre."
                 },
                 color = JestyColors.Text,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
             )
-            if (status.running && status.total > 0) {
+            if (genreStatus.running && genreStatus.total > 0) {
                 LinearProgressIndicator(
-                    progress = { status.processed.toFloat() / status.total.coerceAtLeast(1) },
+                    progress = { genreStatus.processed.toFloat() / genreStatus.total.coerceAtLeast(1) },
                     modifier = Modifier.fillMaxWidth(),
                     color = JestyColors.Accent,
                     trackColor = JestyColors.Line,
@@ -171,59 +181,36 @@ fun AdminLibrarySections(viewModel: JestyViewModel) {
             }
         }
         ErrorNote(viewModel.genreError)
-        PillButton(
-            text = if (viewModel.genreBusy || status?.running == true) "Fetching…" else "Fetch metadata",
-            enabled = !viewModel.genreBusy && status?.running != true,
-            secondary = true,
-            onClick = { viewModel.startGenreLookup() },
-        )
-    }
-
-    ProfileSectionBlock("Audio analysis") {
-        Text(
-            "Reads tempo, energy and mood from the audio files, so the Home mood controls work even for tracks without genre or year tags.",
-            color = JestyColors.Secondary,
-            fontSize = 12.sp,
-        )
-        val status = viewModel.analysisStatus
-        if (status != null) {
+        if (analysisStatus != null) {
             Text(
-                if (status.running) {
-                    "Analyzing ${status.processed}${if (status.total > 0) " / ${status.total}" else ""}…"
+                if (analysisStatus.running) {
+                    "Analyzing ${analysisStatus.processed}${if (analysisStatus.total > 0) " / ${analysisStatus.total}" else ""}…"
                 } else {
-                    status.message ?: "${status.analyzed} songs analyzed."
+                    analysisStatus.message ?: "${analysisStatus.analyzed} songs analyzed."
                 },
                 color = JestyColors.Text,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp,
             )
-            if (status.running && status.total > 0) {
+            if (analysisStatus.running && analysisStatus.total > 0) {
                 LinearProgressIndicator(
-                    progress = { status.processed.toFloat() / status.total.coerceAtLeast(1) },
+                    progress = { analysisStatus.processed.toFloat() / analysisStatus.total.coerceAtLeast(1) },
                     modifier = Modifier.fillMaxWidth(),
                     color = JestyColors.Accent,
                     trackColor = JestyColors.Line,
                 )
             }
         }
-        viewModel.scanMessage?.let { message ->
-            Text(message, color = JestyColors.Accent, fontSize = 12.sp)
-        }
         ErrorNote(viewModel.analysisError)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PillButton(
-                text = if (viewModel.scanBusy) "Scanning…" else "Rescan metadata",
-                enabled = !viewModel.scanBusy,
-                secondary = true,
-                onClick = { viewModel.rescanLibrary() },
-            )
-            PillButton(
-                text = if (status?.running == true) "Analyzing…" else "Analyze audio",
-                enabled = !viewModel.analysisBusy && status?.running != true,
-                secondary = true,
-                onClick = { viewModel.startAudioAnalysis() },
-            )
-        }
+        PillButton(
+            text = when {
+                viewModel.scanBusy -> "Scanning…"
+                anyRunning -> "Updating…"
+                else -> "Update library"
+            },
+            enabled = !anyRunning,
+            onClick = { viewModel.updateLibraryAll() },
+        )
     }
 }
 

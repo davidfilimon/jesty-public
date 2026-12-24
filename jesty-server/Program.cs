@@ -804,6 +804,16 @@ app.MapGet("/api/artists", async (
     return profile is null ? Results.NotFound() : Results.Ok(profile);
 }).RequireAuthorization("UserAccess");
 
+app.MapGet("/api/artists/search", async (
+    string? q,
+    int? limit,
+    LibraryQueryService libraryQuery,
+    CancellationToken cancellationToken) =>
+{
+    var results = await libraryQuery.SearchArtistsAsync(q, limit ?? 8, cancellationToken);
+    return Results.Ok(results);
+}).RequireAuthorization("UserAccess");
+
 app.MapPut("/api/server/library-location", (
     UpdateLibraryLocationRequest request,
     IConfiguration configuration,

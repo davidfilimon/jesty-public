@@ -21,6 +21,7 @@ struct HomeView: View {
     @FocusState private var searchFocused: Bool
     @StateObject private var accountSearch = UserSearchModel()
     @State private var selectedAccount: UserSearchResult?
+    @State private var selectedArtist: ArtistSearchResult?
 
     /// A search shows the first 20 matches; that keeps the list instant on a
     /// large library where filtering every song on each keystroke was slow.
@@ -192,7 +193,11 @@ struct HomeView: View {
                 }
             }
             .task(id: searchQuery) {
-                await accountSearch.search(query: searchQuery, session: session)
+                await accountSearch.search(
+                    query: searchQuery,
+                    session: session,
+                    fallbackSongs: library.songs
+                )
             }
             .task(id: SearchTaskKey(query: searchQuery, version: library.songsVersion)) {
                 let query = searchQuery
@@ -233,6 +238,11 @@ struct HomeView: View {
             .sheet(item: $selectedAccount) { account in
                 PublicProfileSheet(result: account)
                     .environmentObject(session)
+            }
+            .sheet(item: $selectedArtist) { artist in
+                NavigationStack {
+                    ArtistView(artist: artist.name)
+                }
             }
             .sheet(isPresented: $showFilters) {
                 filtersSheet
@@ -418,8 +428,8 @@ struct HomeView: View {
     private var searchResultsView: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                if searchResults.isEmpty && accountSearch.results.isEmpty {
-                    Text("No songs or accounts match “\(searchQuery)”.")
+                if searchResults.isEmpty && accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
+                    Text("No songs, artists or accounts match “\(searchQuery)”.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
                         .padding(.top, 40)
@@ -427,6 +437,17 @@ struct HomeView: View {
                     if !accountSearch.results.isEmpty {
                         AccountSearchSection(results: accountSearch.results) { account in
                             selectAccount(account)
+                        }
+                        .padding(.vertical, 8)
+
+                        Rectangle()
+                            .fill(Theme.line)
+                            .frame(height: 0.5)
+                    }
+
+                    if !accountSearch.artistResults.isEmpty {
+                        ArtistSearchSection(results: accountSearch.artistResults) { artist in
+                            selectArtist(artist)
                         }
                         .padding(.vertical, 8)
 
@@ -495,6 +516,12 @@ struct HomeView: View {
         search = ""
         searchFocused = false
         selectedAccount = account
+    }
+
+    private func selectArtist(_ artist: ArtistSearchResult) {
+        search = ""
+        searchFocused = false
+        selectedArtist = artist
     }
 
     private var activeFilterCount: Int {

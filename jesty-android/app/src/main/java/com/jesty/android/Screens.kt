@@ -1062,8 +1062,10 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     var showFilters by remember { mutableStateOf(false) }
     var selectedAlbum by remember { mutableStateOf<AlbumRecommendation?>(null) }
     var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
+    var selectedArtist by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
+    var artistResults by remember { mutableStateOf<List<ArtistSearchResult>>(emptyList()) }
     var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
     openedPlaylist?.let { playlist ->
@@ -1089,8 +1091,14 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             } catch (_: Exception) {
                 emptyList()
             }
+            artistResults = try {
+                viewModel.searchArtists(query)
+            } catch (_: Exception) {
+                emptyList()
+            }
         } else {
             accountResults = emptyList()
+            artistResults = emptyList()
         }
     }
     val home = viewModel.home
@@ -1506,28 +1514,16 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                 }
             }
             val songResults = if (viewModel.libraryPaged) pagedSearchResults else localSongResults
-            if (songResults.isNotEmpty()) {
-                SectionTitle("Songs")
-                songResults.forEach { song ->
-                    SongRow(
-                        song = song,
-                        viewModel = viewModel,
-                        isCurrent = viewModel.player.currentSong?.id == song.id,
-                        // Only the picked song is queued, so the radio continues
-                        // with recommendations instead of the other search matches.
-                        onPlay = { viewModel.player.play(song, listOf(song), 0) },
-                        onPlayNext = { viewModel.player.playNext(song) },
-                        onAddToQueue = { viewModel.player.addToQueue(song) },
-                    )
-                }
-            }
             if (accountResults.isNotEmpty()) {
                 SectionTitle("People")
                 accountResults.forEach { user ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { selectedProfile = user }
+                            .clickable {
+                                query = ""
+                                selectedProfile = user
+                            }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1550,7 +1546,61 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                     }
                 }
             }
-            if (songResults.isEmpty() && accountResults.isEmpty()) {
+            if (artistResults.isNotEmpty()) {
+                SectionTitle("Artists")
+                artistResults.forEach { artist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                query = ""
+                                selectedArtist = artist.name
+                            }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(JestyColors.Accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Default.LibraryMusic,
+                                contentDescription = null,
+                                tint = JestyColors.Accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                "Artist · ${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"}",
+                                color = JestyColors.Secondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+            if (songResults.isNotEmpty()) {
+                SectionTitle("Songs")
+                songResults.forEach { song ->
+                    SongRow(
+                        song = song,
+                        viewModel = viewModel,
+                        isCurrent = viewModel.player.currentSong?.id == song.id,
+                        // Only the picked song is queued, so the radio continues
+                        // with recommendations instead of the other search matches.
+                        onPlay = { viewModel.player.play(song, listOf(song), 0) },
+                        onPlayNext = { viewModel.player.playNext(song) },
+                        onAddToQueue = { viewModel.player.addToQueue(song) },
+                    )
+                }
+            }
+            if (songResults.isEmpty() && accountResults.isEmpty() && artistResults.isEmpty()) {
                 Text(
                     "No matches.",
                     color = JestyColors.Secondary,
@@ -1575,6 +1625,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
         )
     }
     selectedAlbum?.let { album -> AlbumDetailDialog(viewModel, album) { selectedAlbum = null } }
+    selectedArtist?.let { artist -> ArtistDialog(viewModel, artist) { selectedArtist = null } }
     selectedProfile?.let { user ->
         PublicProfileDialog(
             viewModel = viewModel,
@@ -1670,7 +1721,9 @@ fun LibraryScreen(viewModel: JestyViewModel) {
     var pagedQuery by remember { mutableStateOf("") }
     var pagedReloadNonce by remember { mutableIntStateOf(0) }
     var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
+    var artistResults by remember { mutableStateOf<List<ArtistSearchResult>>(emptyList()) }
     var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
+    var selectedArtist by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<Song?>(null) }
     val isAdmin = viewModel.tokens?.role == "admin"
 
@@ -1682,8 +1735,14 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             } catch (_: Exception) {
                 emptyList()
             }
+            artistResults = try {
+                viewModel.searchArtists(query)
+            } catch (_: Exception) {
+                emptyList()
+            }
         } else {
             accountResults = emptyList()
+            artistResults = emptyList()
         }
     }
 
@@ -1921,14 +1980,55 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                         }
                     }
                 }
+                if (artistResults.isNotEmpty()) {
+                    item { SectionTitle("Artists") }
+                    items(artistResults, key = { "artist-${it.name}" }) { artist ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    query = ""
+                                    selectedArtist = artist.name
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(JestyColors.Accent.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Default.LibraryMusic,
+                                    contentDescription = null,
+                                    tint = JestyColors.Accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    "Artist · ${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"}",
+                                    color = JestyColors.Secondary,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (displayed.isEmpty()) {
-                    item {
-                        Text(
-                            text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
-                            color = JestyColors.Secondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(16.dp),
-                        )
+                    if (accountResults.isEmpty() && artistResults.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
+                                color = JestyColors.Secondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        }
                     }
                 } else {
                     item { Spacer(Modifier.height(8.dp)) }
@@ -1982,6 +2082,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
         }
     }
     }
+    selectedArtist?.let { artist -> ArtistDialog(viewModel, artist) { selectedArtist = null } }
     selectedProfile?.let { user ->
         PublicProfileDialog(
             viewModel = viewModel,

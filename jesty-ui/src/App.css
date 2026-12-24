@@ -2126,7 +2126,7 @@ label {
   top: calc(100% + 8px);
   right: 0;
   left: 0;
-  max-height: 320px;
+  max-height: 360px;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 6px;
@@ -2134,6 +2134,18 @@ label {
   border-radius: 14px;
   background: var(--surface-elevated);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+}
+
+.search-artist__art {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .search-accounts__title {
@@ -4418,7 +4430,7 @@ button,
   display: flex;
   flex-direction: column;
   gap: 0;
-  animation: profile-panel-in 170ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: profile-panel-in 170ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 
 .profile-panel > .profile-card,
@@ -4985,126 +4997,231 @@ button,
   line-height: 1.4;
 }
 
-.equalizer-bands {
+.equalizer-graph {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
   margin-top: 14px;
   padding: 16px 0 4px;
   border-top: 1px solid var(--line);
 }
 
-.equalizer-band {
+.equalizer-graph__stage {
   display: grid;
-  grid-template-columns: minmax(96px, 132px) minmax(0, 1fr) 58px;
-  align-items: center;
-  gap: 12px;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: stretch;
+  gap: 8px;
 }
 
-.equalizer-band label {
+.equalizer-graph__axis {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  line-height: 1.2;
-}
-
-.equalizer-band__name {
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 500;
-}
-
-.equalizer-band__frequency {
+  justify-content: space-between;
+  padding: 16px 0;
   color: var(--text-muted);
   font-size: 10.5px;
   font-variant-numeric: tabular-nums;
-}
-
-.equalizer-band__value {
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
   text-align: right;
+  user-select: none;
 }
 
-.equalizer-band--disabled .equalizer-band__name,
-.equalizer-band--disabled .equalizer-band__value {
+.equalizer-graph__canvas {
+  position: relative;
+  height: 216px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(
+    to bottom,
+    var(--surface-elevated),
+    var(--surface)
+  );
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  overflow: visible;
+}
+
+.equalizer-graph--dragging .equalizer-graph__canvas {
+  cursor: grabbing;
+}
+
+.equalizer-graph--disabled .equalizer-graph__canvas {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.equalizer-graph__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  border-radius: 11px;
+}
+
+.equalizer-graph__grid {
+  stroke: var(--line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.equalizer-graph__zero {
+  stroke: var(--line-strong);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.equalizer-graph__guide {
+  stroke: var(--line);
+  stroke-width: 1;
+  stroke-opacity: 0.45;
+  vector-effect: non-scaling-stroke;
+  transition: stroke-opacity 120ms ease;
+}
+
+.equalizer-graph__guide--active {
+  stroke: var(--accent);
+  stroke-opacity: 0.35;
+}
+
+.equalizer-graph__stem {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-opacity: 0.35;
+  vector-effect: non-scaling-stroke;
+}
+
+.equalizer-graph__area {
+  pointer-events: none;
+}
+
+.equalizer-graph__curve {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.equalizer-graph__node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.equalizer-graph__dot {
+  display: block;
+  width: 13px;
+  height: 13px;
+  border: 2.5px solid var(--accent);
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 110ms ease, box-shadow 110ms ease;
+}
+
+.equalizer-graph__node--active .equalizer-graph__dot {
+  transform: scale(1.24);
+  box-shadow: 0 0 0 5px var(--accent-soft), 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.equalizer-graph__tooltip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+.equalizer-graph__inputs {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  pointer-events: none;
+}
+
+.equalizer-graph__input-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.equalizer-graph__range {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.equalizer-graph__labels {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  padding-left: 52px;
+  gap: 2px;
+}
+
+.equalizer-graph__col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.equalizer-graph__freq {
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.equalizer-graph__val {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.equalizer-graph__col--active .equalizer-graph__freq,
+.equalizer-graph__col--active .equalizer-graph__val {
+  color: var(--accent);
+}
+
+.equalizer-graph--disabled .equalizer-graph__freq,
+.equalizer-graph--disabled .equalizer-graph__val {
   color: var(--text-muted);
 }
 
-.equalizer-band__slider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 18px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
+@media (max-width: 600px) {
+  .equalizer-graph__stage {
+    grid-template-columns: 36px minmax(0, 1fr);
+    gap: 6px;
+  }
 
-.equalizer-band__slider:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
+  .equalizer-graph__labels {
+    padding-left: 42px;
+  }
 
-.equalizer-band__slider:focus-visible {
-  outline: none;
-}
-
-.equalizer-band__slider::-webkit-slider-runnable-track {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    var(--slider-track) 0%,
-    var(--slider-track) var(--eq-start, 50%),
-    var(--accent) var(--eq-start, 50%),
-    var(--accent) var(--eq-end, 50%),
-    var(--slider-track) var(--eq-end, 50%),
-    var(--slider-track) 100%
-  );
-}
-
-.equalizer-band__slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 13px;
-  height: 13px;
-  margin-top: -4.5px;
-  border: 0;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
-}
-
-.equalizer-band__slider::-moz-range-track {
-  width: 100%;
-  height: 4px;
-  border: 0;
-  border-radius: 999px;
-  background: linear-gradient(
-    to right,
-    var(--slider-track) 0%,
-    var(--slider-track) var(--eq-start, 50%),
-    var(--accent) var(--eq-start, 50%),
-    var(--accent) var(--eq-end, 50%),
-    var(--slider-track) var(--eq-end, 50%),
-    var(--slider-track) 100%
-  );
-}
-
-.equalizer-band__slider::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
-  border: 0;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  .equalizer-graph__freq,
+  .equalizer-graph__val {
+    font-size: 9.5px;
+  }
 }
 
 .equalizer-card__footer {
@@ -5139,10 +5256,27 @@ button,
   border-top: 1px solid var(--line);
 }
 
+.keybind-row__meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .keybind-row__label {
   color: var(--text);
   font-size: 13.5px;
   font-weight: 500;
+}
+
+.keybind-row__error {
+  color: var(--danger, #e55353);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.keybind-key--error {
+  border-color: var(--danger, #e55353);
 }
 
 .keybind-key {
@@ -10294,10 +10428,15 @@ a.message-card--album {
 }
 
 
+.dialog-scrim--taste {
+  z-index: 75;
+  padding: 16px;
+}
+
 .taste-dialog,
 .smart-editor {
   width: min(760px, calc(100vw - 32px));
-  max-height: min(86vh, 820px);
+  max-height: min(86vh, 720px);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -10351,6 +10490,8 @@ a.message-card--album {
 .taste-dialog__body,
 .smart-editor__body {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
   gap: 16px;
   overflow-y: auto;

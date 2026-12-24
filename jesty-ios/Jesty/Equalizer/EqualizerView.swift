@@ -353,11 +353,13 @@ struct EqualizerView: View {
 
             preampControl
 
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(EqualizerBands.all) { band in
-                    bandRow(band)
+            EqualizerCurveGraph(
+                gains: activeGains,
+                disabled: controlsDisabled,
+                onChangeBand: { index, value in
+                    changeBand(index, value)
                 }
-            }
+            )
 
             footerControls
 
@@ -430,41 +432,6 @@ struct EqualizerView: View {
         }
     }
 
-    private func bandRow(_ band: EqualizerBand) -> some View {
-        let gain = activeGains.indices.contains(band.index) ? activeGains[band.index] : 0
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(band.label)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(controlsDisabled ? Theme.muted : Theme.text)
-                Text(band.frequencyLabel)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
-                    .monospacedDigit()
-            }
-            .frame(width: 92, alignment: .leading)
-
-            Slider(
-                value: Binding(
-                    get: {
-                        activeGains.indices.contains(band.index) ? activeGains[band.index] : 0
-                    },
-                    set: { changeBand(band.index, $0) }
-                ),
-                in: (-EqualizerConstants.gainLimit)...EqualizerConstants.gainLimit,
-                step: 0.5
-            )
-            .tint(Theme.accent)
-            .disabled(controlsDisabled)
-
-            Text(formatEqualizerGain(gain))
-                .font(.caption.weight(.medium))
-                .foregroundStyle(controlsDisabled ? Theme.muted : Theme.secondary)
-                .monospacedDigit()
-                .frame(width: 54, alignment: .trailing)
-        }
-    }
-
     private var footerControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -487,7 +454,7 @@ struct EqualizerView: View {
             Text(
                 headphoneActive
                     ? "Headphone correction replaces the graphic curve while it is enabled."
-                    : "Adjusting a band switches the preset to Custom."
+                    : "Drag points up or down (double-tap to flatten a band). Adjusting a band switches the preset to Custom."
             )
             .font(.caption2)
             .foregroundStyle(Theme.muted)
@@ -662,5 +629,353 @@ struct EqualizerView: View {
             settings.gains = flat.gains
             settings.preampDb = flat.preampDb
         }
+    }
+}
+
+private struct EqualizerCurveGraph: View {
+    let gains: [Double]
+    let disabled: Bool
+    let onChangeBand: (Int, Double) -> Void
+
+    @State private var draggingBand: Int?
+    @State private var lastTapBand: Int?
+    @State private var lastTapDate: Date = .distantPast
+
+    private let graphHeight: CGFloat = 204
+    private let padY: CGFloat = 22
+    private let axisWidth: CGFloat = 34
+    private let gridSteps: [Double] = [
+        EqualizerConstants.gainLimit,
+        EqualizerConstants.gainLimit / 2,
+        0,
+        -EqualizerConstants.gainLimit / 2,
+        -EqualizerConstants.gainLimit,
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .trailing) {
+                    Text("+\(Int(EqualizerConstants.gainLimit))")
+                    Spacer()
+                    Text("0")
+                    Spacer()
+                    Text("-\(Int(EqualizerConstants.gainLimit))")
+                }
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(Theme.muted)
+                .padding(.vertical, padY - 6)
+                .frame(width: axisWidth, height: graphHeight, alignment: .trailing)
+
+                GeometryReader { proxy in
+                    let size = proxy.size
+                    let points = bandPoints(in: size)
+                    let zeroY = gainToY(0, height: size.height)
+
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Theme.surfaceElevated, Theme.surface],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+
+                        Canvas { context, canvasSize in
+                            let padX = horizontalPadding(for: canvasSize.width)
+
+                            for db in gridSteps {
+                                let y = gainToY(db, height: canvasSize.height)
+                                var line = Path()
+                                line.move(to: CGPoint(x: padX, y: y))
+                                line.addLine(to: CGPoint(x: canvasSize.width - padX, y: y))
+                                if db == 0 {
+                                    context.stroke(
+                                        line,
+                                        with: .color(Theme.secondary.opacity(0.4)),
+                                        style: StrokeStyle(lineWidth: 1, dash: [4, 4])
+                                    )
+                                } else {
+                                    context.stroke(
+                                        line,
+                                        with: .color(Theme.line.opacity(0.75)),
+                                        lineWidth: 0.75
+                                    )
+                                }
+                            }
+
+                            for (index, point) in points.enumerated() {
+                                let isActive = draggingBand == index
+                                var guide = Path()
+                                guide.move(to: CGPoint(x: point.x, y: padY))
+                                guide.addLine(to: CGPoint(x: point.x, y: canvasSize.height - padY))
+                                context.stroke(
+                                    guide,
+                                    with: .color(
+                                        isActive
+                                            ? Theme.accent.opacity(0.35)
+                                            : Theme.line.opacity(0.45)
+                                    ),
+                                    lineWidth: isActive ? 1.25 : 0.75
+                                )
+
+                                var stem = Path()
+                                stem.move(to: CGPoint(x: point.x, y: zeroY))
+                                stem.addLine(to: point)
+                                context.stroke(
+                                    stem,
+                                    with: .color(Theme.accent.opacity(0.38)),
+                                    lineWidth: 1.5
+                                )
+                            }
+
+                            let curve = smoothCurvePath(points: points, height: canvasSize.height)
+                            if let first = points.first, let last = points.last {
+                                var fillPath = curve
+                                let bottomY = canvasSize.height - padY
+                                fillPath.addLine(to: CGPoint(x: last.x, y: bottomY))
+                                fillPath.addLine(to: CGPoint(x: first.x, y: bottomY))
+                                fillPath.closeSubpath()
+                                context.fill(
+                                    fillPath,
+                                    with: .linearGradient(
+                                        Gradient(colors: [
+                                            Theme.accent.opacity(0.32),
+                                            Theme.accent.opacity(0.02),
+                                        ]),
+                                        startPoint: CGPoint(x: 0, y: padY),
+                                        endPoint: CGPoint(x: 0, y: bottomY)
+                                    )
+                                )
+                            }
+
+                            context.stroke(
+                                curve,
+                                with: .color(Theme.accent),
+                                style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round)
+                            )
+
+                            for (index, point) in points.enumerated() {
+                                let isActive = draggingBand == index
+                                if isActive && !disabled {
+                                    let haloRadius: CGFloat = 11
+                                    let haloRect = CGRect(
+                                        x: point.x - haloRadius,
+                                        y: point.y - haloRadius,
+                                        width: haloRadius * 2,
+                                        height: haloRadius * 2
+                                    )
+                                    context.fill(
+                                        Path(ellipseIn: haloRect),
+                                        with: .color(Theme.accent.opacity(0.24))
+                                    )
+                                }
+                                let radius: CGFloat = isActive ? 6.5 : 5.5
+                                let dotRect = CGRect(
+                                    x: point.x - radius,
+                                    y: point.y - radius,
+                                    width: radius * 2,
+                                    height: radius * 2
+                                )
+                                context.fill(Path(ellipseIn: dotRect), with: .color(.white))
+                                context.stroke(
+                                    Path(ellipseIn: dotRect),
+                                    with: .color(Theme.accent),
+                                    lineWidth: 2.2
+                                )
+                            }
+                        }
+
+                        if let active = draggingBand,
+                           !disabled,
+                           points.indices.contains(active) {
+                            let point = points[active]
+                            let gain = gainAt(active)
+                            Text(formatEqualizerGain(gain))
+                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Theme.background)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Theme.text, in: Capsule())
+                                .position(
+                                    x: min(max(point.x, 30), max(30, size.width - 30)),
+                                    y: max(14, point.y - 24)
+                                )
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Theme.line, lineWidth: 0.75)
+                    )
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard !disabled else { return }
+                                let index: Int
+                                if let locked = draggingBand {
+                                    index = locked
+                                } else {
+                                    let picked = bandIndex(forX: value.startLocation.x, width: size.width)
+                                    draggingBand = picked
+                                    index = picked
+                                }
+                                let nextGain = yToGain(value.location.y, height: size.height)
+                                if gainAt(index) != nextGain {
+                                    onChangeBand(index, nextGain)
+                                }
+                            }
+                            .onEnded { value in
+                                defer { draggingBand = nil }
+                                guard !disabled else { return }
+                                let index = draggingBand
+                                    ?? bandIndex(forX: value.startLocation.x, width: size.width)
+                                let travel = hypot(
+                                    value.translation.width,
+                                    value.translation.height
+                                )
+                                let now = Date()
+                                if travel < 8,
+                                   lastTapBand == index,
+                                   now.timeIntervalSince(lastTapDate) < 0.35 {
+                                    onChangeBand(index, 0)
+                                    lastTapBand = nil
+                                    lastTapDate = .distantPast
+                                } else if travel < 8 {
+                                    lastTapBand = index
+                                    lastTapDate = now
+                                }
+                            }
+                    )
+                }
+                .frame(height: graphHeight)
+            }
+            .opacity(disabled ? 0.55 : 1)
+
+            HStack(spacing: 0) {
+                Spacer().frame(width: axisWidth + 6)
+                ForEach(EqualizerBands.all) { band in
+                    let gain = gainAt(band.index)
+                    let isActive = draggingBand == band.index
+                    VStack(spacing: 1) {
+                        Text(compactFrequencyLabel(band.frequency))
+                            .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(
+                                disabled
+                                    ? Theme.muted
+                                    : (isActive ? Theme.accent : Theme.secondary)
+                            )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Text(compactGainLabel(gain))
+                            .font(.system(size: 9.5, weight: isActive ? .semibold : .regular).monospacedDigit())
+                            .foregroundStyle(isActive && !disabled ? Theme.accent : Theme.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Equalizer curve")
+        .accessibilityHint("Drag vertically on any frequency band to adjust gain, or double-tap to reset to 0 decibels.")
+    }
+
+    private func gainAt(_ index: Int) -> Double {
+        gains.indices.contains(index) ? gains[index] : 0
+    }
+
+    private func horizontalPadding(for width: CGFloat) -> CGFloat {
+        let count = CGFloat(max(1, EqualizerBands.all.count))
+        return width / (count * 2)
+    }
+
+    private func bandPoints(in size: CGSize) -> [CGPoint] {
+        let count = EqualizerBands.all.count
+        let padX = horizontalPadding(for: size.width)
+        let usableWidth = max(1, size.width - padX * 2)
+        return EqualizerBands.all.map { band in
+            let ratio = count > 1 ? CGFloat(band.index) / CGFloat(count - 1) : 0.5
+            let x = padX + ratio * usableWidth
+            let y = gainToY(gainAt(band.index), height: size.height)
+            return CGPoint(x: x, y: y)
+        }
+    }
+
+    private func gainToY(_ gain: Double, height: CGFloat) -> CGFloat {
+        let limit = EqualizerConstants.gainLimit
+        let clamped = min(max(gain, -limit), limit)
+        let ratio = CGFloat((limit - clamped) / (limit * 2))
+        return padY + ratio * max(1, height - padY * 2)
+    }
+
+    private func yToGain(_ y: CGFloat, height: CGFloat) -> Double {
+        let limit = EqualizerConstants.gainLimit
+        let usable = max(1, height - padY * 2)
+        let ratio = min(max((y - padY) / usable, 0), 1)
+        let raw = limit - Double(ratio) * (limit * 2)
+        let snapped = (raw * 2).rounded() / 2
+        let clamped = min(max(snapped, -limit), limit)
+        return clamped == 0 ? 0 : clamped
+    }
+
+    private func bandIndex(forX x: CGFloat, width: CGFloat) -> Int {
+        let count = EqualizerBands.all.count
+        guard count > 1 else { return 0 }
+        let padX = horizontalPadding(for: width)
+        let usableWidth = max(1, width - padX * 2)
+        let ratio = min(max((x - padX) / usableWidth, 0), 1)
+        return Int((ratio * CGFloat(count - 1)).rounded())
+    }
+
+    private func smoothCurvePath(points: [CGPoint], height: CGFloat) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        guard points.count > 1 else { return path }
+
+        let minY = padY
+        let maxY = max(padY, height - padY)
+        func clampY(_ value: CGFloat) -> CGFloat {
+            min(max(value, minY), maxY)
+        }
+
+        for i in 0..<(points.count - 1) {
+            let p0 = points[max(0, i - 1)]
+            let p1 = points[i]
+            let p2 = points[i + 1]
+            let p3 = points[min(points.count - 1, i + 2)]
+            let cp1 = CGPoint(
+                x: p1.x + (p2.x - p0.x) / 6,
+                y: clampY(p1.y + (p2.y - p0.y) / 6)
+            )
+            let cp2 = CGPoint(
+                x: p2.x - (p3.x - p1.x) / 6,
+                y: clampY(p2.y - (p3.y - p1.y) / 6)
+            )
+            path.addCurve(to: p2, control1: cp1, control2: cp2)
+        }
+        return path
+    }
+
+    private func compactFrequencyLabel(_ frequency: Double) -> String {
+        if frequency >= 1000 {
+            let khz = frequency / 1000
+            return khz.rounded() == khz ? "\(Int(khz))k" : String(format: "%.1fk", khz)
+        }
+        return "\(Int(frequency))"
+    }
+
+    private func compactGainLabel(_ gain: Double) -> String {
+        let normalized = gain == 0 ? 0 : gain
+        let prefix = normalized > 0 ? "+" : ""
+        if normalized.rounded() == normalized {
+            return "\(prefix)\(Int(normalized))"
+        }
+        return "\(prefix)\(String(format: "%.1f", normalized))"
     }
 }

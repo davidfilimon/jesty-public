@@ -1016,6 +1016,23 @@ export function searchUsers(
   )
 }
 
+export interface ArtistSearchResult {
+  name: string
+  songCount: number
+  coverSongId: string | null
+}
+
+export function searchArtists(
+  accessToken: string,
+  query: string,
+  limit = 8,
+): Promise<ArtistSearchResult[]> {
+  return request(
+    `/api/artists/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    authorizedRequest(accessToken),
+  )
+}
+
 export type MessageKind = 'text' | 'song' | 'artist' | 'album' | 'playlist'
 
 export interface MessagePerson {

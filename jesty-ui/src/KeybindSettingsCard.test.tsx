@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KeybindSettingsCard } from './KeybindSettingsCard'
 import {
@@ -9,6 +9,8 @@ import {
 
 interface CaptureWindow extends Window {
   __jestyKeybindCapture?: (code: string) => boolean
+  __JESTY_DESKTOP__?: boolean
+  __JESTY_OFFLINE_TOKEN__?: string
 }
 
 describe('KeybindSettingsCard', () => {
@@ -21,6 +23,8 @@ describe('KeybindSettingsCard', () => {
     cleanup()
     vi.unstubAllGlobals()
     delete (window as CaptureWindow).__jestyKeybindCapture
+    delete (window as CaptureWindow).__JESTY_DESKTOP__
+    delete (window as CaptureWindow).__JESTY_OFFLINE_TOKEN__
   })
 
   it('records key combinations and native media buttons', () => {
@@ -62,5 +66,30 @@ describe('KeybindSettingsCard', () => {
     expect(screen.getByRole('alert').textContent).toContain(
       'Ctrl+Shift+P is already used for “Play / pause”.',
     )
+  })
+
+  it('surfaces global registration errors returned by the desktop shell', async () => {
+    ;(window as CaptureWindow).__JESTY_DESKTOP__ = true
+    ;(window as CaptureWindow).__JESTY_OFFLINE_TOKEN__ = 'bridge-token'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            backend: 'native',
+            registered: ['previous', 'next'],
+            errors: [
+              { action: 'playPause', error: 'HotKey already registered' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    )
+
+    render(<KeybindSettingsCard />)
+    await waitFor(() => {
+      expect(screen.getByText(/Could not register globally: HotKey already registered/)).toBeTruthy()
+    })
   })
 })

@@ -51,6 +51,31 @@ impl Action {
         }
     }
 
+    #[allow(dead_code)]
+    fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "playPause" => Some(Action::PlayPause),
+            "previous" => Some(Action::Previous),
+            "next" => Some(Action::Next),
+            "toggleMiniPlayer" => Some(Action::ToggleMiniPlayer),
+            "volumeUp" => Some(Action::VolumeUp),
+            "volumeDown" => Some(Action::VolumeDown),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    fn label(self) -> &'static str {
+        match self {
+            Action::PlayPause => "Play / pause",
+            Action::Previous => "Previous track",
+            Action::Next => "Next track",
+            Action::ToggleMiniPlayer => "Show / hide mini player",
+            Action::VolumeUp => "Volume up",
+            Action::VolumeDown => "Volume down",
+        }
+    }
+
     fn media_event(self) -> Option<&'static str> {
         match self {
             Action::PlayPause => Some("toggle"),
@@ -103,42 +128,114 @@ pub fn sync(app: &AppHandle, payload: &Value) -> Result<Value, String> {
         .get("bindings")
         .and_then(Value::as_object)
         .ok_or_else(|| "expected a bindings object".to_string())?;
+    let resume = payload
+        .get("resume")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let _guard = SYNC_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    if resume {
+        SUSPENDED.store(false, Ordering::SeqCst);
+    }
     stop_volume_repeat(Action::VolumeUp);
     stop_volume_repeat(Action::VolumeDown);
 
-    let mut errors: Vec<Value> = Vec::new();
-    if let Err(error) = app.global_shortcut().unregister_all() {
-        errors.push(json!({ "error": error.to_string() }));
-    }
-
     let (resolved, mut parse_errors) = resolve_bindings(bindings);
-    errors.append(&mut parse_errors);
     *LAST_BINDINGS
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = resolved.clone();
 
-    let (registered, mut register_errors) = if SUSPENDED.load(Ordering::SeqCst) {
-        (Vec::new(), Vec::new())
+    let mut errors: Vec<Value> = Vec::new();
+    errors.append(&mut parse_errors);
+
+    let (backend, registered, mut register_errors) = if SUSPENDED.load(Ordering::SeqCst) {
+        let _ = app.global_shortcut().unregister_all();
+        (default_backend_name(), Vec::new(), Vec::new())
     } else {
-        register_locked(app, &resolved)
+        register_platform_locked(app, &resolved)
     };
     errors.append(&mut register_errors);
 
     Ok(json!({
+        "backend": backend,
         "registered": registered,
         "errors": errors,
     }))
 }
 
-fn register_locked(
+fn default_backend_name() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        if wayland_portal::is_wayland_session() {
+            return "wayland-portal";
+        }
+        return "x11";
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "native"
+    }
+}
+
+fn register_platform_locked(
+    app: &AppHandle,
+    resolved: &[(Action, Shortcut)],
+) -> (&'static str, Vec<&'static str>, Vec<Value>) {
+    #[cfg(target_os = "linux")]
+    {
+        if wayland_portal::is_wayland_session() {
+            match wayland_portal::sync(app, resolved) {
+                Ok(registered) => {
+                    let _ = app.global_shortcut().unregister_all();
+                    return ("wayland-portal", registered, Vec::new());
+                }
+                Err(portal_error) => {
+                    // Fall back to X11/XWayland when the compositor does not
+                    // expose org.freedesktop.portal.GlobalShortcuts. If DISPLAY
+                    // is absent as well, report the portal error directly so the
+                    // UI does not silently assume global shortcuts are active.
+                    if std::env::var_os("DISPLAY").is_none() {
+                        let errors = resolved
+                            .iter()
+                            .map(|&(action, _)| {
+                                json!({
+                                    "action": action.id(),
+                                    "error": format!(
+                                        "Wayland global shortcuts portal unavailable ({portal_error})"
+                                    ),
+                                })
+                            })
+                            .collect();
+                        return ("wayland-portal", Vec::new(), errors);
+                    }
+                    let (registered, mut errors) = register_plugin_locked(app, resolved);
+                    if errors.is_empty() && !resolved.is_empty() {
+                        errors.push(json!({
+                            "error": format!(
+                                "Wayland portal unavailable ({portal_error}); using XWayland fallback, which only receives keys from X11 apps."
+                            ),
+                        }));
+                    }
+                    return ("x11", registered, errors);
+                }
+            }
+        }
+    }
+
+    let (registered, errors) = register_plugin_locked(app, resolved);
+    (default_backend_name(), registered, errors)
+}
+
+fn register_plugin_locked(
     app: &AppHandle,
     resolved: &[(Action, Shortcut)],
 ) -> (Vec<&'static str>, Vec<Value>) {
     let manager = app.global_shortcut();
     let mut registered = Vec::new();
     let mut errors = Vec::new();
+    if let Err(error) = manager.unregister_all() {
+        errors.push(json!({ "error": error.to_string() }));
+    }
     for &(action, shortcut) in resolved {
         let result = manager.on_shortcut(shortcut, move |app, _shortcut, event| {
             handle_shortcut(app, action, event);
@@ -171,8 +268,7 @@ pub fn set_suspended(app: &AppHandle, suspended: bool) {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .clone();
-    let _ = app.global_shortcut().unregister_all();
-    register_locked(app, &resolved);
+    let _ = register_platform_locked(app, &resolved);
 }
 
 fn resolve_bindings(bindings: &Map<String, Value>) -> (Vec<(Action, Shortcut)>, Vec<Value>) {
@@ -284,15 +380,421 @@ fn perform(app: &AppHandle, action: Action) {
         return;
     }
     if action == Action::ToggleMiniPlayer {
-        let _ = crate::mini::toggle(app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = crate::mini::toggle(&handle);
+        });
     }
 }
 
 fn dispatch_media_event(app: &AppHandle, event: &'static str) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval(&format!(
-            "window.__jestyMediaEvent&&window.__jestyMediaEvent('{event}')"
-        ));
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.eval(&format!(
+                "window.__jestyMediaEvent&&window.__jestyMediaEvent('{event}')"
+            ));
+        }
+    });
+}
+
+/// Formats a shortcut using the XDG Shortcuts Specification v1 syntax expected
+/// by `org.freedesktop.portal.GlobalShortcuts` (`preferred_trigger`).
+#[allow(dead_code)]
+fn format_xdg_trigger(shortcut: Shortcut) -> Option<String> {
+    let key = xdg_keysym_name(shortcut.key)?;
+    let mut parts: Vec<&str> = Vec::new();
+    if shortcut.mods.contains(Modifiers::CONTROL) {
+        parts.push("CTRL");
+    }
+    if shortcut.mods.contains(Modifiers::ALT) {
+        parts.push("ALT");
+    }
+    if shortcut.mods.contains(Modifiers::SHIFT) {
+        parts.push("SHIFT");
+    }
+    if shortcut.mods.intersects(Modifiers::META | Modifiers::SUPER) {
+        parts.push("LOGO");
+    }
+    parts.push(key);
+    Some(parts.join("+"))
+}
+
+#[allow(dead_code)]
+fn xdg_keysym_name(code: Code) -> Option<&'static str> {
+    Some(match code {
+        Code::KeyA => "a",
+        Code::KeyB => "b",
+        Code::KeyC => "c",
+        Code::KeyD => "d",
+        Code::KeyE => "e",
+        Code::KeyF => "f",
+        Code::KeyG => "g",
+        Code::KeyH => "h",
+        Code::KeyI => "i",
+        Code::KeyJ => "j",
+        Code::KeyK => "k",
+        Code::KeyL => "l",
+        Code::KeyM => "m",
+        Code::KeyN => "n",
+        Code::KeyO => "o",
+        Code::KeyP => "p",
+        Code::KeyQ => "q",
+        Code::KeyR => "r",
+        Code::KeyS => "s",
+        Code::KeyT => "t",
+        Code::KeyU => "u",
+        Code::KeyV => "v",
+        Code::KeyW => "w",
+        Code::KeyX => "x",
+        Code::KeyY => "y",
+        Code::KeyZ => "z",
+        Code::Digit0 => "0",
+        Code::Digit1 => "1",
+        Code::Digit2 => "2",
+        Code::Digit3 => "3",
+        Code::Digit4 => "4",
+        Code::Digit5 => "5",
+        Code::Digit6 => "6",
+        Code::Digit7 => "7",
+        Code::Digit8 => "8",
+        Code::Digit9 => "9",
+        Code::F1 => "F1",
+        Code::F2 => "F2",
+        Code::F3 => "F3",
+        Code::F4 => "F4",
+        Code::F5 => "F5",
+        Code::F6 => "F6",
+        Code::F7 => "F7",
+        Code::F8 => "F8",
+        Code::F9 => "F9",
+        Code::F10 => "F10",
+        Code::F11 => "F11",
+        Code::F12 => "F12",
+        Code::F13 => "F13",
+        Code::F14 => "F14",
+        Code::F15 => "F15",
+        Code::F16 => "F16",
+        Code::F17 => "F17",
+        Code::F18 => "F18",
+        Code::F19 => "F19",
+        Code::F20 => "F20",
+        Code::F21 => "F21",
+        Code::F22 => "F22",
+        Code::F23 => "F23",
+        Code::F24 => "F24",
+        Code::ArrowUp => "Up",
+        Code::ArrowDown => "Down",
+        Code::ArrowLeft => "Left",
+        Code::ArrowRight => "Right",
+        Code::Home => "Home",
+        Code::End => "End",
+        Code::PageUp => "Page_Up",
+        Code::PageDown => "Page_Down",
+        Code::Insert => "Insert",
+        Code::Enter => "Return",
+        Code::Comma => "comma",
+        Code::Period => "period",
+        Code::Slash => "slash",
+        Code::Semicolon => "semicolon",
+        Code::Quote => "apostrophe",
+        Code::BracketLeft => "bracketleft",
+        Code::BracketRight => "bracketright",
+        Code::Backslash => "backslash",
+        Code::Minus => "minus",
+        Code::Equal => "equal",
+        Code::Backquote => "grave",
+        Code::Numpad0 => "KP_0",
+        Code::Numpad1 => "KP_1",
+        Code::Numpad2 => "KP_2",
+        Code::Numpad3 => "KP_3",
+        Code::Numpad4 => "KP_4",
+        Code::Numpad5 => "KP_5",
+        Code::Numpad6 => "KP_6",
+        Code::Numpad7 => "KP_7",
+        Code::Numpad8 => "KP_8",
+        Code::Numpad9 => "KP_9",
+        Code::NumpadAdd => "KP_Add",
+        Code::NumpadSubtract => "KP_Subtract",
+        Code::NumpadMultiply => "KP_Multiply",
+        Code::NumpadDivide => "KP_Divide",
+        Code::NumpadDecimal => "KP_Decimal",
+        Code::NumpadEnter => "KP_Enter",
+        Code::MediaPlay => "XF86AudioPlay",
+        Code::MediaPause => "XF86AudioPause",
+        Code::MediaPlayPause => "XF86AudioPlay",
+        Code::MediaStop => "XF86AudioStop",
+        Code::MediaTrackNext => "XF86AudioNext",
+        Code::MediaTrackPrevious => "XF86AudioPrev",
+        Code::AudioVolumeUp => "XF86AudioRaiseVolume",
+        Code::AudioVolumeDown => "XF86AudioLowerVolume",
+        Code::AudioVolumeMute => "XF86AudioMute",
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "linux")]
+mod wayland_portal {
+    use super::{format_xdg_trigger, handle_shortcut, Action};
+    use gio::glib::{self, variant::ObjectPath, Variant, VariantDict, VariantTy};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+    use tauri::AppHandle;
+    use tauri_plugin_global_shortcut::{Shortcut, ShortcutEvent, ShortcutState};
+
+    const PORTAL_BUS: &str = "org.freedesktop.portal.Desktop";
+    const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+    const PORTAL_IFACE: &str = "org.freedesktop.portal.GlobalShortcuts";
+    const REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
+
+    struct PortalState {
+        connection: gio::DBusConnection,
+        session_handle: String,
+        last_bound: Vec<(Action, String)>,
+    }
+
+    static PORTAL: Mutex<Option<PortalState>> = Mutex::new(None);
+    static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    pub fn is_wayland_session() -> bool {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            return true;
+        }
+        std::env::var("XDG_SESSION_TYPE")
+            .map(|value| value.eq_ignore_ascii_case("wayland"))
+            .unwrap_or(false)
+    }
+
+    fn next_token(prefix: &str) -> String {
+        let n = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+        format!("jesty_{prefix}_{}_{n}", std::process::id())
+    }
+
+    fn expected_request_path(connection: &gio::DBusConnection, token: &str) -> Result<String, String> {
+        let unique = connection
+            .unique_name()
+            .ok_or_else(|| "session bus has no unique name".to_string())?;
+        let sender = unique.as_str().trim_start_matches(':').replace('.', "_");
+        Ok(format!(
+            "/org/freedesktop/portal/desktop/request/{sender}/{token}"
+        ))
+    }
+
+    fn call_portal_request(
+        connection: &gio::DBusConnection,
+        method: &str,
+        params: &Variant,
+        request_path: &str,
+        timeout: Duration,
+    ) -> Result<(u32, VariantDict), String> {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(Some(tx));
+        let sub = connection.subscribe_to_signal(
+            Some(PORTAL_BUS),
+            Some(REQUEST_IFACE),
+            Some("Response"),
+            Some(request_path),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let Some((code, results)) = signal.parameters.get::<(u32, Variant)>() {
+                    if let Some(sender) = tx.lock().ok().and_then(|mut guard| guard.take()) {
+                        let _ = sender.send((code, VariantDict::new(Some(&results))));
+                    }
+                }
+            },
+        );
+
+        let call = connection.call_sync(
+            Some(PORTAL_BUS),
+            PORTAL_PATH,
+            PORTAL_IFACE,
+            method,
+            Some(params),
+            Some(VariantTy::new("(o)").expect("valid variant type")),
+            gio::DBusCallFlags::NONE,
+            5_000,
+            None::<&gio::Cancellable>,
+        );
+        if let Err(error) = call {
+            drop(sub);
+            return Err(error.to_string());
+        }
+
+        let response = rx
+            .recv_timeout(timeout)
+            .map_err(|_| format!("{method} timed out waiting for desktop portal"))?;
+        drop(sub);
+        Ok(response)
+    }
+
+    fn open_session(app: &AppHandle) -> Result<PortalState, String> {
+        // Tauri's GTK loop already pumps the default GLib MainContext on Linux,
+        // so D-Bus signal callbacks registered below are delivered there.
+        let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
+            .map_err(|error| error.to_string())?;
+
+        let handle_token = next_token("create");
+        let session_token = next_token("session");
+        let request_path = expected_request_path(&connection, &handle_token)?;
+
+        let options = VariantDict::new(None);
+        options.insert("handle_token", handle_token.as_str());
+        options.insert("session_handle_token", session_token.as_str());
+        let params = Variant::tuple_from_iter([options.end()]);
+
+        let (code, results) = call_portal_request(
+            &connection,
+            "CreateSession",
+            &params,
+            &request_path,
+            Duration::from_secs(5),
+        )?;
+        if code != 0 {
+            return Err(format!("CreateSession declined (code {code})"));
+        }
+
+        let session_handle = results
+            .lookup_value("session_handle", None)
+            .and_then(|value| value.str().map(str::to_owned))
+            .ok_or_else(|| "portal returned no session_handle".to_string())?;
+
+        let activated_app = app.clone();
+        let activated_session = session_handle.clone();
+        let activated_sub = connection.subscribe_to_signal(
+            Some(PORTAL_BUS),
+            Some(PORTAL_IFACE),
+            Some("Activated"),
+            Some(PORTAL_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let Some((session, id, _ts, _opts)) =
+                    signal.parameters.get::<(ObjectPath, String, u64, Variant)>()
+                {
+                    if session.as_str() == activated_session {
+                        if let Some(action) = Action::from_id(&id) {
+                            handle_shortcut(
+                                &activated_app,
+                                action,
+                                ShortcutEvent {
+                                    id: action as u32,
+                                    state: ShortcutState::Pressed,
+                                },
+                            );
+                        }
+                    }
+                }
+            },
+        );
+        std::mem::forget(activated_sub);
+
+        let deactivated_app = app.clone();
+        let deactivated_session = session_handle.clone();
+        let deactivated_sub = connection.subscribe_to_signal(
+            Some(PORTAL_BUS),
+            Some(PORTAL_IFACE),
+            Some("Deactivated"),
+            Some(PORTAL_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let Some((session, id, _ts, _opts)) =
+                    signal.parameters.get::<(ObjectPath, String, u64, Variant)>()
+                {
+                    if session.as_str() == deactivated_session {
+                        if let Some(action) = Action::from_id(&id) {
+                            handle_shortcut(
+                                &deactivated_app,
+                                action,
+                                ShortcutEvent {
+                                    id: action as u32,
+                                    state: ShortcutState::Released,
+                                },
+                            );
+                        }
+                    }
+                }
+            },
+        );
+        std::mem::forget(deactivated_sub);
+
+        Ok(PortalState {
+            connection,
+            session_handle,
+            last_bound: Vec::new(),
+        })
+    }
+
+    pub fn sync(
+        app: &AppHandle,
+        resolved: &[(Action, Shortcut)],
+    ) -> Result<Vec<&'static str>, String> {
+        let mut guard = PORTAL.lock().unwrap_or_else(|error| error.into_inner());
+        if guard.is_none() {
+            *guard = Some(open_session(app)?);
+        }
+        let state = guard.as_mut().expect("portal initialized");
+
+        let desired: Vec<(Action, String)> = resolved
+            .iter()
+            .filter_map(|&(action, shortcut)| {
+                format_xdg_trigger(shortcut).map(|trigger| (action, trigger))
+            })
+            .collect();
+
+        if desired.is_empty() {
+            state.last_bound.clear();
+            return Ok(Vec::new());
+        }
+
+        if state.last_bound == desired {
+            return Ok(desired.iter().map(|(action, _)| action.id()).collect());
+        }
+
+        let item_ty = VariantTy::new("(sa{sv})").expect("valid shortcut item type");
+        let entries: Vec<Variant> = desired
+            .iter()
+            .map(|(action, trigger)| {
+                let props = VariantDict::new(None);
+                props.insert("description", action.label());
+                props.insert("preferred_trigger", trigger.as_str());
+                Variant::tuple_from_iter([Variant::from(action.id()), props.end()])
+            })
+            .collect();
+        let shortcuts_array = Variant::array_from_iter_with_type(item_ty, entries);
+
+        let handle_token = next_token("bind");
+        let request_path = expected_request_path(&state.connection, &handle_token)?;
+        let options = VariantDict::new(None);
+        options.insert("handle_token", handle_token.as_str());
+        let session_path = ObjectPath::try_from(state.session_handle.clone())
+            .map_err(|error| error.to_string())?;
+        let params = Variant::tuple_from_iter([
+            Variant::from(session_path),
+            shortcuts_array,
+            Variant::from(""),
+            options.end(),
+        ]);
+
+        let (code, _results) = call_portal_request(
+            &state.connection,
+            "BindShortcuts",
+            &params,
+            &request_path,
+            Duration::from_secs(30),
+        )?;
+        if code != 0 {
+            return Err(format!("BindShortcuts declined or cancelled (code {code})"));
+        }
+
+        state.last_bound = desired;
+        Ok(state
+            .last_bound
+            .iter()
+            .map(|(action, _)| action.id())
+            .collect())
     }
 }
 
@@ -400,5 +902,34 @@ mod tests {
         assert_eq!(Action::VolumeUp.media_event(), Some("volumeUp"));
         assert_eq!(Action::VolumeDown.media_event(), Some("volumeDown"));
         assert_eq!(Action::ToggleMiniPlayer.media_event(), None);
+        for action in Action::ALL {
+            assert_eq!(Action::from_id(action.id()), Some(action));
+            assert!(!action.label().is_empty());
+        }
+        assert_eq!(Action::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn formats_xdg_portal_shortcut_triggers() {
+        let (mods, code) = parse_shortcut("Ctrl+Shift+KeyP").unwrap();
+        assert_eq!(
+            format_xdg_trigger(Shortcut::new(mods, code)).as_deref(),
+            Some("CTRL+SHIFT+p")
+        );
+        let (mods, code) = parse_shortcut("Meta+Alt+Digit1").unwrap();
+        assert_eq!(
+            format_xdg_trigger(Shortcut::new(mods, code)).as_deref(),
+            Some("ALT+LOGO+1")
+        );
+        let (mods, code) = parse_shortcut("F8").unwrap();
+        assert_eq!(
+            format_xdg_trigger(Shortcut::new(mods, code)).as_deref(),
+            Some("F8")
+        );
+        let (mods, code) = parse_shortcut("MediaTrackNext").unwrap();
+        assert_eq!(
+            format_xdg_trigger(Shortcut::new(mods, code)).as_deref(),
+            Some("XF86AudioNext")
+        );
     }
 }

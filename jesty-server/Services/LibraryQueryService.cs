@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Jesty.Music.Api.Domain;
 using Jesty.Music.Api.Infrastructure;
 using Microsoft.EntityFrameworkCore;
@@ -17,6 +18,11 @@ public sealed record PagedSongs(
     int Page,
     int PageSize,
     bool HasMore);
+
+public sealed record ArtistSearchResult(
+    string Name,
+    int SongCount,
+    Guid? CoverSongId);
 
 public sealed record LibrarySongsQuery(
     string? Search = null,
@@ -48,6 +54,116 @@ public sealed class LibraryQueryService
 
     public const int DefaultPagedThreshold = 20000;
     public const int MaxPageSize = 200;
+
+    private static readonly Regex FeatureMarker = new(
+        @"\s+(?:feat\.?|ft\.?|featuring|with)\s+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex BandAndMarker = new(
+        @"\band\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex CollaboratorSplit = new(
+        @"\s*[,;]\s*",
+        RegexOptions.Compiled);
+    private static readonly Regex TheSegment = new(
+        @"^the\s",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    public static string PrimaryArtist(string? credit)
+    {
+        var raw = credit?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return string.Empty;
+        }
+
+        var lead = FeatureMarker.Split(raw, 2)[0].Trim();
+        if (lead.Length == 0)
+        {
+            return raw;
+        }
+
+        if (lead.Contains('&') || lead.Contains('+') || BandAndMarker.IsMatch(lead))
+        {
+            return lead;
+        }
+
+        var segments = CollaboratorSplit
+            .Split(lead)
+            .Select(part => part.Trim())
+            .Where(part => part.Length > 0)
+            .ToArray();
+        if (segments.Length > 1 && segments.Skip(1).Any(segment => TheSegment.IsMatch(segment)))
+        {
+            return lead;
+        }
+
+        return segments.Length > 0 ? segments[0] : lead;
+    }
+
+    public async Task<ArtistSearchResult[]> SearchArtistsAsync(
+        string? query,
+        int limit = 8,
+        CancellationToken cancellationToken = default)
+    {
+        var normalized = MusicDbContext.Unaccent(query).Trim().ToLowerInvariant();
+        if (normalized.Length < 2)
+        {
+            return [];
+        }
+
+        var maxResults = Math.Clamp(limit, 1, 20);
+        var rows = await database.Songs
+            .AsNoTracking()
+            .Where(song =>
+                song.Artist != null
+                && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(normalized))
+            .Select(song => new { song.Id, song.Artist, song.CoverSourceUrl })
+            .ToListAsync(cancellationToken);
+
+        var grouped = new Dictionary<string, (string Name, int Count, Guid? CoverSongId, bool HasArt)>(
+            StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            var lead = PrimaryArtist(row.Artist);
+            if (lead.Length == 0)
+            {
+                continue;
+            }
+
+            var key = MusicDbContext.Unaccent(lead).ToLowerInvariant();
+            if (!key.Contains(normalized, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var hasArt = !string.IsNullOrWhiteSpace(row.CoverSourceUrl);
+            if (grouped.TryGetValue(key, out var existing))
+            {
+                var coverId = existing.HasArt ? existing.CoverSongId : (hasArt ? row.Id : existing.CoverSongId);
+                grouped[key] = (
+                    existing.Name,
+                    existing.Count + 1,
+                    coverId,
+                    existing.HasArt || hasArt);
+            }
+            else
+            {
+                grouped[key] = (lead, 1, row.Id, hasArt);
+            }
+        }
+
+        return grouped
+            .OrderBy(pair =>
+                pair.Key == normalized ? 0 : pair.Key.StartsWith(normalized, StringComparison.Ordinal) ? 1 : 2)
+            .ThenByDescending(pair => pair.Value.Count)
+            .ThenBy(pair => pair.Value.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(maxResults)
+            .Select(pair => new ArtistSearchResult(
+                pair.Value.Name,
+                pair.Value.Count,
+                pair.Value.CoverSongId))
+            .ToArray();
+    }
 
     public async Task<LibraryMeta> GetMetaAsync(
         int threshold,

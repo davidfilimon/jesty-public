@@ -4759,6 +4759,58 @@ button,
   margin: 0;
 }
 
+.radio-dj-voice__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.radio-dj-voice__saved {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.radio-dj-voice__form {
+  display: grid;
+  gap: 10px;
+}
+
+.radio-dj-voice__field input[type='file'] {
+  max-width: 460px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.radio-dj-voice__field textarea {
+  width: 100%;
+  max-width: 460px;
+  min-height: 72px;
+  padding: 9px 11px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.radio-dj-voice__field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--canvas);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.radio-dj-voice__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
 .radio-dj-live {
   display: inline-flex;
   align-items: center;

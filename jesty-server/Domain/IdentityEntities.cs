@@ -33,6 +33,21 @@ public sealed class UserAccount
     public ICollection<LikedSong> LikedSongs { get; } = new List<LikedSong>();
 }
 
+/// <summary>
+/// A listener's optional Radio DJ reference recording. The audio is already
+/// trimmed to the configured maximum and converted to mono WAV so it can be
+/// sent to Chatterbox as a one-shot clone without touching server-wide voices.
+/// </summary>
+public sealed class UserRadioVoice
+{
+    public Guid UserId { get; set; }
+    public string RefText { get; set; } = string.Empty;
+    public byte[] AudioData { get; set; } = [];
+    public double DurationSeconds { get; set; }
+    public bool UseCustom { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
 public sealed class InviteCode
 {
     public Guid Id { get; set; }

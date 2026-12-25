@@ -38,6 +38,7 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
 
     public DbSet<Song> Songs => Set<Song>();
     public DbSet<UserAccount> Users => Set<UserAccount>();
+    public DbSet<UserRadioVoice> UserRadioVoices => Set<UserRadioVoice>();
     public DbSet<DirectMessage> DirectMessages => Set<DirectMessage>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<InviteCode> InviteCodes => Set<InviteCode>();
@@ -174,6 +175,31 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.Property(user => user.TasteConfigured)
                 .HasColumnName("taste_configured")
                 .HasDefaultValue(false);
+        });
+        modelBuilder.Entity<UserRadioVoice>(entity =>
+        {
+            entity.ToTable("user_radio_voices");
+            entity.HasKey(voice => voice.UserId);
+            entity.Property(voice => voice.UserId).HasColumnName("user_id");
+            entity.Property(voice => voice.RefText)
+                .HasColumnName("ref_text")
+                .HasColumnType("text")
+                .IsRequired();
+            entity.Property(voice => voice.AudioData)
+                .HasColumnName("audio_data")
+                .IsRequired();
+            entity.Property(voice => voice.DurationSeconds)
+                .HasColumnName("duration_seconds");
+            entity.Property(voice => voice.UseCustom)
+                .HasColumnName("use_custom")
+                .HasDefaultValue(false);
+            entity.Property(voice => voice.UpdatedAt)
+                .HasColumnName("updated_at")
+                .IsRequired();
+            entity.HasOne<UserAccount>()
+                .WithMany()
+                .HasForeignKey(voice => voice.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<RefreshToken>(entity =>
         {

@@ -112,7 +112,8 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   ends.
 - **Optional AI Radio DJ** — on Web/Desktop, a local Chatterbox Turbo voice and
   optional Ollama scripts drop in between tracks, with voice rotation, styles,
-  pronunciation hints, FFmpeg mastering and voice preview; see
+  pronunciation hints, FFmpeg mastering, voice preview and optional per-listener
+  custom voice uploads; see
   [`docs/RADIO_DJ.md`](docs/RADIO_DJ.md) and the optional
   `docker-compose.radio-dj.yml` overlay.
 - **Radio** — search and stream stations from the free Radio Browser directory.

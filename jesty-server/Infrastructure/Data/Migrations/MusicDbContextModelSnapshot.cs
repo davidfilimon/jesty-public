@@ -1148,6 +1148,41 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                     b.ToTable("users", (string)null);
                 });
 
+            modelBuilder.Entity("Jesty.Music.Api.Domain.UserRadioVoice", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<byte[]>("AudioData")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("audio_data");
+
+                    b.Property<double>("DurationSeconds")
+                        .HasColumnType("double precision")
+                        .HasColumnName("duration_seconds");
+
+                    b.Property<string>("RefText")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("ref_text");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<bool>("UseCustom")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("use_custom");
+
+                    b.HasKey("UserId");
+
+                    b.ToTable("user_radio_voices", (string)null);
+                });
+
             modelBuilder.Entity("Jesty.Music.Api.Domain.UserSmartPlaylist", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1483,6 +1518,15 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                     b.Navigation("Song");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Jesty.Music.Api.Domain.UserRadioVoice", b =>
+                {
+                    b.HasOne("Jesty.Music.Api.Domain.UserAccount", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Jesty.Music.Api.Domain.UserSmartPlaylist", b =>

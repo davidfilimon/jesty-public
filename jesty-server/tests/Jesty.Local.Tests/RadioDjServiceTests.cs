@@ -411,6 +411,144 @@ public sealed class RadioDjServiceTests
     }
 
     [Fact]
+    public async Task UsesListenerCustomVoiceAsOneShotMultipartClone()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "Quiet Orbit",
+            Artist = "City Lights",
+            Album = "Weekend Synth",
+            Genre = "Electronic",
+            Year = 2026,
+            FilePath = "/music/Quiet Orbit.m4a",
+            Format = "m4a",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Songs.Add(song);
+        database.UserRadioVoices.Add(new UserRadioVoice
+        {
+            UserId = userId,
+            RefText = "Hello from my custom voice",
+            AudioData = [0x52, 0x49, 0x46, 0x46, 0x24, 0x00],
+            DurationSeconds = 5,
+            UseCustom = true,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+
+        string? contentType = null;
+        string? body = null;
+        var wavBytes = new byte[] { 0x52, 0x49, 0x46, 0x46, 0x24, 0x00 };
+        var handler = new StubHttpMessageHandler(async request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/audio/speech", StringComparison.Ordinal))
+            {
+                contentType = request.Content?.Headers.ContentType?.MediaType;
+                var raw = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync();
+                body = Encoding.UTF8.GetString(raw);
+                var content = new ByteArrayContent(wavBytes);
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:TtsVoice"] = "jesty-dj.wav"
+            },
+            handler);
+
+        var response = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, null, 20),
+            database,
+            CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.True(response.HasAudio);
+        Assert.Equal("custom", response.Voice);
+        Assert.Equal("multipart/form-data", contentType);
+        Assert.Contains("ref_text", body);
+        Assert.Contains("Hello from my custom voice", body);
+        Assert.Contains("reference.wav", body);
+    }
+
+    [Fact]
+    public async Task FallsBackToServerVoiceWhenCustomVoiceFails()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "Quiet Orbit",
+            Artist = "City Lights",
+            FilePath = "/music/Quiet Orbit.m4a",
+            Format = "m4a",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Songs.Add(song);
+        database.UserRadioVoices.Add(new UserRadioVoice
+        {
+            UserId = userId,
+            RefText = "Hello from my custom voice",
+            AudioData = [0x52, 0x49, 0x46, 0x46, 0x24, 0x00],
+            DurationSeconds = 5,
+            UseCustom = true,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+
+        var voices = new List<string>();
+        var wavBytes = new byte[] { 0x52, 0x49, 0x46, 0x46, 0x24, 0x00 };
+        var handler = new StubHttpMessageHandler(async request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.EndsWith("/audio/speech", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            }
+
+            if (request.Content?.Headers.ContentType?.MediaType == "multipart/form-data")
+            {
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+
+            var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync();
+            using var document = JsonDocument.Parse(body);
+            voices.Add(document.RootElement.GetProperty("voice").GetString() ?? string.Empty);
+            var content = new ByteArrayContent(wavBytes);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:TtsVoice"] = "jesty-dj.wav"
+            },
+            handler);
+
+        var response = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, null, 20),
+            database,
+            CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.True(response.HasAudio);
+        Assert.Equal("jesty-dj.wav", response.Voice);
+        Assert.Equal(["jesty-dj.wav"], voices);
+    }
+
+    [Fact]
     public async Task MastersWavThroughFfmpegWhenAvailable()
     {
         var ffmpeg = FindFfmpeg();

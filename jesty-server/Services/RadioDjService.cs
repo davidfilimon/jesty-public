@@ -216,12 +216,14 @@ public sealed partial class RadioDjService
 
         var (script, usedLlm) = await CreateScriptAsync(userId, context, settings, cancellationToken);
         RememberScript(userId, script);
+        var customVoice = await LoadCustomVoiceAsync(userId, request.Voice, database, cancellationToken);
         return await SynthesizeAndRespondAsync(
             userId,
             script,
             usedLlm,
             settings,
-            SelectVoice(settings),
+            customVoice is null ? SelectVoice(settings) : "custom",
+            customVoice,
             cancellationToken);
     }
 
@@ -272,14 +274,38 @@ public sealed partial class RadioDjService
             script = SamplePreviewLine.Replace("Jesty FM", settings.StationName, StringComparison.Ordinal);
         }
 
-        var previewVoice = SelectVoice(settings, request.Voice);
+        var customVoice = await LoadCustomVoiceAsync(userId, request.Voice, database, cancellationToken);
+        var previewVoice = customVoice is null ? SelectVoice(settings, request.Voice) : "custom";
         return await SynthesizeAndRespondAsync(
             userId,
             script,
             usedLlm,
             settings,
             previewVoice,
+            customVoice,
             cancellationToken);
+    }
+
+    private static async Task<CustomVoiceReference?> LoadCustomVoiceAsync(
+        Guid userId,
+        string? requestedVoice,
+        MusicDbContext database,
+        CancellationToken cancellationToken)
+    {
+        // An explicit voice (for example the admin preview picker) always wins.
+        if (!string.IsNullOrWhiteSpace(requestedVoice))
+        {
+            return null;
+        }
+
+        var row = await database.UserRadioVoices
+            .AsNoTracking()
+            .Where(voice => voice.UserId == userId && voice.UseCustom)
+            .Select(voice => new { voice.AudioData, voice.RefText })
+            .FirstOrDefaultAsync(cancellationToken);
+        return row is null || row.AudioData.Length == 0 || string.IsNullOrWhiteSpace(row.RefText)
+            ? null
+            : new CustomVoiceReference(row.AudioData, row.RefText.Trim());
     }
 
     private async Task<RadioDjIntroResponse> SynthesizeAndRespondAsync(
@@ -288,15 +314,26 @@ public sealed partial class RadioDjService
         bool usedLlm,
         RadioDjConfig settings,
         string voice,
+        CustomVoiceReference? customVoice,
         CancellationToken cancellationToken)
     {
-        var synthesized = await TrySynthesizeAudioAsync(script, settings, voice, cancellationToken);
+        var effectiveVoice = voice;
+        var synthesized = await TrySynthesizeAudioAsync(script, settings, voice, customVoice, cancellationToken);
+        if (synthesized is null && customVoice is not null)
+        {
+            // A broken/unsupported clone reference must not silence the host;
+            // fall back to the server's configured default voice.
+            logger.LogWarning("Custom Radio DJ voice failed; falling back to the server voice.");
+            effectiveVoice = SelectVoice(settings);
+            synthesized = await TrySynthesizeAudioAsync(script, settings, effectiveVoice, null, cancellationToken);
+        }
+
         if (synthesized is not null)
         {
             var clipId = StoreClip(userId, synthesized.Value.Bytes, synthesized.Value.ContentType);
             return new RadioDjIntroResponse(
                 Script: script,
-                Voice: voice,
+                Voice: effectiveVoice,
                 VoiceLabel: settings.StationName,
                 UsedLlm: usedLlm,
                 HasAudio: true,
@@ -306,7 +343,7 @@ public sealed partial class RadioDjService
 
         return new RadioDjIntroResponse(
             Script: script,
-            Voice: voice,
+            Voice: effectiveVoice,
             VoiceLabel: settings.StationName,
             UsedLlm: usedLlm,
             HasAudio: false,
@@ -423,6 +460,7 @@ public sealed partial class RadioDjService
         string script,
         RadioDjConfig settings,
         string voice,
+        CustomVoiceReference? customVoice,
         CancellationToken cancellationToken)
     {
         try
@@ -438,30 +476,52 @@ public sealed partial class RadioDjService
                 message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.TtsApiKey);
             }
 
-            var payload = new Dictionary<string, object?>
+            var input = PrepareTtsInput(script, settings.Pronunciations);
+            if (customVoice is not null)
             {
-                ["model"] = settings.TtsModel,
-                ["input"] = PrepareTtsInput(script, settings.Pronunciations),
-                ["voice"] = voice,
-                ["response_format"] = "wav",
-            };
-            if (settings.TtsTemperature is { } temperature)
-            {
-                payload["temperature"] = temperature;
+                // Chatterbox's one-shot clone endpoint takes the reference WAV
+                // and its transcript as multipart fields; nothing is written to
+                // the shared voices.json or served from disk.
+                var form = new MultipartFormDataContent
+                {
+                    { new StringContent(settings.TtsModel), "model" },
+                    { new StringContent(input), "input" },
+                    { new StringContent("clone"), "voice" },
+                    { new StringContent("wav"), "response_format" },
+                    { new StringContent(customVoice.RefText), "ref_text" },
+                };
+                var audioContent = new ByteArrayContent(customVoice.AudioData);
+                audioContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+                form.Add(audioContent, "ref_audio", "reference.wav");
+                message.Content = form;
             }
-            if (settings.TtsExaggeration is { } exaggeration)
+            else
             {
-                payload["exaggeration"] = exaggeration;
+                var payload = new Dictionary<string, object?>
+                {
+                    ["model"] = settings.TtsModel,
+                    ["input"] = input,
+                    ["voice"] = voice,
+                    ["response_format"] = "wav",
+                };
+                if (settings.TtsTemperature is { } temperature)
+                {
+                    payload["temperature"] = temperature;
+                }
+                if (settings.TtsExaggeration is { } exaggeration)
+                {
+                    payload["exaggeration"] = exaggeration;
+                }
+                if (settings.TtsCfgWeight is { } cfgWeight)
+                {
+                    payload["cfg_weight"] = cfgWeight;
+                }
+                if (settings.TtsSpeed is { } speed)
+                {
+                    payload["speed"] = speed;
+                }
+                message.Content = JsonContent.Create(payload);
             }
-            if (settings.TtsCfgWeight is { } cfgWeight)
-            {
-                payload["cfg_weight"] = cfgWeight;
-            }
-            if (settings.TtsSpeed is { } speed)
-            {
-                payload["speed"] = speed;
-            }
-            message.Content = JsonContent.Create(payload);
 
             using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
             if (!response.IsSuccessStatusCode)
@@ -1304,6 +1364,8 @@ public sealed partial class RadioDjService
         string ContentType,
         DateTimeOffset CreatedAt,
         DateTimeOffset ExpiresAt);
+
+    private sealed record CustomVoiceReference(byte[] AudioData, string RefText);
 
     [GeneratedRegex(@"<think>.*?</think>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex ThinkBlockPattern();

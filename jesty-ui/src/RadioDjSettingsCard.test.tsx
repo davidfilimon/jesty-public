@@ -8,6 +8,10 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...actual,
     getRadioDjStatus: vi.fn(),
+    getRadioDjVoice: vi.fn(),
+    uploadRadioDjVoice: vi.fn(),
+    setRadioDjVoicePreference: vi.fn(),
+    deleteRadioDjVoice: vi.fn(),
     previewRadioDjVoice: vi.fn(),
     fetchRadioDjClipUrl: vi.fn(),
   }
@@ -21,7 +25,15 @@ vi.mock('./radioDj', async (importOriginal) => {
   }
 })
 
-import { fetchRadioDjClipUrl, getRadioDjStatus, previewRadioDjVoice } from './api'
+import {
+  fetchRadioDjClipUrl,
+  deleteRadioDjVoice,
+  getRadioDjStatus,
+  getRadioDjVoice,
+  previewRadioDjVoice,
+  setRadioDjVoicePreference,
+  uploadRadioDjVoice,
+} from './api'
 import { playRadioDjClip } from './radioDj'
 
 const withAccessToken = async <T,>(action: (token: string) => Promise<T>): Promise<T> =>
@@ -36,6 +48,13 @@ describe('RadioDjSettingsCard', () => {
     localStorage.clear()
     writePlaybackSettings(defaultPlaybackSettings)
     vi.clearAllMocks()
+    vi.mocked(getRadioDjVoice).mockResolvedValue({
+      hasCustomVoice: false,
+      useCustomVoice: false,
+      refText: null,
+      durationSeconds: null,
+      updatedAt: null,
+    })
   })
 
   it('disables the toggle when no local voice server is configured', async () => {
@@ -114,5 +133,57 @@ describe('RadioDjSettingsCard', () => {
     fireEvent.change(slider, { target: { value: '15' } })
     expect(screen.getByText('After every song')).toBeTruthy()
     expect(readPlaybackSettings().radioDjEverySongs).toBe(1)
+  })
+
+  it('uploads, selects and removes a custom voice', async () => {
+    vi.mocked(getRadioDjStatus).mockResolvedValue({
+      enabled: true,
+      ttsConfigured: true,
+      llmConfigured: true,
+      stationName: 'Jesty FM',
+    })
+    const saved = {
+      hasCustomVoice: true,
+      useCustomVoice: true,
+      refText: 'Hello from my own voice',
+      durationSeconds: 5,
+      updatedAt: '2026-12-25T18:00:00Z',
+    }
+    vi.mocked(uploadRadioDjVoice).mockResolvedValue(saved)
+    vi.mocked(setRadioDjVoicePreference).mockResolvedValue({
+      ...saved,
+      useCustomVoice: false,
+    })
+    vi.mocked(deleteRadioDjVoice).mockResolvedValue({
+      hasCustomVoice: false,
+      useCustomVoice: false,
+      refText: null,
+      durationSeconds: null,
+      updatedAt: null,
+    })
+
+    render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
+
+    const fileInput = await screen.findByLabelText('Audio file') as HTMLInputElement
+    const transcript = screen.getByLabelText('Transcript') as HTMLTextAreaElement
+    const file = new File(['audio'], 'my-voice.wav', { type: 'audio/wav' })
+    fireEvent.change(fileInput, { target: { files: [file] } })
+    fireEvent.change(transcript, { target: { value: '  Hello from my own voice  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save custom voice' }))
+
+    await waitFor(() => expect(uploadRadioDjVoice).toHaveBeenCalledWith(
+      'test-token',
+      file,
+      'Hello from my own voice',
+    ))
+    expect(await screen.findByText(/Custom voice saved \(5s\)/)).toBeTruthy()
+    expect(screen.getByText('My custom voice', { selector: '.playback-settings__value' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Server default' }))
+    await waitFor(() => expect(setRadioDjVoicePreference).toHaveBeenCalledWith('test-token', false))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove custom voice' }))
+    await waitFor(() => expect(deleteRadioDjVoice).toHaveBeenCalledWith('test-token'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove custom voice' })).toBeNull())
   })
 })

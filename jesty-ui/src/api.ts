@@ -2226,6 +2226,50 @@ export function getRadioDjStatus(accessToken: string): Promise<RadioDjStatus> {
   return request('/api/radio-dj/status', authorizedRequest(accessToken))
 }
 
+export interface RadioDjUserVoiceStatus {
+  hasCustomVoice: boolean
+  useCustomVoice: boolean
+  refText: string | null
+  durationSeconds: number | null
+  updatedAt: string | null
+}
+
+export function getRadioDjVoice(accessToken: string): Promise<RadioDjUserVoiceStatus> {
+  return request('/api/radio-dj/voice', authorizedRequest(accessToken))
+}
+
+export function uploadRadioDjVoice(
+  accessToken: string,
+  file: File,
+  refText: string,
+): Promise<RadioDjUserVoiceStatus> {
+  const formData = new FormData()
+  formData.append('audio', file, file.name)
+  formData.append('refText', refText)
+  return request('/api/radio-dj/voice', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: formData,
+  })
+}
+
+export function setRadioDjVoicePreference(
+  accessToken: string,
+  useCustom: boolean,
+): Promise<RadioDjUserVoiceStatus> {
+  return request(
+    '/api/radio-dj/voice',
+    jsonRequest('PUT', { useCustom }, accessToken),
+  )
+}
+
+export function deleteRadioDjVoice(accessToken: string): Promise<RadioDjUserVoiceStatus> {
+  return request('/api/radio-dj/voice', {
+    ...authorizedRequest(accessToken),
+    method: 'DELETE',
+  })
+}
+
 export function generateRadioDjIntro(
   accessToken: string,
   input: {

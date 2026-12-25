@@ -223,6 +223,7 @@ builder.Services.AddHttpClient(RadioDjService.LlmHttpClientName, client =>
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 builder.Services.AddSingleton<RadioDjService>();
+builder.Services.AddScoped<RadioDjUserVoiceService>();
 // Proxies are resolved from configuration and the current setup mode on every
 // request, so enabling a tunnel from the admin panel takes effect immediately
 // instead of waiting for a restart. Only listed proxies are trusted, otherwise
@@ -4173,6 +4174,95 @@ app.MapGet("/api/radio/countries", async (
 app.MapGet("/api/radio-dj/status", (RadioDjService radioDj) =>
     Results.Ok(radioDj.GetStatus()))
     .RequireAuthorization("UserAccess");
+
+app.MapGet("/api/radio-dj/voice", async (
+    ClaimsPrincipal user,
+    RadioDjUserVoiceService voices,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    return Results.Ok(await voices.GetStatusAsync(userId.Value, cancellationToken));
+}).RequireAuthorization("UserAccess");
+
+app.MapPost("/api/radio-dj/voice", async (
+    HttpRequest request,
+    ClaimsPrincipal user,
+    RadioDjUserVoiceService voices,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (!request.HasFormContentType)
+    {
+        return Results.BadRequest(new { error = "Upload the voice recording as form data." });
+    }
+
+    try
+    {
+        var form = await request.ReadFormAsync(cancellationToken);
+        var file = form.Files.GetFile("audio") ?? form.Files.FirstOrDefault();
+        var status = await voices.SaveAsync(userId.Value, file, form["refText"].ToString(), cancellationToken);
+        return Results.Ok(status);
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+    catch (InvalidOperationException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+})
+.RequireAuthorization("UserAccess")
+.RequireRateLimiting("upload")
+.WithMetadata(
+    new RequestSizeLimitAttribute(15_000_000),
+    new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 15_000_000 });
+
+app.MapPut("/api/radio-dj/voice", async (
+    UpdateRadioDjVoicePreferenceRequest request,
+    ClaimsPrincipal user,
+    RadioDjUserVoiceService voices,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    try
+    {
+        return Results.Ok(await voices.SetUseCustomAsync(userId.Value, request.UseCustom, cancellationToken));
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+}).RequireAuthorization("UserAccess");
+
+app.MapDelete("/api/radio-dj/voice", async (
+    ClaimsPrincipal user,
+    RadioDjUserVoiceService voices,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    return Results.Ok(await voices.DeleteAsync(userId.Value, cancellationToken));
+}).RequireAuthorization("UserAccess");
 
 app.MapGet("/api/admin/radio-dj", (RadioDjService radioDj) =>
     Results.Ok(radioDj.GetAdminSettings()))

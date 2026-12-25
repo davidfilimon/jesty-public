@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import {
+  deleteRadioDjVoice,
   fetchRadioDjClipUrl,
   getRadioDjStatus,
+  getRadioDjVoice,
   previewRadioDjVoice,
+  setRadioDjVoicePreference,
+  uploadRadioDjVoice,
   type RadioDjStatus,
+  type RadioDjUserVoiceStatus,
   type WithAccessToken,
 } from './api'
 import { usePlaybackSettings } from './playbackSettings'
@@ -27,6 +32,13 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewPlaying, setPreviewPlaying] = useState(false)
   const [previewError, setPreviewError] = useState('')
+  const [voiceStatus, setVoiceStatus] = useState<RadioDjUserVoiceStatus | null>(null)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceFile, setVoiceFile] = useState<File | null>(null)
+  const [voiceRefText, setVoiceRefText] = useState('')
+  const [voiceError, setVoiceError] = useState('')
+  const [voiceNotice, setVoiceNotice] = useState('')
+  const voiceFileRef = useRef<HTMLInputElement>(null)
   const previewPlaybackRef = useRef<ActiveDjPlayback | null>(null)
   const previewBlobUrlRef = useRef<string | null>(null)
   const previewSeqRef = useRef(0)
@@ -65,7 +77,81 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
   }, [])
 
   const available = Boolean(status?.enabled && status?.ttsConfigured)
+  const useCustomVoice = Boolean(voiceStatus?.hasCustomVoice && voiceStatus.useCustomVoice)
   const sliderValue = MAX_EVERY_SONGS + MIN_EVERY_SONGS - settings.radioDjEverySongs
+
+  useEffect(() => {
+    if (!available) return
+    let cancelled = false
+    void withAccessToken((token) => getRadioDjVoice(token))
+      .then((next) => {
+        if (!cancelled) setVoiceStatus(next)
+      })
+      .catch(() => {
+        if (!cancelled) setVoiceStatus(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [available, withAccessToken])
+
+  function errorMessage(cause: unknown, fallback: string) {
+    return cause instanceof Error ? cause.message : fallback
+  }
+
+  async function chooseVoice(useCustom: boolean) {
+    if (voiceBusy) return
+    if (useCustom && !voiceStatus?.hasCustomVoice) return
+    setVoiceBusy(true)
+    setVoiceError('')
+    setVoiceNotice('')
+    try {
+      const next = await withAccessToken((token) => setRadioDjVoicePreference(token, useCustom))
+      setVoiceStatus(next)
+      setVoiceNotice(useCustom ? 'Using your custom voice.' : 'Using the server default voice.')
+    } catch (cause) {
+      setVoiceError(errorMessage(cause, 'Could not change the Radio DJ voice.'))
+    } finally {
+      setVoiceBusy(false)
+    }
+  }
+
+  async function saveVoice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (voiceBusy || !voiceFile || voiceRefText.trim().length < 3) return
+    setVoiceBusy(true)
+    setVoiceError('')
+    setVoiceNotice('')
+    try {
+      const next = await withAccessToken((token) =>
+        uploadRadioDjVoice(token, voiceFile, voiceRefText.trim()))
+      setVoiceStatus(next)
+      setVoiceFile(null)
+      setVoiceRefText('')
+      if (voiceFileRef.current) voiceFileRef.current.value = ''
+      setVoiceNotice('Custom voice saved and selected.')
+    } catch (cause) {
+      setVoiceError(errorMessage(cause, 'Could not save the custom voice.'))
+    } finally {
+      setVoiceBusy(false)
+    }
+  }
+
+  async function removeVoice() {
+    if (voiceBusy) return
+    setVoiceBusy(true)
+    setVoiceError('')
+    setVoiceNotice('')
+    try {
+      const next = await withAccessToken((token) => deleteRadioDjVoice(token))
+      setVoiceStatus(next)
+      setVoiceNotice('Custom voice removed. Using the server default voice.')
+    } catch (cause) {
+      setVoiceError(errorMessage(cause, 'Could not remove the custom voice.'))
+    } finally {
+      setVoiceBusy(false)
+    }
+  }
   const sliderFill = ((sliderValue - MIN_EVERY_SONGS) / (MAX_EVERY_SONGS - MIN_EVERY_SONGS)) * 100
 
   function stopPreview() {
@@ -178,6 +264,95 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
           {previewError && (
             <span className="radio-dj-settings__hint" role="alert">{previewError}</span>
           )}
+        </div>
+      )}
+
+      {available && (
+        <div className="playback-settings__field radio-dj-voice">
+          <div className="playback-settings__label-row">
+            <span className="playback-settings__label">Voice</span>
+            <span className="playback-settings__value">
+              {useCustomVoice ? 'My custom voice' : 'Server default'}
+            </span>
+          </div>
+          <div className="radio-dj-voice__choices" role="radiogroup" aria-label="Radio DJ voice">
+            <label className="checkbox-row">
+              <input
+                checked={!useCustomVoice}
+                disabled={voiceBusy}
+                name="radio-dj-voice-source"
+                onChange={() => void chooseVoice(false)}
+                type="radio"
+              />
+              <span>Server default</span>
+            </label>
+            <label className="checkbox-row">
+              <input
+                checked={useCustomVoice}
+                disabled={voiceBusy || !voiceStatus?.hasCustomVoice}
+                name="radio-dj-voice-source"
+                onChange={() => void chooseVoice(true)}
+                type="radio"
+              />
+              <span>My custom voice</span>
+            </label>
+          </div>
+          {voiceStatus?.hasCustomVoice && (
+            <div className="radio-dj-voice__saved">
+              <p className="radio-dj-settings__hint">
+                Custom voice saved
+                {typeof voiceStatus.durationSeconds === 'number'
+                  ? ` (${Math.round(voiceStatus.durationSeconds)}s)`
+                  : ''}
+                . Uploading another file replaces it.
+              </p>
+              <button
+                className="text-button"
+                disabled={voiceBusy}
+                onClick={() => void removeVoice()}
+                type="button"
+              >
+                Remove custom voice
+              </button>
+            </div>
+          )}
+          <form className="radio-dj-voice__form" onSubmit={(event) => void saveVoice(event)}>
+            <p className="radio-dj-settings__hint">
+              Upload 2–10 seconds of clean speech with no music. Longer recordings are trimmed at 10 seconds.
+            </p>
+            <div className="profile-field radio-dj-voice__field">
+              <label htmlFor="radio-dj-voice-file">Audio file</label>
+              <input
+                accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus,.webm,audio/*"
+                id="radio-dj-voice-file"
+                onChange={(event) => setVoiceFile(event.currentTarget.files?.[0] ?? null)}
+                ref={voiceFileRef}
+                type="file"
+              />
+            </div>
+            <div className="profile-field radio-dj-voice__field">
+              <label htmlFor="radio-dj-voice-text">Transcript</label>
+              <textarea
+                id="radio-dj-voice-text"
+                maxLength={800}
+                onChange={(event) => setVoiceRefText(event.currentTarget.value)}
+                placeholder="Type exactly what is said in the recording"
+                rows={3}
+                value={voiceRefText}
+              />
+            </div>
+            <div className="radio-dj-voice__actions">
+              <button
+                className="text-button"
+                disabled={voiceBusy || !voiceFile || voiceRefText.trim().length < 3}
+                type="submit"
+              >
+                {voiceBusy ? 'Saving voice…' : 'Save custom voice'}
+              </button>
+              {voiceError && <span className="form-error" role="alert">{voiceError}</span>}
+              {voiceNotice && <span className="radio-dj-settings__hint" role="status">{voiceNotice}</span>}
+            </div>
+          </form>
         </div>
       )}
 

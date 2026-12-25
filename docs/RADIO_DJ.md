@@ -24,8 +24,9 @@ server and an `ollama` container:
 
 3. Open the admin panel → **Setup** → **Radio DJ**. Pick the station name, voice
    file(s), and style, then press **Preview voice** to hear the result.
-4. In the listener's Profile → **Radio DJ**, enable the feature and choose how
-   often it speaks (after every song, or every 2–15 songs).
+4. In the listener's Profile → **Radio DJ**, enable the feature, choose how
+   often it speaks (after every song, or every 2–15 songs), and optionally
+   upload a short custom voice recording (up to 10 seconds) with its transcript.
 
 The first synthesis downloads the Chatterbox weights into the
 `jesty-chatterbox-hf` volume, so it can take a few minutes. If you run without
@@ -70,6 +71,12 @@ GPU for `chatterbox` and/or `ollama`.
   applies a light broadcast EQ/compressor, normalises the voice to -16 LUFS,
   and pads the clip before it reaches the browser. If FFmpeg is missing the raw
   voice clip is used.
+- **Per-listener custom voice** — each listener can upload 2–10 seconds of
+  clean speech plus its exact transcript in Profile → Radio DJ, then switch
+  between the server's default voice and their own. The server trims and
+  converts the upload to mono WAV with FFmpeg, keeps it private to that account,
+  and sends it to Chatterbox as a one-shot clone. If the custom voice fails, the
+  break falls back to the server's default voice.
 - **Mixing** — the music ducks to 22% with a short ramp while the host speaks;
   the browser adds a gentle safety EQ/compressor on top of the mastered clip.
 - **Preview** — Profile → Radio DJ and Admin → Setup → Radio DJ both have a

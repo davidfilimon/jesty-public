@@ -35,6 +35,17 @@ public sealed record RadioDjPreviewRequest(
     string? Voice,
     int? LocalHour);
 
+/// <summary>The signed-in listener's optional custom Radio DJ voice.</summary>
+public sealed record RadioDjUserVoiceStatus(
+    bool HasCustomVoice,
+    bool UseCustomVoice,
+    string? RefText,
+    double? DurationSeconds,
+    DateTimeOffset? UpdatedAt);
+
+/// <summary>Switch between the server's default host voice and the listener's upload.</summary>
+public sealed record UpdateRadioDjVoicePreferenceRequest(bool UseCustom);
+
 /// <summary>Generated DJ script and optional server-synthesised audio clip reference.</summary>
 public sealed record RadioDjIntroResponse(
     string Script,

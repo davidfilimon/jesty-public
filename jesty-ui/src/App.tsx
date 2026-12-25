@@ -134,7 +134,7 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
-import { nextRadioDjInterval, playRadioDjClip, type ActiveDjPlayback } from './radioDj'
+import { playRadioDjClip, type ActiveDjPlayback } from './radioDj'
 import { type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
 import { useEqualizerProfile } from './deviceEqualizer'
@@ -2466,8 +2466,9 @@ function LibraryScreen({
   crossfadeSecondsRef.current = playbackSettings.crossfadeSeconds
   const radioDjEnabledRef = useRef(playbackSettings.radioDjEnabled)
   radioDjEnabledRef.current = playbackSettings.radioDjEnabled
+  const radioDjEverySongsRef = useRef(playbackSettings.radioDjEverySongs)
+  radioDjEverySongsRef.current = playbackSettings.radioDjEverySongs
   const songsSinceDjRef = useRef(0)
-  const djTargetSongsRef = useRef(nextRadioDjInterval())
   const djEligibleTransitionRef = useRef<string | null>(null)
   const djPrefetchKeyRef = useRef('')
   const preparedDjRef = useRef<{
@@ -3751,7 +3752,7 @@ function LibraryScreen({
     const current = queueRef.current[queueIndexRef.current]
     const nextSong = queueRef.current[queueIndexRef.current + 1]
     if (!current || !nextSong) return
-    if (songsSinceDjRef.current + 1 < djTargetSongsRef.current) return
+    if (songsSinceDjRef.current + 1 < radioDjEverySongsRef.current) return
     if (remainingSeconds > 35 && durationSeconds > 40) return
     const key = `${current.id}:${nextSong.id}`
     if (djPrefetchKeyRef.current === key) return
@@ -3798,7 +3799,6 @@ function LibraryScreen({
     if (!prepared || prepared.forSongId !== songId) return
     preparedDjRef.current = null
     songsSinceDjRef.current = 0
-    djTargetSongsRef.current = nextRadioDjInterval()
 
     stopActiveDj(false)
     djDuckingRef.current = true

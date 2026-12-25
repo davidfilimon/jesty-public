@@ -321,6 +321,81 @@ public sealed class RadioDjServiceTests
         Assert.Equal(2, callCount);
     }
 
+    [Fact]
+    public async Task PersonalKeyOverridesServerKeyAndIsolatesQuotaPerUser()
+    {
+        await using var database = CreateDatabase();
+        var userA = new UserAccount { Id = Guid.NewGuid(), Username = "alice", PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow };
+        var userB = new UserAccount { Id = Guid.NewGuid(), Username = "bob", PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow };
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "Blinding Lights",
+            Artist = "The Weeknd",
+            Album = "After Hours",
+            Year = 2020,
+            FilePath = "/music/After Hours/Blinding Lights.m4a",
+            Format = "m4a",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Users.AddRange(userA, userB);
+        database.Songs.Add(song);
+        await database.SaveChangesAsync();
+
+        var pcmBytes = new byte[240];
+        var okPayload = JsonSerializer.Serialize(new
+        {
+            candidates = new[]
+            {
+                new
+                {
+                    content = new
+                    {
+                        parts = new[]
+                        {
+                            new { inlineData = new { mimeType = "audio/L16;codec=pcm;rate=24000", data = Convert.ToBase64String(pcmBytes) } }
+                        }
+                    }
+                }
+            }
+        });
+
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var key = request.Headers.TryGetValues("x-goog-api-key", out var values) ? values.FirstOrDefault() : null;
+            if (key == "alice-exhausted-key")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"PerDay quota exceeded\"}}", Encoding.UTF8, "application/json")
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(okPayload, Encoding.UTF8, "application/json")
+            });
+        });
+
+        var service = CreateService(new Dictionary<string, string?>(), handler);
+
+        var statusBefore = await service.GetStatusForUserAsync(userA.Id, database, CancellationToken.None);
+        Assert.False(statusBefore.TtsConfigured);
+        Assert.False(statusBefore.PersonalKeyConfigured);
+
+        var statusAlice = await service.UpdatePersonalKeyAsync(userA.Id, "alice-exhausted-key", database, CancellationToken.None);
+        var statusBob = await service.UpdatePersonalKeyAsync(userB.Id, "bob-good-key", database, CancellationToken.None);
+        Assert.True(statusAlice!.PersonalKeyConfigured);
+        Assert.True(statusBob!.PersonalKeyConfigured);
+
+        // Alice hits 429 and pauses silently; Bob keeps working with his own key.
+        var aliceIntro = await service.GenerateIntroAsync(userA.Id, new RadioDjIntroRequest(song.Id, null, "classic", 18), database, CancellationToken.None);
+        var bobIntro = await service.GenerateIntroAsync(userB.Id, new RadioDjIntroRequest(song.Id, null, "classic", 18), database, CancellationToken.None);
+        Assert.False(aliceIntro!.HasAudio);
+        Assert.True(bobIntro!.HasAudio);
+    }
+
     private static RadioDjService CreateService(
         IDictionary<string, string?> values,
         HttpMessageHandler? handler = null)

@@ -705,6 +705,7 @@ function setPage(page) {
   } else if (page === 'setup') {
     void pollSetup();
     void appLibraryForm.load();
+    void loadAdminRadioDj();
     state.setupTimer = window.setInterval(pollSetup, 4000);
   } else if (page === 'sync') {
     void refreshSyncPlans();
@@ -980,6 +981,89 @@ function pill(text, kind) {
   element.textContent = text;
   return element;
 }
+
+/* ------------------------------------------------------------ Radio DJ --- */
+
+function applyAdminRadioDj(settings) {
+  qs('#radio-dj-enabled').checked = settings.enabled !== false;
+  qs('#radio-dj-station').value = settings.stationName || 'Jesty FM';
+  qs('#radio-dj-model').value = settings.geminiModel || 'gemini-2.5-flash-preview-tts';
+  const keyInput = qs('#radio-dj-key');
+  keyInput.value = '';
+  keyInput.placeholder = settings.geminiConfigured
+    ? 'Saved — leave blank to keep'
+    : 'AIza…';
+  qs('#radio-dj-key-state').textContent = settings.geminiConfigured ? 'configured' : 'not set';
+  qs('#radio-dj-clear-key').hidden = !settings.geminiConfigured;
+}
+
+async function loadAdminRadioDj() {
+  if (!canCallAdmin()) return;
+  const error = qs('#radio-dj-error');
+  try {
+    const settings = await api('/api/admin/radio-dj');
+    applyAdminRadioDj(settings);
+    error.hidden = true;
+  } catch (caught) {
+    error.hidden = false;
+    error.textContent = caught.message;
+  }
+}
+
+qs('#radio-dj-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('button[type=submit]', event.currentTarget);
+  const error = qs('#radio-dj-error');
+  const notice = qs('#radio-dj-notice');
+  error.hidden = true;
+  notice.hidden = true;
+  button.disabled = true;
+  button.textContent = 'Saving…';
+  try {
+    const key = qs('#radio-dj-key').value.trim();
+    const updated = await api('/api/admin/radio-dj', {
+      method: 'PUT',
+      body: JSON.stringify({
+        enabled: qs('#radio-dj-enabled').checked,
+        stationName: qs('#radio-dj-station').value.trim(),
+        geminiModel: qs('#radio-dj-model').value.trim(),
+        geminiApiKey: key || undefined
+      })
+    });
+    applyAdminRadioDj(updated);
+    notice.hidden = false;
+    notice.textContent = 'Radio DJ settings saved.';
+  } catch (caught) {
+    error.hidden = false;
+    error.textContent = caught.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Save Radio DJ';
+  }
+});
+
+qs('#radio-dj-clear-key').addEventListener('click', async () => {
+  const button = qs('#radio-dj-clear-key');
+  const error = qs('#radio-dj-error');
+  const notice = qs('#radio-dj-notice');
+  error.hidden = true;
+  notice.hidden = true;
+  button.disabled = true;
+  try {
+    const updated = await api('/api/admin/radio-dj', {
+      method: 'PUT',
+      body: JSON.stringify({ clearGeminiApiKey: true })
+    });
+    applyAdminRadioDj(updated);
+    notice.hidden = false;
+    notice.textContent = 'Gemini API key removed.';
+  } catch (caught) {
+    error.hidden = false;
+    error.textContent = caught.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 
 qs('#restart-server').addEventListener('click', async () => {
   const button = qs('#restart-server');

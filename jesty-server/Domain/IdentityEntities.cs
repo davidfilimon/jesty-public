@@ -22,6 +22,8 @@ public sealed class UserAccount
     public byte[]? AvatarData { get; set; }
     /// <summary>Per-account ListenBrainz token; null means scrobbling is off.</summary>
     public string? ListenBrainzToken { get; set; }
+    /// <summary>Optional per-account Google AI Studio (Gemini) API key for Radio DJ.</summary>
+    public string? RadioDjGeminiApiKey { get; set; }
     /// <summary>JSON allow-lists from the profile taste picker; empty means everything.</summary>
     public string? TasteGenresJson { get; set; }
     public string? TasteOriginsJson { get; set; }

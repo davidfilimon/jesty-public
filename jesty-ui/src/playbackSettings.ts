@@ -9,6 +9,8 @@ export interface PlaybackSettings {
   discordRichPresence: boolean
   /** Spoken FM radio host intros between queued songs. */
   radioDjEnabled: boolean
+  /** How many songs between Radio DJ breaks (3 = frequent, 15 = rare). */
+  radioDjEverySongs: number
 }
 
 const settingsKey = 'jesty-playback-settings'
@@ -19,6 +21,7 @@ export const defaultPlaybackSettings: PlaybackSettings = {
   crossfadeSeconds: 0,
   discordRichPresence: true,
   radioDjEnabled: false,
+  radioDjEverySongs: 10,
 }
 
 const normalize = (value: unknown): PlaybackSettings => {
@@ -27,6 +30,9 @@ const normalize = (value: unknown): PlaybackSettings => {
   const crossfade = typeof raw.crossfadeSeconds === 'number' && Number.isFinite(raw.crossfadeSeconds)
     ? Math.max(0, Math.min(12, raw.crossfadeSeconds))
     : defaultPlaybackSettings.crossfadeSeconds
+  const everySongs = typeof raw.radioDjEverySongs === 'number' && Number.isFinite(raw.radioDjEverySongs)
+    ? Math.max(3, Math.min(15, Math.round(raw.radioDjEverySongs)))
+    : defaultPlaybackSettings.radioDjEverySongs
   return {
     normalizeLoudness: typeof raw.normalizeLoudness === 'boolean'
       ? raw.normalizeLoudness
@@ -38,6 +44,7 @@ const normalize = (value: unknown): PlaybackSettings => {
     radioDjEnabled: typeof raw.radioDjEnabled === 'boolean'
       ? raw.radioDjEnabled
       : defaultPlaybackSettings.radioDjEnabled,
+    radioDjEverySongs: everySongs,
   }
 }
 

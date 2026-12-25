@@ -8,10 +8,11 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...actual,
     getRadioDjStatus: vi.fn(),
+    updatePersonalRadioDjKey: vi.fn(),
   }
 })
 
-import { getRadioDjStatus } from './api'
+import { getRadioDjStatus, updatePersonalRadioDjKey } from './api'
 
 const withAccessToken = async <T,>(action: (token: string) => Promise<T>): Promise<T> =>
   action('test-token')
@@ -27,11 +28,23 @@ describe('RadioDjSettingsCard', () => {
     vi.clearAllMocks()
   })
 
-  it('disables the toggle when no voice API key is configured on the server', async () => {
+  it('disables the toggle until either a personal or server key is configured', async () => {
     vi.mocked(getRadioDjStatus).mockResolvedValue({
       enabled: true,
       provider: null,
       ttsConfigured: false,
+      personalKeyConfigured: false,
+      serverKeyConfigured: false,
+      llmConfigured: false,
+      stationName: 'Jesty FM',
+      voices: [],
+    })
+    vi.mocked(updatePersonalRadioDjKey).mockResolvedValue({
+      enabled: true,
+      provider: 'gemini',
+      ttsConfigured: true,
+      personalKeyConfigured: true,
+      serverKeyConfigured: false,
       llmConfigured: false,
       stationName: 'Jesty FM',
       voices: [],
@@ -39,20 +52,30 @@ describe('RadioDjSettingsCard', () => {
 
     render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
 
-    await waitFor(() => {
-      expect(screen.getByText(/Unavailable until a server admin configures/)).toBeTruthy()
-    })
-
     const toggle = screen.getByLabelText('Enable Radio DJ') as HTMLInputElement
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Personal Gemini API key/)).toBeTruthy()
+    })
     expect(toggle.disabled).toBe(true)
-    expect(toggle.checked).toBe(false)
+
+    fireEvent.change(screen.getByLabelText(/Personal Gemini API key/), {
+      target: { value: 'AIza-test-personal' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
+
+    await waitFor(() => {
+      expect(updatePersonalRadioDjKey).toHaveBeenCalledWith('test-token', 'AIza-test-personal')
+      expect(toggle.disabled).toBe(false)
+    })
   })
 
-  it('lets the listener toggle Radio DJ on when the server has a key configured', async () => {
+  it('reveals the frequency slider when enabled and persists changes', async () => {
     vi.mocked(getRadioDjStatus).mockResolvedValue({
       enabled: true,
       provider: 'gemini',
       ttsConfigured: true,
+      personalKeyConfigured: false,
+      serverKeyConfigured: true,
       llmConfigured: false,
       stationName: 'Jesty FM',
       voices: [],
@@ -64,10 +87,15 @@ describe('RadioDjSettingsCard', () => {
     await waitFor(() => {
       expect(toggle.disabled).toBe(false)
     })
+    expect(screen.queryByLabelText('Frequency')).toBeNull()
 
-    expect(toggle.checked).toBe(false)
     fireEvent.click(toggle)
-    expect(toggle.checked).toBe(true)
     expect(readPlaybackSettings().radioDjEnabled).toBe(true)
+
+    const slider = screen.getByLabelText('Frequency') as HTMLInputElement
+    expect(screen.getByText('Every 10 songs')).toBeTruthy()
+    fireEvent.change(slider, { target: { value: '15' } })
+    expect(screen.getByText('Every 3 songs')).toBeTruthy()
+    expect(readPlaybackSettings().radioDjEverySongs).toBe(3)
   })
 })

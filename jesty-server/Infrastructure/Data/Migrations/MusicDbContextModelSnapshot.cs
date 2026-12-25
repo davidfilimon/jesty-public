@@ -1106,6 +1106,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("password_hash");
 
+                    b.Property<string>("RadioDjGeminiApiKey")
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("radio_dj_gemini_api_key");
+
                     b.Property<string>("Role")
                         .IsRequired()
                         .ValueGeneratedOnAdd()

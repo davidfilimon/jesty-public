@@ -274,6 +274,39 @@
         </div>
 
         <div class="panel">
+          <h3>Radio DJ</h3>
+          <p class="muted">
+            Add a Google AI Studio (Gemini) API key to enable the optional Radio DJ for listeners
+            on this server. When daily credits run out, it pauses silently without interrupting
+            playback.
+          </p>
+          <form id="radio-dj-form" class="stack">
+            <label class="checkbox">
+              <input id="radio-dj-enabled" type="checkbox" checked>
+              Allow Radio DJ on this server
+            </label>
+            <label>
+              <span>Gemini API key <span id="radio-dj-key-state" class="optional">not set</span></span>
+              <input id="radio-dj-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
+            </label>
+            <div class="row row--even">
+              <label>Station name
+                <input id="radio-dj-station" maxlength="48" autocomplete="off" value="Jesty FM">
+              </label>
+              <label>Gemini TTS model
+                <input id="radio-dj-model" maxlength="80" autocomplete="off" spellcheck="false" value="gemini-2.5-flash-preview-tts">
+              </label>
+            </div>
+            <div class="actions">
+              <button class="primary" type="submit">Save Radio DJ</button>
+              <button id="radio-dj-clear-key" class="ghost" type="button" hidden>Remove API key</button>
+            </div>
+            <p id="radio-dj-error" class="error" role="alert" hidden></p>
+            <p id="radio-dj-notice" class="notice" hidden></p>
+          </form>
+        </div>
+
+        <div class="panel">
           <h3>Detected addresses</h3>
           <p class="muted">
             These are the addresses this machine currently has. Public IPv4 on a home connection

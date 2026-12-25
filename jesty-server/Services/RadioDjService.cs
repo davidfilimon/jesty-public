@@ -101,7 +101,7 @@ public sealed partial class RadioDjService
     private readonly ConcurrentDictionary<Guid, CachedClip> clips = new();
     private readonly ConcurrentDictionary<string, CachedPreview> previewCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, Queue<int>> recentTemplatesByUser = new();
-    private long geminiPausedUntilUtcTicks;
+    private readonly ConcurrentDictionary<string, long> geminiPausedUntilByScope = new(StringComparer.Ordinal);
 
     public RadioDjService(
         IConfiguration configuration,
@@ -115,10 +115,11 @@ public sealed partial class RadioDjService
         this.setupService = setupService;
     }
 
-    public RadioDjStatusResponse GetStatus()
+    public RadioDjStatusResponse GetStatus(bool personalKeyConfigured = false)
     {
         var settings = ReadConfig();
-        var provider = settings.GeminiApiKey is not null
+        var serverHasKey = settings.GeminiApiKey is not null || settings.TtsBaseUri is not null;
+        var provider = (personalKeyConfigured || settings.GeminiApiKey is not null)
             ? "gemini"
             : settings.TtsBaseUri is not null
                 ? "tts"
@@ -127,6 +128,8 @@ public sealed partial class RadioDjService
             Enabled: settings.Enabled,
             Provider: provider,
             TtsConfigured: provider is not null,
+            PersonalKeyConfigured: personalKeyConfigured,
+            ServerKeyConfigured: serverHasKey,
             LlmConfigured: settings.LlmBaseUri is not null,
             StationName: settings.StationName,
             Voices: VoiceDefinitions
@@ -137,6 +140,44 @@ public sealed partial class RadioDjService
                     voice.Description,
                     voice.SampleLine.Replace("Jesty FM", settings.StationName, StringComparison.Ordinal)))
                 .ToArray());
+    }
+
+    public async Task<RadioDjStatusResponse> GetStatusForUserAsync(
+        Guid userId,
+        MusicDbContext database,
+        CancellationToken cancellationToken)
+    {
+        var personalKey = await database.Users
+            .AsNoTracking()
+            .Where(account => account.Id == userId)
+            .Select(account => account.RadioDjGeminiApiKey)
+            .FirstOrDefaultAsync(cancellationToken);
+        return GetStatus(!string.IsNullOrWhiteSpace(personalKey));
+    }
+
+    public async Task<RadioDjStatusResponse?> UpdatePersonalKeyAsync(
+        Guid userId,
+        string? rawKey,
+        MusicDbContext database,
+        CancellationToken cancellationToken)
+    {
+        var account = await database.Users
+            .FirstOrDefaultAsync(user => user.Id == userId, cancellationToken);
+        if (account is null)
+        {
+            return null;
+        }
+
+        var trimmed = rawKey?.Trim();
+        if (trimmed is not null && trimmed.Length > 256)
+        {
+            throw new ArgumentException("API key is too long.");
+        }
+
+        account.RadioDjGeminiApiKey = string.IsNullOrEmpty(trimmed) ? null : trimmed;
+        await database.SaveChangesAsync(cancellationToken);
+        ClearGeminiCooldown(UserQuotaScope(userId));
+        return GetStatus(account.RadioDjGeminiApiKey is not null);
     }
 
     public AdminRadioDjSettingsResponse GetAdminSettings()
@@ -167,7 +208,7 @@ public sealed partial class RadioDjService
         if (request.ClearGeminiApiKey)
         {
             document.RadioDjGeminiApiKey = null;
-            ClearGeminiCooldown();
+            ClearGeminiCooldown(ServerQuotaScope);
             previewCache.Clear();
         }
         else if (!string.IsNullOrWhiteSpace(request.GeminiApiKey))
@@ -178,7 +219,7 @@ public sealed partial class RadioDjService
                 throw new ArgumentException("API key is too long.");
             }
             document.RadioDjGeminiApiKey = trimmedKey;
-            ClearGeminiCooldown();
+            ClearGeminiCooldown(ServerQuotaScope);
             previewCache.Clear();
         }
 
@@ -197,7 +238,7 @@ public sealed partial class RadioDjService
             {
                 document.RadioDjGeminiModel = trimmedModel;
             }
-            ClearGeminiCooldown();
+            ClearAllGeminiCooldowns();
             previewCache.Clear();
         }
 
@@ -291,9 +332,16 @@ public sealed partial class RadioDjService
                 AudioUrl: null);
         }
 
-        // If Gemini is the active voice provider and is currently paused due to
-        // daily quota exhaustion, exit silently without touching the LLM or TTS.
-        if (settings.GeminiApiKey is not null && IsGeminiPaused())
+        var personalGeminiKey = await database.Users
+            .AsNoTracking()
+            .Where(account => account.Id == userId)
+            .Select(account => account.RadioDjGeminiApiKey)
+            .FirstOrDefaultAsync(cancellationToken);
+        var (effectiveGeminiKey, quotaScope) = ResolveGeminiKey(userId, personalGeminiKey, settings.GeminiApiKey);
+
+        // If Gemini is the active voice provider for this listener and its quota
+        // is currently paused, exit silently without touching the LLM or TTS.
+        if (effectiveGeminiKey is not null && IsGeminiPaused(quotaScope))
         {
             return new RadioDjIntroResponse(
                 Script: string.Empty,
@@ -317,7 +365,15 @@ public sealed partial class RadioDjService
             settings.StationName);
 
         var (script, usedLlm) = await CreateScriptAsync(userId, voice, context, settings, cancellationToken);
-        return await SynthesizeAndRespondAsync(userId, voice, script, usedLlm, settings, cancellationToken);
+        return await SynthesizeAndRespondAsync(
+            userId,
+            voice,
+            script,
+            usedLlm,
+            settings,
+            effectiveGeminiKey,
+            quotaScope,
+            cancellationToken);
     }
 
     public async Task<RadioDjIntroResponse> GeneratePreviewAsync(
@@ -340,7 +396,14 @@ public sealed partial class RadioDjService
                 AudioUrl: null);
         }
 
-        var cacheKey = $"{voice.Id}:{settings.StationName}:{settings.GeminiModel}:{(settings.GeminiApiKey is not null ? "g" : "l")}";
+        var personalGeminiKey = await database.Users
+            .AsNoTracking()
+            .Where(account => account.Id == userId)
+            .Select(account => account.RadioDjGeminiApiKey)
+            .FirstOrDefaultAsync(cancellationToken);
+        var (effectiveGeminiKey, quotaScope) = ResolveGeminiKey(userId, personalGeminiKey, settings.GeminiApiKey);
+
+        var cacheKey = $"{quotaScope}:{voice.Id}:{settings.StationName}:{settings.GeminiModel}:{(effectiveGeminiKey is not null ? "g" : "l")}";
         if (previewCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
         {
             var clipId = StoreClip(userId, cached.AudioBytes, cached.ContentType);
@@ -382,7 +445,15 @@ public sealed partial class RadioDjService
             script = voice.SampleLine.Replace("Jesty FM", settings.StationName, StringComparison.Ordinal);
         }
 
-        var response = await SynthesizeAndRespondAsync(userId, voice, script, usedLlm, settings, cancellationToken);
+        var response = await SynthesizeAndRespondAsync(
+            userId,
+            voice,
+            script,
+            usedLlm,
+            settings,
+            effectiveGeminiKey,
+            quotaScope,
+            cancellationToken);
         if (response.HasAudio && response.ClipId is Guid id && clips.TryGetValue(id, out var storedClip))
         {
             previewCache[cacheKey] = new CachedPreview(
@@ -402,16 +473,24 @@ public sealed partial class RadioDjService
         string script,
         bool usedLlm,
         RadioDjConfig settings,
+        string? effectiveGeminiKey,
+        string quotaScope,
         CancellationToken cancellationToken)
     {
         (byte[] Bytes, string ContentType)? synthesized = null;
-        if (settings.GeminiApiKey is not null)
+        if (effectiveGeminiKey is not null)
         {
             // When Gemini is configured, stay quiet silently if credits/quota
             // run out for the day rather than downgrading to a different voice.
-            if (!IsGeminiPaused())
+            if (!IsGeminiPaused(quotaScope))
             {
-                synthesized = await TrySynthesizeGeminiAudioAsync(script, voice, settings, cancellationToken);
+                synthesized = await TrySynthesizeGeminiAudioAsync(
+                    script,
+                    voice,
+                    settings,
+                    effectiveGeminiKey,
+                    quotaScope,
+                    cancellationToken);
             }
         }
         else if (settings.TtsBaseUri is not null)
@@ -546,6 +625,8 @@ public sealed partial class RadioDjService
         string script,
         VoiceDefinition voice,
         RadioDjConfig settings,
+        string geminiApiKey,
+        string quotaScope,
         CancellationToken cancellationToken)
     {
         try
@@ -557,7 +638,7 @@ public sealed partial class RadioDjService
             var endpoint = new Uri(
                 $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(settings.GeminiModel)}:generateContent");
             using var message = new HttpRequestMessage(HttpMethod.Post, endpoint);
-            message.Headers.Add("x-goog-api-key", settings.GeminiApiKey!);
+            message.Headers.Add("x-goog-api-key", geminiApiKey);
 
             var voiceName = configuration[$"RadioDj:GeminiVoiceMap:{voice.Id}"]?.Trim();
             if (string.IsNullOrWhiteSpace(voiceName))
@@ -599,8 +680,8 @@ public sealed partial class RadioDjService
                 var isDaily = errorBody.Contains("PerDay", StringComparison.OrdinalIgnoreCase)
                     || errorBody.Contains("daily", StringComparison.OrdinalIgnoreCase)
                     || errorBody.Contains("QUOTA", StringComparison.OrdinalIgnoreCase);
-                PauseGemini(isDaily ? DailyQuotaCooldown : TransientQuotaCooldown);
-                logger.LogInformation("Radio DJ Gemini quota reached (HTTP {StatusCode}); pausing silently.", (int)response.StatusCode);
+                PauseGemini(quotaScope, isDaily ? DailyQuotaCooldown : TransientQuotaCooldown);
+                logger.LogInformation("Radio DJ Gemini quota reached ({Scope}, HTTP {StatusCode}); pausing silently.", quotaScope, (int)response.StatusCode);
                 return null;
             }
 
@@ -708,21 +789,46 @@ public sealed partial class RadioDjService
             : 24000;
     }
 
-    private bool IsGeminiPaused()
+    private const string ServerQuotaScope = "server";
+    private static string UserQuotaScope(Guid userId) => $"user:{userId:N}";
+
+    private static (string? Key, string Scope) ResolveGeminiKey(
+        Guid userId,
+        string? personalKey,
+        string? serverKey)
     {
-        var untilTicks = Interlocked.Read(ref geminiPausedUntilUtcTicks);
-        return untilTicks > DateTimeOffset.UtcNow.UtcTicks;
+        if (!string.IsNullOrWhiteSpace(personalKey))
+        {
+            return (personalKey.Trim(), UserQuotaScope(userId));
+        }
+
+        if (!string.IsNullOrWhiteSpace(serverKey))
+        {
+            return (serverKey.Trim(), ServerQuotaScope);
+        }
+
+        return (null, ServerQuotaScope);
     }
 
-    private void PauseGemini(TimeSpan duration)
+    private bool IsGeminiPaused(string scope)
     {
-        var until = DateTimeOffset.UtcNow.Add(duration).UtcTicks;
-        Interlocked.Exchange(ref geminiPausedUntilUtcTicks, until);
+        return geminiPausedUntilByScope.TryGetValue(scope, out var untilTicks)
+            && untilTicks > DateTimeOffset.UtcNow.UtcTicks;
     }
 
-    private void ClearGeminiCooldown()
+    private void PauseGemini(string scope, TimeSpan duration)
     {
-        Interlocked.Exchange(ref geminiPausedUntilUtcTicks, 0);
+        geminiPausedUntilByScope[scope] = DateTimeOffset.UtcNow.Add(duration).UtcTicks;
+    }
+
+    private void ClearGeminiCooldown(string scope)
+    {
+        geminiPausedUntilByScope.TryRemove(scope, out _);
+    }
+
+    private void ClearAllGeminiCooldowns()
+    {
+        geminiPausedUntilByScope.Clear();
     }
 
     private async Task<(byte[] Bytes, string ContentType)?> TrySynthesizeAudioAsync(

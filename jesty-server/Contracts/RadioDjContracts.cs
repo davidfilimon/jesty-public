@@ -8,14 +8,19 @@ public sealed record RadioDjVoiceProfile(
     string Description,
     string SampleLine);
 
-/// <summary>Server capabilities and available voices for the AI Radio DJ.</summary>
+/// <summary>Server and per-account capabilities for the AI Radio DJ.</summary>
 public sealed record RadioDjStatusResponse(
     bool Enabled,
     string? Provider,
     bool TtsConfigured,
+    bool PersonalKeyConfigured,
+    bool ServerKeyConfigured,
     bool LlmConfigured,
     string StationName,
     IReadOnlyList<RadioDjVoiceProfile> Voices);
+
+/// <summary>Listener update payload for saving or removing their own Gemini API key.</summary>
+public sealed record UpdatePersonalRadioDjKeyRequest(string? GeminiApiKey);
 
 /// <summary>Admin-facing Radio DJ configuration (never returns the raw API key).</summary>
 public sealed record AdminRadioDjSettingsResponse(

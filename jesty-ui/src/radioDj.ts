@@ -112,7 +112,8 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
       voiceGain.gain.value = 1.15
 
       const master = ctx.createGain()
-      master.gain.value = 1
+      // Start silent so the clip fades in instead of snapping on with a click.
+      master.gain.value = 0
 
       source.connect(highPass)
       highPass.connect(warmth)
@@ -143,7 +144,27 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     }, 180)
   }
   element.onerror = finish
-  void element.play().catch(finish)
+
+  const startVoiceFadeIn = () => {
+    if (finished || stopping || !audioCtx || !outputGain) return
+    const ctx = audioCtx
+    const gain = outputGain
+    try {
+      const now = ctx.currentTime
+      gain.gain.cancelScheduledValues(now)
+      gain.gain.setValueAtTime(0, now)
+      gain.gain.linearRampToValueAtTime(1, now + 0.06)
+    } catch {
+      gain.gain.value = 1
+    }
+  }
+
+  const playback = element.play()
+  if (playback) {
+    void playback.then(startVoiceFadeIn).catch(finish)
+  } else {
+    startVoiceFadeIn()
+  }
 
   // Interrupting the voice on a seek or track skip needs a short ramp: pausing
   // and closing the Web Audio context mid-waveform produced an audible click.

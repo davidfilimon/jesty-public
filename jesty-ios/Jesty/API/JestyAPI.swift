@@ -25,6 +25,8 @@ enum JestyClientIdentity {
 private let defaultRequestTimeout: TimeInterval = 8
 /// Uploads and library rescans can legitimately take a while.
 private let longRequestTimeout: TimeInterval = 120
+/// Radio DJ scripts can take 10–30 seconds on CPU text-to-speech.
+private let radioDJRequestTimeout: TimeInterval = 60
 
 enum APIError: LocalizedError {
     case http(status: Int, message: String?)
@@ -501,6 +503,58 @@ struct JestyAPI {
     func radioCountries(token: String) async throws -> [RadioCountry] {
         let data = try await send("/api/radio/countries", token: token)
         return try JestyJSON.decoder.decode([RadioCountry].self, from: data)
+    }
+
+    // MARK: - Radio DJ
+
+    func radioDjStatus(token: String) async throws -> RadioDJStatus {
+        let data = try await send("/api/radio-dj/status", token: token)
+        return try JestyJSON.decoder.decode(RadioDJStatus.self, from: data)
+    }
+
+    func radioDjIntro(
+        nextSongId: UUID,
+        previousSongId: UUID? = nil,
+        localHour: Int? = nil,
+        token: String
+    ) async throws -> RadioDJIntro {
+        struct Body: Encodable {
+            let nextSongId: UUID
+            let previousSongId: UUID?
+            let localHour: Int?
+        }
+        let body = try JSONEncoder().encode(Body(
+            nextSongId: nextSongId,
+            previousSongId: previousSongId,
+            localHour: localHour
+        ))
+        let data = try await send(
+            "/api/radio-dj/intro",
+            method: "POST",
+            token: token,
+            body: body,
+            timeout: radioDJRequestTimeout
+        )
+        return try JestyJSON.decoder.decode(RadioDJIntro.self, from: data)
+    }
+
+    func radioDjPreview(localHour: Int? = nil, token: String) async throws -> RadioDJIntro {
+        struct Body: Encodable {
+            let localHour: Int?
+        }
+        let body = try JSONEncoder().encode(Body(localHour: localHour))
+        let data = try await send(
+            "/api/radio-dj/preview",
+            method: "POST",
+            token: token,
+            body: body,
+            timeout: radioDJRequestTimeout
+        )
+        return try JestyJSON.decoder.decode(RadioDJIntro.self, from: data)
+    }
+
+    func radioDjClipData(audioUrl: String, token: String) async throws -> Data {
+        try await send(audioUrl, token: token, timeout: radioDJRequestTimeout)
     }
 
     func avatar(userId: UUID, token: String) async throws -> Data {

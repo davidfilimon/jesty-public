@@ -111,6 +111,20 @@ describe('playRadioDjClip', () => {
     expect(FakeAudioElement.instances[0]!.pause).toHaveBeenCalled()
   })
 
+  it('fades the voice in when playback starts', async () => {
+    vi.useFakeTimers()
+    playRadioDjClip({
+      blobUrl: 'blob:voice',
+      volume: 0.8,
+      onDone: vi.fn(),
+    })
+    await Promise.resolve()
+    const master = gainParams[1]
+    if (!master) throw new Error('Master gain node was not created')
+    expect(master.cancelScheduledValues).toHaveBeenCalled()
+    expect(master.linearRampToValueAtTime).toHaveBeenCalledWith(1, 0.06)
+  })
+
   it('lets the audio tail drain before closing the context at the natural end', () => {
     vi.useFakeTimers()
     const onDone = vi.fn()

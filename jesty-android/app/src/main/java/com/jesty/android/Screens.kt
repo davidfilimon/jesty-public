@@ -3259,6 +3259,7 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                         ),
                     )
                 }
+                RadioDjSection(viewModel)
                 ScrobblingSection(viewModel)
                 DevicesSection(viewModel)
                 SessionsSection(viewModel)

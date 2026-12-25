@@ -423,10 +423,36 @@ struct YearRecap: Codable {
     let topGenres: [RecapGenre]
 }
 
+// MARK: - Radio DJ
+
+struct RadioDJStatus: Codable, Equatable {
+    let enabled: Bool
+    let ttsConfigured: Bool
+    let llmConfigured: Bool
+    let stationName: String?
+
+    var displayName: String {
+        let trimmed = stationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "Radio DJ" : trimmed
+    }
+}
+
+struct RadioDJIntro: Codable, Equatable {
+    let script: String
+    let voice: String
+    let voiceLabel: String?
+    let usedLlm: Bool
+    let hasAudio: Bool
+    let clipId: String?
+    let audioUrl: String?
+}
+
 /// Device-local playback preferences, stored in UserDefaults like the web settings.
 enum PlaybackPreferences {
     private static let crossfadeKey = "jesty-crossfade-seconds"
     private static let normalizeKey = "jesty-normalize-loudness"
+    private static let radioDJEnabledKey = "jesty-radio-dj-enabled"
+    private static let radioDJEveryKey = "jesty-radio-dj-every-songs"
 
     static var crossfadeSeconds: Double {
         get { UserDefaults.standard.object(forKey: crossfadeKey) as? Double ?? 0 }
@@ -439,6 +465,20 @@ enum PlaybackPreferences {
             return UserDefaults.standard.bool(forKey: normalizeKey)
         }
         set { UserDefaults.standard.set(newValue, forKey: normalizeKey) }
+    }
+
+    static var radioDjEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: radioDJEnabledKey) }
+        set { UserDefaults.standard.set(newValue, forKey: radioDJEnabledKey) }
+    }
+
+    /// How many tracks play between spoken intros. 1 means after every song.
+    static var radioDjEverySongs: Int {
+        get {
+            guard UserDefaults.standard.object(forKey: radioDJEveryKey) != nil else { return 10 }
+            return max(1, min(15, UserDefaults.standard.integer(forKey: radioDJEveryKey)))
+        }
+        set { UserDefaults.standard.set(max(1, min(15, newValue)), forKey: radioDJEveryKey) }
     }
 
     /// Linear volume for a ReplayGain-style gain in dB.

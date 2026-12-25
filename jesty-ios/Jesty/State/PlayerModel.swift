@@ -59,6 +59,65 @@ private struct PersistedPlayerState: Codable, @unchecked Sendable {
     let radioTailAvoid: [UUID]?
 }
 
+enum RadioDJAudioError: LocalizedError {
+    case playbackFailed
+
+    var errorDescription: String? {
+        "The Radio DJ clip could not be played."
+    }
+}
+
+/// Plays a Radio DJ clip WAV with a short fade-in. Shared by the player (over
+/// the music) and the profile's voice preview.
+final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var isPlaying = false
+    private var player: AVAudioPlayer?
+    private var onFinish: (() -> Void)?
+
+    func play(data: Data, fadeIn: TimeInterval = 0.06, onFinish: (() -> Void)? = nil) throws {
+        stop()
+        let player = try AVAudioPlayer(data: data)
+        player.delegate = self
+        player.volume = 0
+        player.prepareToPlay()
+        guard player.play() else {
+            throw RadioDJAudioError.playbackFailed
+        }
+        player.setVolume(1, fadeDuration: fadeIn)
+        self.player = player
+        self.onFinish = onFinish
+        isPlaying = true
+    }
+
+    func stop() {
+        let player = self.player
+        self.player = nil
+        onFinish = nil
+        player?.delegate = nil
+        player?.stop()
+        if isPlaying {
+            isPlaying = false
+        }
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        finish(player)
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        finish(player)
+    }
+
+    private func finish(_ finished: AVAudioPlayer) {
+        guard self.player === finished else { return }
+        let callback = onFinish
+        player = nil
+        onFinish = nil
+        isPlaying = false
+        callback?()
+    }
+}
+
 @MainActor
 final class PlayerModel: ObservableObject {
     @Published private(set) var currentSong: Song?
@@ -71,6 +130,10 @@ final class PlayerModel: ObservableObject {
     @Published private(set) var queueIndex = -1
     @Published private(set) var upNextTuner: UpNextTuner = .all
     @Published private(set) var errorMessage: String?
+    /// The script and voice currently being spoken by Radio DJ, for the LIVE pill.
+    @Published private(set) var radioDjBanner: String?
+    @Published private(set) var radioDjVoiceLabel: String?
+    @Published private(set) var isRadioDjSpeaking = false
 
     let clock = PlaybackClock()
 
@@ -182,6 +245,28 @@ final class PlayerModel: ObservableObject {
 
     private var crossfade: CrossfadeState?
     private var crossfadeTask: Task<Void, Never>?
+
+    // MARK: - Radio DJ
+
+    private struct PreparedRadioDJ {
+        let songId: UUID
+        let intro: RadioDJIntro
+        let audio: Data?
+    }
+
+    private static let radioDJDuckFactor: Float = 0.22
+    private let radioDJClipPlayer = RadioDJAudioPlayer()
+    private var radioDJPrepared: PreparedRadioDJ?
+    private var radioDJTask: Task<Void, Never>?
+    private var radioDJRequestSongId: UUID?
+    private var radioDJLastFailureAt: Date?
+    private var radioDJLastFailureSongId: UUID?
+    /// Tracks started since the DJ last spoke. Reset to 0 when the intro
+    /// starts, then the track it introduced counts as the first.
+    private var songsSinceDj = 0
+    /// 1 is normal music volume, 0.22 while a DJ clip is ducking the music.
+    private var radioDJVolumeScale: Float = 1
+    private var radioDJVolumeTask: Task<Void, Never>?
 
     /// The play the server opened for the current track, and how much of it was
     /// actually heard. Sent back as `listened` when the track ends or is skipped.
@@ -410,6 +495,8 @@ final class PlayerModel: ObservableObject {
         crossfadeTask?.cancel()
         crossfade?.task?.cancel()
         crossfade?.statusObservation?.invalidate()
+        radioDJTask?.cancel()
+        radioDJVolumeTask?.cancel()
         for (index, deck) in [deckA, deckB].enumerated() where index < deckTimeObservers.count {
             deck.removeTimeObserver(deckTimeObservers[index])
         }
@@ -463,6 +550,10 @@ final class PlayerModel: ObservableObject {
         // A follow task that was queued just before the listener left the party
         // must not hijack playback afterwards.
         guard party?.isFollowing == true, let session else { return }
+        // The host owns the party queue, so the DJ stays out of the way.
+        cancelRadioDJPrefetch(clearPrepared: true)
+        stopRadioDJ(restoreMusic: true)
+        songsSinceDj = 0
         // The host owns the party queue, so a guest never grows it with radio.
         abandonRadioTail()
         radioTailMode = false
@@ -521,6 +612,7 @@ final class PlayerModel: ObservableObject {
         } else {
             cancelCrossfade()
             player.pause()
+            stopRadioDJ(restoreMusic: true)
             isPlaying = false
             partySyncAnchor = nil
         }
@@ -840,6 +932,9 @@ final class PlayerModel: ObservableObject {
         // Starting radio ends whatever song was playing in the listening log.
         finishActivePlay()
         self.session = session
+        stopRadioDJ(restoreMusic: false)
+        cancelRadioDJPrefetch(clearPrepared: true)
+        songsSinceDj = 0
         loadGeneration += 1
         let generation = loadGeneration
         PlaybackCache.shared.cancel()
@@ -919,6 +1014,7 @@ final class PlayerModel: ObservableObject {
             fadeTask?.cancel()
             cancelCrossfade()
             player.pause()
+            stopRadioDJ(restoreMusic: true)
             isPlaying = false
             // Pausing from the lock screen or another app means the listener left,
             // so close the play now and open a fresh one when they come back.
@@ -962,6 +1058,7 @@ final class PlayerModel: ObservableObject {
             interruptionPausedAt = Date()
             cancelCrossfade()
             player.pause()
+            stopRadioDJ(restoreMusic: true)
             isPlaying = false
             updateNowPlayingInfo()
             sendPresence()
@@ -1011,6 +1108,7 @@ final class PlayerModel: ObservableObject {
         interruptionPausedAt = nil
         cancelCrossfade()
         player.pause()
+        stopRadioDJ(restoreMusic: true)
         isPlaying = false
         updateNowPlayingInfo()
         sendPresence()
@@ -1160,6 +1258,7 @@ final class PlayerModel: ObservableObject {
     private func seekLocally(to seconds: Double) {
         let limit = clock.duration > 0 ? clock.duration : seconds
         let clamped = max(0, min(seconds, limit))
+        stopRadioDJ(restoreMusic: true)
         if needsRestorePlayback {
             // The restored track has no player item yet; remember the position so
             // the first play starts there.
@@ -1172,7 +1271,9 @@ final class PlayerModel: ObservableObject {
         player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
         clock.position = clamped
         fadeTask?.cancel()
-        player.volume = baseVolume
+        if radioDJVolumeTask == nil {
+            player.volume = baseVolume
+        }
         updateNowPlayingInfo()
         party?.playbackChanged()
     }
@@ -1180,6 +1281,9 @@ final class PlayerModel: ObservableObject {
     func stop() {
         fadeTask?.cancel()
         cancelCrossfade()
+        stopRadioDJ(restoreMusic: false)
+        cancelRadioDJPrefetch(clearPrepared: true)
+        songsSinceDj = 0
         preloadedNext = nil
         clearInterruptionResume()
         partySyncAnchor = nil
@@ -1213,6 +1317,7 @@ final class PlayerModel: ObservableObject {
     private func advance(by offset: Int) async {
         // The outgoing track is over, whether it ended or the listener skipped it.
         finishActivePlay()
+        stopRadioDJ(restoreMusic: true)
         guard let session, !queue.isEmpty else {
             return
         }
@@ -1501,6 +1606,11 @@ final class PlayerModel: ObservableObject {
     ) async {
         // A new track ends the previous play in the listening log first.
         finishActivePlay()
+        stopRadioDJ(restoreMusic: false)
+        cancelRadioDJPrefetch(clearPrepared: false)
+        if let prepared = radioDJPrepared, prepared.songId != song.id {
+            radioDJPrepared = nil
+        }
         // Tapping a track should feel instant: switch the UI first and only then
         // fetch the playback ticket. A generation counter makes sure a slower
         // response for an older track can't override the newer one.
@@ -1553,6 +1663,7 @@ final class PlayerModel: ObservableObject {
             observeStatus(of: item)
             updateNowPlayingInfo()
             beginVolume(gainDb: nil)
+            handleRadioDJForTrackStart(songId: song.id)
             preloadNextTrack(after: song, session: session, generation: generation)
             if recordPlay {
                 beginActivePlay(for: song, at: resumeAt)
@@ -1628,6 +1739,7 @@ final class PlayerModel: ObservableObject {
             observeStatus(of: item)
             updateNowPlayingInfo()
             beginVolume(gainDb: stream.gainDb)
+            handleRadioDJForTrackStart(songId: song.id)
             preloadNextTrack(after: song, session: session, generation: generation)
 
             if recordPlay {
@@ -1647,8 +1759,10 @@ final class PlayerModel: ObservableObject {
     /// it starts silent and ramps up instead of popping in at full level.
     private func beginVolume(gainDb: Double?) {
         fadeTask?.cancel()
-        let target = PlaybackPreferences.volume(for: gainDb)
-        baseVolume = target
+        let normalised = PlaybackPreferences.volume(for: gainDb)
+        baseVolume = normalised
+        // Radio DJ ducking scales the normalised level instead of replacing it.
+        let target = normalised * radioDJVolumeScale
         if PlaybackPreferences.crossfadeSeconds > 0, isPlaying {
             player.volume = 0
             fadePlayerVolume(to: target, over: min(0.5, PlaybackPreferences.crossfadeSeconds * 0.25))
@@ -1817,8 +1931,9 @@ final class PlayerModel: ObservableObject {
                 guard self.crossfade === state, self.player === incoming else { return }
                 let progress = Float(step) / Float(steps)
                 let angle = progress * .pi / 2
-                outgoing.volume = oldStart * cos(angle)
-                incoming.volume = targetVolume * sin(angle)
+                let duck = self.radioDJVolumeScale
+                outgoing.volume = oldStart * cos(angle) * duck
+                incoming.volume = targetVolume * sin(angle) * duck
                 try? await Task.sleep(for: .seconds(stepDuration))
             }
             guard !Task.isCancelled, self.crossfade === state else { return }
@@ -1839,7 +1954,7 @@ final class PlayerModel: ObservableObject {
             crossfade = nil
             resetStandbyDeck()
             if player.currentItem === state.oldItem {
-                player.volume = baseVolume
+                player.volume = baseVolume * radioDJVolumeScale
             }
             return false
         }
@@ -1877,6 +1992,7 @@ final class PlayerModel: ObservableObject {
             preloadNextTrack(after: state.nextSong, session: session, generation: generation)
         }
         beginActivePlay(for: state.nextSong, at: clock.position)
+        handleRadioDJForTrackStart(songId: state.nextSong.id)
         state.promoted = true
         Task { [weak self] in
             await self?.topUpRadioTail()
@@ -1897,7 +2013,7 @@ final class PlayerModel: ObservableObject {
         outgoing.replaceCurrentItem(with: nil)
         outgoing.volume = 0
         if player.currentItem === state.newItem {
-            player.volume = state.targetVolume
+            player.volume = state.targetVolume * radioDJVolumeScale
             baseVolume = state.targetVolume
         }
     }
@@ -1912,7 +2028,7 @@ final class PlayerModel: ObservableObject {
         if failedActive {
             next()
         } else if player.currentItem === state.oldItem {
-            player.volume = baseVolume
+            player.volume = baseVolume * radioDJVolumeScale
         }
     }
 
@@ -1931,10 +2047,10 @@ final class PlayerModel: ObservableObject {
             crossfade = nil
             if state.promoted {
                 if player.currentItem === state.newItem {
-                    player.volume = baseVolume
+                    player.volume = baseVolume * radioDJVolumeScale
                 }
             } else if player.currentItem === state.oldItem {
-                player.volume = baseVolume
+                player.volume = baseVolume * radioDJVolumeScale
             }
         }
         resetStandbyDeck()
@@ -2165,6 +2281,12 @@ final class PlayerModel: ObservableObject {
                 startCrossfadeIfPossible(session: session, maxDuration: min(remaining, crossfadeSeconds))
             }
         }
+        // Radio DJ: prefetch the next track's intro near the end of this one and
+        // drop the feature cleanly when the listener turns it off in settings.
+        syncRadioDJEnabledState()
+        if isPlaying, !isRadio, seconds.isFinite {
+            maybePrefetchRadioDJ()
+        }
         // Keep the cache fresh without writing to UserDefaults every tick.
         if isPlaying, !isRadio, Date().timeIntervalSince(lastPersistAt) > 5 {
             persistState()
@@ -2181,6 +2303,225 @@ final class PlayerModel: ObservableObject {
         let expected = anchor.position + max(0, Date().timeIntervalSince(anchor.receivedAt))
         if abs(clock.position - expected) > 0.35 {
             seekLocally(to: expected)
+        }
+    }
+
+    // MARK: - Radio DJ
+
+    /// Called by the profile when the enable toggle or frequency changes, so the
+    /// host reacts immediately instead of waiting for the next playback tick.
+    func radioDjPreferencesDidChange() {
+        syncRadioDJEnabledState()
+    }
+
+    /// Stops the current spoken intro and brings the music back up. Used by the
+    /// LIVE pill in the now-playing screen.
+    func muteRadioDJ() {
+        stopRadioDJ(restoreMusic: true)
+    }
+
+    private func syncRadioDJEnabledState() {
+        guard !PlaybackPreferences.radioDjEnabled else { return }
+        if isRadioDjSpeaking || radioDJPrepared != nil || radioDJTask != nil {
+            cancelRadioDJPrefetch(clearPrepared: true)
+            stopRadioDJ(restoreMusic: true)
+        }
+    }
+
+    private func cancelRadioDJPrefetch(clearPrepared: Bool) {
+        radioDJTask?.cancel()
+        radioDJTask = nil
+        radioDJRequestSongId = nil
+        if clearPrepared {
+            radioDJPrepared = nil
+        }
+    }
+
+    /// Fetches the intro for the next queued track once the cadence says it is
+    /// due and the current track is close enough to its end.
+    private func maybePrefetchRadioDJ() {
+        guard PlaybackPreferences.radioDjEnabled else { return }
+        guard !isRadio, !needsRestorePlayback, isPlaying, currentSong != nil else { return }
+        guard party?.isFollowing != true else { return }
+        guard let session, session.tokens != nil else { return }
+        let nextIndex = queueIndex + 1
+        guard queue.indices.contains(nextIndex) else { return }
+        let nextSong = queue[nextIndex].song
+        if let prepared = radioDJPrepared {
+            if prepared.songId == nextSong.id {
+                return
+            }
+            radioDJPrepared = nil
+        }
+        guard songsSinceDj >= PlaybackPreferences.radioDjEverySongs else { return }
+        if let requestSongId = radioDJRequestSongId, radioDJTask != nil {
+            if requestSongId == nextSong.id { return }
+            cancelRadioDJPrefetch(clearPrepared: false)
+        }
+        // A failure stays quiet but is retried after a short pause.
+        if radioDJLastFailureSongId == nextSong.id,
+           let failedAt = radioDJLastFailureAt,
+           Date().timeIntervalSince(failedAt) < 15 {
+            return
+        }
+        let duration = clock.duration
+        if duration > 67 {
+            let remaining = duration - clock.position
+            guard clock.position >= 12, remaining <= 55, remaining > 0.15 else { return }
+        }
+        let previousSongId = currentSong?.id
+        let localHour = Calendar.current.component(.hour, from: Date())
+        let generation = loadGeneration
+        radioDJRequestSongId = nextSong.id
+        radioDJTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            defer {
+                if self.radioDJRequestSongId == nextSong.id {
+                    self.radioDJTask = nil
+                    self.radioDJRequestSongId = nil
+                }
+            }
+            do {
+                let intro = try await session.authorized { api, token in
+                    try await api.radioDjIntro(
+                        nextSongId: nextSong.id,
+                        previousSongId: previousSongId,
+                        localHour: localHour,
+                        token: token
+                    )
+                }
+                guard !Task.isCancelled,
+                      generation == self.loadGeneration,
+                      PlaybackPreferences.radioDjEnabled,
+                      self.queue.indices.contains(nextIndex),
+                      self.queueIndex + 1 == nextIndex,
+                      self.queue[nextIndex].song.id == nextSong.id,
+                      self.currentSong?.id != nextSong.id
+                else { return }
+                var audio: Data?
+                if intro.hasAudio, let audioUrl = intro.audioUrl, !audioUrl.isEmpty {
+                    do {
+                        audio = try await session.authorized { api, token in
+                            try await api.radioDjClipData(audioUrl: audioUrl, token: token)
+                        }
+                    } catch {
+                        if Task.isCancelled { return }
+                        guard generation == self.loadGeneration else { return }
+                        self.radioDJLastFailureAt = Date()
+                        self.radioDJLastFailureSongId = nextSong.id
+                        return
+                    }
+                }
+                guard !Task.isCancelled,
+                      generation == self.loadGeneration,
+                      PlaybackPreferences.radioDjEnabled,
+                      self.queue.indices.contains(nextIndex),
+                      self.queueIndex + 1 == nextIndex,
+                      self.queue[nextIndex].song.id == nextSong.id
+                else { return }
+                self.radioDJPrepared = PreparedRadioDJ(
+                    songId: nextSong.id,
+                    intro: intro,
+                    audio: audio
+                )
+                self.radioDJLastFailureAt = nil
+                self.radioDJLastFailureSongId = nil
+            } catch {
+                if Task.isCancelled { return }
+                guard generation == self.loadGeneration else { return }
+                self.radioDJLastFailureAt = Date()
+                self.radioDJLastFailureSongId = nextSong.id
+            }
+        }
+    }
+
+    /// Counts the newly started track and speaks the prepared intro when it
+    /// belongs to this track. Missing or unplayable clips never block playback.
+    private func handleRadioDJForTrackStart(songId: UUID) {
+        stopRadioDJ(restoreMusic: false)
+        let prepared = radioDJPrepared
+        radioDJPrepared = nil
+        guard party?.isFollowing != true, !isRadio else { return }
+        songsSinceDj += 1
+        guard isPlaying, PlaybackPreferences.radioDjEnabled else { return }
+        guard let prepared, prepared.songId == songId else { return }
+        guard let audio = prepared.audio, !audio.isEmpty else { return }
+        let script = prepared.intro.script.trimmingCharacters(in: .whitespacesAndNewlines)
+        radioDjBanner = script.isEmpty ? nil : script
+        radioDjVoiceLabel = prepared.intro.voiceLabel
+        isRadioDjSpeaking = true
+        setRadioDJDucked(true)
+        do {
+            try radioDJClipPlayer.play(data: audio) { [weak self] in
+                self?.finishRadioDJClip()
+            }
+            // Reset the cadence; the track this intro just introduced is the
+            // first song of the new run.
+            songsSinceDj = 1
+        } catch {
+            // A clip that cannot be decoded simply restores the music.
+            finishRadioDJClip()
+        }
+    }
+
+    private func finishRadioDJClip() {
+        guard isRadioDjSpeaking || radioDjBanner != nil || radioDjVoiceLabel != nil else { return }
+        isRadioDjSpeaking = false
+        radioDjBanner = nil
+        radioDjVoiceLabel = nil
+        setRadioDJDucked(false)
+    }
+
+    private func stopRadioDJ(restoreMusic: Bool) {
+        let wasSpeaking = isRadioDjSpeaking || radioDJClipPlayer.isPlaying
+        radioDJClipPlayer.stop()
+        let clearUI = isRadioDjSpeaking || radioDjBanner != nil || radioDjVoiceLabel != nil
+        isRadioDjSpeaking = false
+        if clearUI {
+            radioDjBanner = nil
+            radioDjVoiceLabel = nil
+        }
+        if restoreMusic {
+            if wasSpeaking {
+                setRadioDJDucked(false)
+            }
+        } else {
+            radioDJVolumeTask?.cancel()
+            radioDJVolumeTask = nil
+            radioDJVolumeScale = 1
+        }
+    }
+
+    /// Smoothly ducks the music under the DJ (180 ms) and restores it (1.05 s).
+    private func setRadioDJDucked(_ ducked: Bool) {
+        radioDJVolumeTask?.cancel()
+        let startScale = radioDJVolumeScale
+        let targetScale: Float = ducked ? Self.radioDJDuckFactor : 1
+        let duration: Double = ducked ? 0.18 : 1.05
+        if crossfade == nil {
+            fadeTask?.cancel()
+        }
+        let startVolume = player.volume
+        let targetVolume = baseVolume * targetScale
+        radioDJVolumeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let steps = max(1, Int(duration * 20))
+            let stepDuration = duration / Double(steps)
+            for step in 1...steps {
+                if Task.isCancelled { return }
+                let progress = Float(step) / Float(steps)
+                self.radioDJVolumeScale = startScale + (targetScale - startScale) * progress
+                if self.crossfade == nil {
+                    self.player.volume = startVolume + (targetVolume - startVolume) * progress
+                }
+                try? await Task.sleep(for: .seconds(stepDuration))
+            }
+            guard !Task.isCancelled else { return }
+            self.radioDJVolumeScale = targetScale
+            if self.crossfade == nil {
+                self.player.volume = targetVolume
+            }
+            self.radioDJVolumeTask = nil
         }
     }
 
@@ -2456,6 +2797,7 @@ final class PlayerModel: ObservableObject {
         interruptionPausedAt = nil
         cancelCrossfade()
         player.pause()
+        stopRadioDJ(restoreMusic: true)
         isPlaying = false
         updateNowPlayingInfo()
         persistState()

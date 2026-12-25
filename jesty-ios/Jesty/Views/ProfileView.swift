@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -10,6 +11,7 @@ struct ProfileView: View {
     @EnvironmentObject private var metadata: MetadataStore
     @EnvironmentObject private var offline: OfflineStore
     @EnvironmentObject private var home: HomeStore
+    @EnvironmentObject private var player: PlayerModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var profile: AccountProfile?
@@ -42,6 +44,14 @@ struct ProfileView: View {
     @State private var normalizeLoudness = PlaybackPreferences.normalizeLoudness
     @State private var crossfadeSeconds = PlaybackPreferences.crossfadeSeconds
     @State private var showRecap = false
+
+    @State private var radioDJStatus: RadioDJStatus?
+    @State private var radioDJStatusError: String?
+    @State private var radioDJEnabled = PlaybackPreferences.radioDjEnabled
+    @State private var radioDJEverySongs = PlaybackPreferences.radioDjEverySongs
+    @State private var radioDJPreviewBusy = false
+    @State private var radioDJPreviewError: String?
+    @StateObject private var radioDJPreviewPlayer = RadioDJAudioPlayer()
 
     @State private var requireInvite = false
     @State private var settingsLoaded = false
@@ -166,6 +176,8 @@ struct ProfileView: View {
             accountSection
             divider
             playbackSection
+            divider
+            radioDJSection
             divider
             scrobblingSection
             divider
@@ -327,6 +339,9 @@ struct ProfileView: View {
                 async let locationLoad: Void = loadLibraryLocation()
                 _ = await (updateCheck, analysisLoad, locationLoad)
             }
+        }
+        .onDisappear {
+            radioDJPreviewPlayer.stop()
         }
     }
 
@@ -789,6 +804,115 @@ struct ProfileView: View {
                     .font(.caption)
                     .foregroundStyle(Theme.secondary)
             }
+        }
+    }
+
+    private var radioDJServerAvailable: Bool {
+        guard let status = radioDJStatus else { return false }
+        return status.enabled && status.ttsConfigured
+    }
+
+    private var radioDJSection: some View {
+        JestySection("Radio DJ") {
+            VStack(alignment: .leading, spacing: 12) {
+                if let status = radioDJStatus {
+                    if status.enabled && status.ttsConfigured {
+                        Text("Spoken intros between songs from \(status.displayName).")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                        if !status.llmConfigured {
+                            Text("No language model is configured; Radio DJ uses built-in scripts.")
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                        }
+                    } else if !status.enabled {
+                        Text("Radio DJ is disabled on the server.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    } else {
+                        Text("No text-to-speech voice is configured on the server.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    }
+                } else if let radioDJStatusError {
+                    Text(radioDJStatusError)
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                } else {
+                    Text("Checking Radio DJ availability…")
+                        .font(.caption)
+                        .foregroundStyle(Theme.secondary)
+                }
+
+                Toggle("Enable Radio DJ", isOn: $radioDJEnabled)
+                    .disabled(!radioDJServerAvailable)
+                    .onChange(of: radioDJEnabled) { _, value in
+                        PlaybackPreferences.radioDjEnabled = value
+                        player.radioDjPreferencesDidChange()
+                    }
+
+                Stepper(
+                    radioDJEverySongs <= 1
+                        ? "After every song"
+                        : "Every \(radioDJEverySongs) songs",
+                    value: $radioDJEverySongs,
+                    in: 1...15,
+                    step: 1
+                )
+                .disabled(!radioDJServerAvailable)
+                .onChange(of: radioDJEverySongs) { _, value in
+                    let clamped = max(1, min(15, value))
+                    radioDJEverySongs = clamped
+                    PlaybackPreferences.radioDjEverySongs = clamped
+                    player.radioDjPreferencesDidChange()
+                }
+
+                if let radioDJPreviewError {
+                    Text(radioDJPreviewError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent)
+                }
+
+                JestyPillButton(
+                    title: radioDJPreviewPlayer.isPlaying ? "Stop preview" : "Preview voice",
+                    systemImage: radioDJPreviewPlayer.isPlaying ? "stop.fill" : "play.fill",
+                    kind: .secondary,
+                    busy: radioDJPreviewBusy,
+                    disabled: !radioDJServerAvailable
+                ) {
+                    Task { await previewRadioDJ() }
+                }
+
+                Text("Radio DJ speaks a short introduction before selected tracks. Tap the LIVE pill while it is talking to mute it.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+            }
+        }
+    }
+
+    private func previewRadioDJ() async {
+        if radioDJPreviewPlayer.isPlaying {
+            radioDJPreviewPlayer.stop()
+            return
+        }
+        radioDJPreviewError = nil
+        radioDJPreviewBusy = true
+        defer { radioDJPreviewBusy = false }
+        let localHour = Calendar.current.component(.hour, from: Date())
+        do {
+            let preview = try await session.authorized { api, token in
+                try await api.radioDjPreview(localHour: localHour, token: token)
+            }
+            guard preview.hasAudio, let audioUrl = preview.audioUrl, !audioUrl.isEmpty else {
+                radioDJPreviewError = "No preview voice is available on the server."
+                return
+            }
+            let data = try await session.authorized { api, token in
+                try await api.radioDjClipData(audioUrl: audioUrl, token: token)
+            }
+            try radioDJPreviewPlayer.play(data: data)
+        } catch {
+            radioDJPreviewError = error.localizedDescription
         }
     }
 
@@ -1592,6 +1716,7 @@ struct ProfileView: View {
             listenBrainzConnected = (try? await session.authorized { api, token in
                 try await api.scrobbling(token: token)
             })?.listenBrainzConnected ?? false
+            await loadRadioDJStatus()
             if fetched.role == "admin" {
                 invites = (try? await session.authorized { api, token in
                     try await api.invites(token: token)
@@ -1614,6 +1739,29 @@ struct ProfileView: View {
             errorMessage = error.localizedDescription
         }
         isLoading = false
+    }
+
+    private func loadRadioDJStatus() async {
+        do {
+            let status = try await session.authorized { api, token in
+                try await api.radioDjStatus(token: token)
+            }
+            radioDJStatus = status
+            radioDJStatusError = nil
+            let available = status.enabled && status.ttsConfigured
+            if !available {
+                // The server cannot speak right now, so do not leave a stale
+                // local enable flag that would keep the player asking for clips.
+                radioDJEnabled = false
+                if PlaybackPreferences.radioDjEnabled {
+                    PlaybackPreferences.radioDjEnabled = false
+                    player.radioDjPreferencesDidChange()
+                }
+            }
+        } catch {
+            radioDJStatus = nil
+            radioDJStatusError = "Radio DJ is not available on this server."
+        }
     }
 
     private func updateRequireInvite(_ value: Bool) async {

@@ -41,6 +41,19 @@ struct NowPlayingView: View {
 
                                 meta(for: song)
 
+                                if player.isRadioDjSpeaking {
+                                    radioDJPill
+                                }
+
+                                if let banner = player.radioDjBanner, !banner.isEmpty {
+                                    Text(banner)
+                                        .font(.footnote)
+                                        .foregroundStyle(Theme.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .lineLimit(3)
+                                        .padding(.horizontal, 8)
+                                }
+
                                 if !player.isRadio, party.isFollowing != true {
                                     UpNextTunerRow()
                                 }
@@ -194,6 +207,39 @@ struct NowPlayingView: View {
         }
         .foregroundStyle(Theme.secondary)
         .frame(maxWidth: .infinity)
+    }
+
+    /// Tapping the pill mutes Radio DJ and brings the music back to full level.
+    private var radioDJPill: some View {
+        Button {
+            player.muteRadioDJ()
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(Theme.accent)
+                    .frame(width: 7, height: 7)
+                Text("LIVE")
+                    .font(.caption2.weight(.bold))
+                    .tracking(0.8)
+                Text("Radio DJ")
+                    .font(.caption.weight(.semibold))
+                if let voice = player.radioDjVoiceLabel, !voice.isEmpty {
+                    Text("· \(voice)")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                Image(systemName: "speaker.slash.fill")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Theme.surface))
+            .overlay(Capsule().stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mute Radio DJ")
     }
 
     private var controls: some View {

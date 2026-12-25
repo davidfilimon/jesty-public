@@ -27,6 +27,7 @@ internal static class RadioDjAudioMaster
         "treble=g=0.8:f=8000," +
         "acompressor=threshold=-18dB:ratio=4:attack=5:release=120:makeup=2," +
         "loudnorm=I=-16:TP=-1.5:LRA=11," +
+        "afade=t=in:st=0:d=0.06," +
         "areverse,afade=t=in:st=0:d=0.08,areverse," +
         "adelay=120:all=1," +
         "apad=pad_dur=0.28";

@@ -31,7 +31,18 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
+    // Radio DJ generation can run a local LLM + CPU TTS for half a minute on
+    // slow hardware, so those requests and their WAV clips get a longer read
+    // timeout without slowing down ordinary API calls.
+    private val longClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private fun clientFor(timeoutSeconds: Long): OkHttpClient =
+        if (timeoutSeconds > 30) longClient else client
 
     fun baseUrl(): String = baseUrlProvider().trim().trimEnd('/')
 
@@ -41,6 +52,7 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         token: String? = null,
         body: String? = null,
         headers: Map<String, String> = emptyMap(),
+        timeoutSeconds: Long = 30,
     ): String {
         val lowerPath = path.lowercase()
         val url = if (lowerPath.startsWith("http://") || lowerPath.startsWith("https://")) path else baseUrl() + path
@@ -62,13 +74,44 @@ class ApiClient(private val baseUrlProvider: () -> String) {
         }
         return withContext(Dispatchers.IO) {
             try {
-                client.newCall(builder.build()).execute().use { response ->
+                clientFor(timeoutSeconds).newCall(builder.build()).execute().use { response ->
                     val text = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         val message = errorMessage(text)
                         throw ApiException(response.code, message ?: "The server returned an error (${response.code}).")
                     }
                     text
+                }
+            } catch (error: IOException) {
+                throw ApiException(0, error.message ?: "Could not reach the server.")
+            }
+        }
+    }
+
+    /// Fetches a binary response (such as a Radio DJ WAV clip) with the same
+    /// Bearer auth and error handling as [raw].
+    suspend fun bytes(
+        path: String,
+        token: String,
+        timeoutSeconds: Long = 30,
+    ): ByteArray {
+        val lowerPath = path.lowercase()
+        val url = if (lowerPath.startsWith("http://") || lowerPath.startsWith("https://")) path else baseUrl() + path
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return withContext(Dispatchers.IO) {
+            try {
+                clientFor(timeoutSeconds).newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val text = response.body?.string().orEmpty()
+                        val message = errorMessage(text)
+                        throw ApiException(response.code, message ?: "The server returned an error (${response.code}).")
+                    }
+                    val body = response.body ?: throw ApiException(0, "The response was empty.")
+                    body.bytes()
                 }
             } catch (error: IOException) {
                 throw ApiException(0, error.message ?: "Could not reach the server.")

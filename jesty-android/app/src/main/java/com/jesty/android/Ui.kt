@@ -787,6 +787,26 @@ fun PlayerBar(viewModel: JestyViewModel, onOpen: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (player.radioDjSpeaking) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(JestyColors.Accent)
+                        .clickable { player.muteRadioDj() }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                    Text("LIVE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             if (!player.isRadio) {
                 IconButton(
                     onClick = { player.toggleShuffle() },
@@ -955,6 +975,44 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                     Modifier
                                 },
                             )
+                        }
+                        if (player.radioDjSpeaking) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(JestyColors.SurfaceElevated)
+                                    .clickable { player.muteRadioDj() }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(JestyColors.Accent),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "LIVE" + (player.radioDjVoiceLabel?.let { " · $it" } ?: ""),
+                                        color = JestyColors.Text,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                    )
+                                    player.radioDjScript?.let { script ->
+                                        Text(
+                                            script,
+                                            color = JestyColors.Secondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Text("Mute", color = JestyColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                         if (song != null && !player.isRadio && !viewModel.party.isFollowing) {
                             Spacer(Modifier.height(10.dp))

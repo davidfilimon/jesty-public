@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +15,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlin.math.roundToInt
 
 private fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
@@ -273,6 +281,119 @@ fun ScrobblingSection(viewModel: JestyViewModel) {
                 enabled = token.isNotBlank(),
                 onClick = { viewModel.updateScrobbling(token) },
             )
+        }
+    }
+}
+
+@Composable
+fun RadioDjSection(viewModel: JestyViewModel) {
+    LaunchedEffect(Unit) { viewModel.loadRadioDjStatus() }
+    val status = viewModel.radioDjStatus
+    val available = status?.enabled == true && status.ttsConfigured
+    ProfileSectionBlock("Radio DJ") {
+        Text(
+            "Optional spoken host that drops in between tracks to talk about your music and what is coming next.",
+            color = JestyColors.Secondary,
+            fontSize = 12.sp,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Enable Radio DJ",
+                    color = if (available) JestyColors.Text else JestyColors.Muted,
+                    fontSize = 14.sp,
+                )
+                Text(
+                    text = when {
+                        status == null && viewModel.radioDjStatusLoading -> "Checking the server…"
+                        status == null -> "Could not read the Radio DJ status."
+                        !status.enabled -> "Radio DJ is not enabled on this server."
+                        !status.ttsConfigured -> "No voice engine is configured on the server."
+                        else -> status.stationName.ifBlank { "Radio DJ" } + " is ready."
+                    },
+                    color = JestyColors.Secondary,
+                    fontSize = 12.sp,
+                )
+            }
+            Switch(
+                checked = available && viewModel.radioDjEnabled,
+                enabled = available,
+                onCheckedChange = { viewModel.updateRadioDjEnabled(it) },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = JestyColors.Accent,
+                ),
+            )
+        }
+        if (status == null && !viewModel.radioDjStatusLoading) {
+            ErrorNote(viewModel.radioDjStatusError)
+        }
+        if (available && viewModel.radioDjEnabled) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Frequency", color = JestyColors.Text, fontSize = 14.sp)
+                Text(
+                    text = if (viewModel.radioDjEverySongs <= 1) {
+                        "After every song"
+                    } else {
+                        "Every ${viewModel.radioDjEverySongs} songs"
+                    },
+                    color = JestyColors.Secondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Slider(
+                value = viewModel.radioDjEverySongs.toFloat(),
+                onValueChange = { viewModel.updateRadioDjEverySongs(it.roundToInt()) },
+                valueRange = 1f..15f,
+                steps = 13,
+                colors = SliderDefaults.colors(
+                    thumbColor = JestyColors.Text,
+                    activeTrackColor = JestyColors.Accent,
+                    inactiveTrackColor = JestyColors.Line,
+                ),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("After every song", color = JestyColors.Muted, fontSize = 11.sp)
+                Text("Every 15 songs", color = JestyColors.Muted, fontSize = 11.sp)
+            }
+        }
+        if (available) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PillButton(
+                    text = when {
+                        viewModel.radioDjPreviewBusy -> "Loading voice…"
+                        viewModel.radioDjPreviewPlaying -> "Stop preview"
+                        else -> "Preview voice"
+                    },
+                    secondary = true,
+                    enabled = !viewModel.radioDjPreviewBusy,
+                    onClick = {
+                        if (viewModel.radioDjPreviewPlaying) {
+                            viewModel.stopRadioDjPreview()
+                        } else {
+                            viewModel.previewRadioDj()
+                        }
+                    },
+                )
+                viewModel.radioDjPreviewVoiceLabel?.let { label ->
+                    Text(label, color = JestyColors.Secondary, fontSize = 12.sp)
+                }
+            }
+            viewModel.radioDjPreviewScript?.let { script ->
+                Text("“$script”", color = JestyColors.Secondary, fontSize = 12.sp)
+            }
+            ErrorNote(viewModel.radioDjPreviewError)
         }
     }
 }

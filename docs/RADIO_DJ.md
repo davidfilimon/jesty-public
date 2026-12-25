@@ -1,7 +1,7 @@
 # Radio DJ
 
 Radio DJ is an optional spoken FM-style host between queued tracks on Jesty
-Web/Desktop. It uses library metadata, listening history, an optional local LLM
+Web/Desktop, iOS and Android. It uses library metadata, listening history, an optional local LLM
 (Ollama) for scripts, and a local Chatterbox Turbo voice server. Everything runs
 on your machine; no API key is required.
 
@@ -118,8 +118,10 @@ uses the generation settings in `radio-dj-voices/voices.json`.
 
 ## Notes
 
-- Radio DJ is currently available on Web/Desktop; Android and iOS playlists do
-  not synthesize the host yet.
+- Radio DJ is available on Web/Desktop, iOS and Android. Custom voice uploads
+  and the default/custom selection live in Profile → Radio DJ on Web/Desktop;
+  the selected voice is stored per account on the server, so it also applies on
+  phones signed in to the same account.
 - If the LLM is slow or unavailable, the server falls back to built-in
   templates. If TTS fails, the break stays silent and music continues normally.
 - The client prefetches the next break well before the current track ends and

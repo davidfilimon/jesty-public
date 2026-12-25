@@ -110,7 +110,7 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   artist blocking, Daily mixes, a first-run taste picker (genres, languages and
   artists, editable later in Profile), and a radio that continues after a queue
   ends.
-- **Optional AI Radio DJ** — on Web/Desktop, a local Chatterbox Turbo voice and
+- **Optional AI Radio DJ** — on Web/Desktop, iOS and Android, a local Chatterbox Turbo voice and
   optional Ollama scripts drop in between tracks, with voice rotation, styles,
   pronunciation hints, FFmpeg mastering, voice preview and optional per-listener
   custom voice uploads; see

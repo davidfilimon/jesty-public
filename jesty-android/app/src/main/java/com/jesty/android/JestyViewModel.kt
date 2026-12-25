@@ -147,6 +147,24 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var crossfadeSeconds by mutableStateOf(prefs.getInt("crossfadeSeconds", 0))
         private set
+    var radioDjEnabled by mutableStateOf(prefs.getBoolean("radioDjEnabled", false))
+        private set
+    var radioDjEverySongs by mutableStateOf(prefs.getInt("radioDjEverySongs", 10).coerceIn(1, 15))
+        private set
+    var radioDjStatus by mutableStateOf<RadioDjStatus?>(null)
+        private set
+    var radioDjStatusLoading by mutableStateOf(false)
+        private set
+    var radioDjStatusError by mutableStateOf<String?>(null)
+    var radioDjPreviewBusy by mutableStateOf(false)
+        private set
+    var radioDjPreviewPlaying by mutableStateOf(false)
+        private set
+    var radioDjPreviewError by mutableStateOf<String?>(null)
+    var radioDjPreviewScript by mutableStateOf<String?>(null)
+        private set
+    var radioDjPreviewVoiceLabel by mutableStateOf<String?>(null)
+        private set
     var updateChecking by mutableStateOf(false)
         private set
     var availableUpdate by mutableStateOf<AppUpdate?>(null)
@@ -268,6 +286,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private var lastOfflineSyncAt = 0L
     private var syncingOffline = false
     private val tokenRefreshMutex = Mutex()
+    private var radioDjStatusLoaded = false
+    private var radioDjPreviewPlayer: android.media.MediaPlayer? = null
+    private var radioDjPreviewFile: File? = null
+    private var radioDjPreviewSeq = 0
 
     init {
         if (tokens != null) {
@@ -666,6 +688,10 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         serverConnectInfo = null
         accountProfile = null
         libraryLocation = null
+        stopRadioDjPreview()
+        radioDjStatus = null
+        radioDjStatusError = null
+        radioDjStatusLoaded = false
         genreStatus = null
         analysisStatus = null
         invites = emptyList()
@@ -2473,6 +2499,165 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         player.onPreferencesChanged()
     }
 
+    val radioDjServerReady: Boolean
+        get() = radioDjStatus?.let { it.enabled && it.ttsConfigured } ?: false
+
+    fun updateRadioDjEnabled(value: Boolean) {
+        radioDjEnabled = value
+        prefs.edit().putBoolean("radioDjEnabled", value).apply()
+        player.onPreferencesChanged()
+    }
+
+    fun updateRadioDjEverySongs(value: Int) {
+        radioDjEverySongs = value.coerceIn(1, 15)
+        prefs.edit().putInt("radioDjEverySongs", radioDjEverySongs).apply()
+    }
+
+    /// Loads once per session so the player can decide whether the server has a
+    /// hosted DJ without hammering the status endpoint on every tick.
+    fun ensureRadioDjStatus() {
+        if (radioDjStatusLoaded || radioDjStatusLoading) return
+        loadRadioDjStatus()
+    }
+
+    fun loadRadioDjStatus() {
+        if (tokens == null) return
+        if (radioDjStatusLoading) return
+        viewModelScope.launch {
+            radioDjStatusLoading = true
+            radioDjStatusError = null
+            try {
+                val status = authorized { token -> api.get<RadioDjStatus>("/api/radio-dj/status", token) }
+                radioDjStatus = status
+                if ((!status.enabled || !status.ttsConfigured) && radioDjEnabled) {
+                    updateRadioDjEnabled(false)
+                }
+            } catch (error: Exception) {
+                radioDjStatusError = friendlyError(error)
+            } finally {
+                radioDjStatusLoaded = true
+                radioDjStatusLoading = false
+            }
+        }
+    }
+
+    suspend fun radioDjIntro(
+        nextSongId: String,
+        previousSongId: String?,
+        localHour: Int?,
+    ): RadioDjIntroResponse {
+        val body = buildJsonObject {
+            put("nextSongId", nextSongId)
+            if (!previousSongId.isNullOrBlank()) put("previousSongId", previousSongId)
+            if (localHour != null) put("localHour", localHour)
+        }.toString()
+        return authorized { token ->
+            JestyJson.decodeFromString(
+                api.raw("POST", "/api/radio-dj/intro", token, body, timeoutSeconds = 120)
+            )
+        }
+    }
+
+    suspend fun radioDjClipBytes(audioUrl: String): ByteArray =
+        authorized { token -> api.bytes(audioUrl, token, timeoutSeconds = 90) }
+
+    fun previewRadioDj() {
+        if (tokens == null || radioDjPreviewBusy) return
+        stopRadioDjPreview()
+        val seq = ++radioDjPreviewSeq
+        viewModelScope.launch {
+            radioDjPreviewBusy = true
+            radioDjPreviewError = null
+            radioDjPreviewScript = null
+            radioDjPreviewVoiceLabel = null
+            try {
+                val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                val body = buildJsonObject { put("localHour", hour) }.toString()
+                val intro = authorized { token ->
+                    JestyJson.decodeFromString<RadioDjIntroResponse>(
+                        api.raw("POST", "/api/radio-dj/preview", token, body, timeoutSeconds = 120)
+                    )
+                }
+                if (seq != radioDjPreviewSeq) return@launch
+                val audioUrl = intro.audioUrl
+                if (!intro.hasAudio || audioUrl.isNullOrBlank()) {
+                    radioDjPreviewError = "No voice preview is available on this server."
+                    return@launch
+                }
+                val bytes = authorized { token -> api.bytes(audioUrl, token, timeoutSeconds = 90) }
+                if (seq != radioDjPreviewSeq) return@launch
+                val file = withContext(Dispatchers.IO) {
+                    val target = File(getApplication<Application>().cacheDir, "radio_dj_preview_$seq.wav")
+                    target.outputStream().use { it.write(bytes) }
+                    target
+                }
+                if (seq != radioDjPreviewSeq) {
+                    file.delete()
+                    return@launch
+                }
+                val player = android.media.MediaPlayer()
+                player.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                player.setDataSource(file.absolutePath)
+                player.setOnCompletionListener { stopRadioDjPreview() }
+                player.setOnErrorListener { _, _, _ ->
+                    radioDjPreviewError = "Could not play the voice preview."
+                    stopRadioDjPreview()
+                    true
+                }
+                player.prepare()
+                radioDjPreviewPlayer = player
+                radioDjPreviewFile = file
+                radioDjPreviewScript = intro.script.takeIf { it.isNotBlank() }
+                radioDjPreviewVoiceLabel = intro.voiceLabel.takeIf { it.isNotBlank() }
+                radioDjPreviewPlaying = true
+                radioDjPreviewBusy = false
+                player.start()
+            } catch (error: Exception) {
+                if (seq == radioDjPreviewSeq) {
+                    radioDjPreviewError = friendlyError(error)
+                    radioDjPreviewBusy = false
+                }
+                stopRadioDjPreview(keepError = true)
+            }
+        }
+    }
+
+    fun stopRadioDjPreview(keepError: Boolean = false) {
+        radioDjPreviewSeq += 1
+        radioDjPreviewBusy = false
+        radioDjPreviewPlaying = false
+        if (!keepError) radioDjPreviewError = null
+        val player = radioDjPreviewPlayer
+        radioDjPreviewPlayer = null
+        if (player != null) {
+            try {
+                player.setOnCompletionListener(null)
+                player.setOnErrorListener(null)
+                if (player.isPlaying) player.stop()
+            } catch (_: Exception) {
+                // The preview may already be released.
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+                // Ignore cleanup errors on a detached player.
+            }
+        }
+        radioDjPreviewFile?.let { file ->
+            try {
+                file.delete()
+            } catch (_: Exception) {
+                // Best effort cleanup.
+            }
+        }
+        radioDjPreviewFile = null
+    }
+
     fun currentVersionName(): String = BuildConfig.VERSION_NAME
 
     fun currentClientId(): String = clientId()
@@ -2569,6 +2754,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         stopBackgroundLoops()
         party.release()
         player.release()
+        stopRadioDjPreview()
         super.onCleared()
     }
 }

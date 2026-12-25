@@ -2,6 +2,7 @@ package com.jesty.android
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.MediaPlayer
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -25,6 +26,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
@@ -41,6 +44,8 @@ enum class UpNextTuner(val id: String, val label: String) {
 }
 
 private const val RADIO_TAIL = 10
+private const val RADIO_DJ_DUCK_RATIO = 0.22f
+private const val RADIO_DJ_FADE_IN_MS = 60L
 
 /// UI-side controller for the player living in PlaybackService. A MediaController
 /// keeps playback in the foreground service (background audio, lock screen and
@@ -74,6 +79,12 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     var shuffle by mutableStateOf(false)
         private set
     var upNextTuner by mutableStateOf(UpNextTuner.All)
+        private set
+    var radioDjSpeaking by mutableStateOf(false)
+        private set
+    var radioDjScript by mutableStateOf<String?>(null)
+        private set
+    var radioDjVoiceLabel by mutableStateOf<String?>(null)
         private set
 
     private var originalQueue: List<Song> = emptyList()
@@ -118,6 +129,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     // instead of starting a second fetch.
     private var tailLoadingGeneration: Int? = null
     private var pendingAdvanceWhenTailReady = false
+    private var pendingAdvanceManual = false
     // Liked songs, the library and smart playlists can hold the whole collection.
     // They feed the queue lazily instead of queueing every row at once; the
     // recommendation radio takes over once the local source is exhausted.
@@ -125,6 +137,32 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     private var localRadioCursor = 0
     private var applyingPartyCommand = false
     private var pendingTransferSeek: Double? = null
+
+    private data class PreparedDj(
+        val forSongId: String,
+        val script: String,
+        val voiceLabel: String,
+        val bytes: ByteArray,
+    )
+
+    private var preparedDj: PreparedDj? = null
+    private var djPrefetchKey: String? = null
+    private var djPrefetchRetryKey: String? = null
+    private var djPrefetchRetryAt = 0L
+    private var djEligibleSongId: String? = null
+    private var songsSinceDj = 0
+    private var manualSkipStreak = 0
+    private var lastManualSkipAt = 0L
+    private var lastStartedSongId: String? = null
+    private var djSettleJob: Job? = null
+    private var djDuckFactor = 1f
+    private var djVolumeJob: Job? = null
+    private var djStartJob: Job? = null
+    private var djClipVolumeJob: Job? = null
+    private var djPlayer: MediaPlayer? = null
+    private var djFile: File? = null
+    private var djPendingFile: File? = null
+    private var djPlaybackGeneration = 0
 
     private var sessionId = UUID.randomUUID().toString()
     private var lastPlayAt = 0L
@@ -152,7 +190,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             }
             if (playbackState == Player.STATE_ENDED) {
                 val state = crossfadeState
-                if (state != null) completeCrossfade(state) else next()
+                if (state != null) completeCrossfade(state) else next(auto = true)
             }
         }
 
@@ -306,6 +344,392 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 }
             }
         }
+        updateRadioDjTick()
+    }
+
+    private fun updateRadioDjTick() {
+        if (!vm.radioDjEnabled) {
+            if (radioDjSpeaking || djPlayer != null || preparedDj != null) {
+                stopRadioDj(restoreDurationMs = 300)
+                clearPreparedDj()
+                resetRadioDjPrefetch()
+                djEligibleSongId = null
+            }
+            return
+        }
+        if (isRadio || vm.party.isFollowing) {
+            if (radioDjSpeaking || djPlayer != null) {
+                stopRadioDj(restoreDurationMs = 250)
+            }
+            return
+        }
+        vm.ensureRadioDjStatus()
+        if (!vm.radioDjServerReady) return
+        maybeSpeakRadioDj(requirePlaying = true)
+        maybePrefetchRadioDj()
+    }
+
+    private fun duckTargetVolume(volume: Float): Float = volume * djDuckFactor
+
+    private fun applyDjDuckVolume() {
+        val factor = djDuckFactor
+        val state = crossfadeState
+        val handoff = pendingHandoff
+        if (state != null && crossfadeJob != null) return
+        when {
+            handoff != null && !handoff.started -> {
+                val secondary = crossfadePlayer
+                if (secondary != null && secondary === handoff.secondary) {
+                    try {
+                        secondary.volume = handoff.targetVolume * factor
+                    } catch (_: Exception) {
+                        // The secondary deck may already be released.
+                    }
+                }
+            }
+            handoff != null -> {
+                withPlayer { player -> player.volume = handoff.targetVolume * factor }
+                val secondary = crossfadePlayer
+                if (secondary != null) {
+                    try {
+                        secondary.volume = handoff.targetVolume * factor
+                    } catch (_: Exception) {
+                        // The secondary deck may already be released.
+                    }
+                }
+            }
+            state != null -> {
+                val secondary = crossfadePlayer
+                if (secondary != null) {
+                    try {
+                        secondary.volume = state.targetVolume * factor
+                    } catch (_: Exception) {
+                        // The secondary deck may already be released.
+                    }
+                }
+            }
+            else -> withPlayer { player -> player.volume = baseVolume * factor }
+        }
+    }
+
+    private fun duckMusic() {
+        djVolumeJob?.cancel()
+        djVolumeJob = scope.launch {
+            val from = djDuckFactor
+            val to = RADIO_DJ_DUCK_RATIO
+            val steps = 9
+            for (step in 1..steps) {
+                if (!isActive) return@launch
+                val progress = step.toFloat() / steps
+                djDuckFactor = from + (to - from) * progress
+                applyDjDuckVolume()
+                delay(20)
+            }
+            djDuckFactor = to
+            applyDjDuckVolume()
+        }
+    }
+
+    private fun restoreMusic(durationMs: Long = 1100) {
+        djVolumeJob?.cancel()
+        val started = djDuckFactor
+        if (started >= 0.999f) {
+            djDuckFactor = 1f
+            applyDjDuckVolume()
+            return
+        }
+        djVolumeJob = scope.launch {
+            val steps = max(1, (durationMs / 28).toInt())
+            val stepDelay = max(10L, durationMs / steps)
+            for (step in 1..steps) {
+                if (!isActive) return@launch
+                val progress = step.toFloat() / steps
+                djDuckFactor = started + (1f - started) * progress
+                applyDjDuckVolume()
+                delay(stepDelay)
+            }
+            djDuckFactor = 1f
+            applyDjDuckVolume()
+        }
+    }
+
+    private fun releaseDjPlayer() {
+        djStartJob?.cancel()
+        djStartJob = null
+        djClipVolumeJob?.cancel()
+        djClipVolumeJob = null
+        val player = djPlayer
+        djPlayer = null
+        if (player != null) {
+            try {
+                player.setOnCompletionListener(null)
+                player.setOnErrorListener(null)
+                if (player.isPlaying) player.stop()
+            } catch (_: Exception) {
+                // The clip player may already be released.
+            }
+            try {
+                player.release()
+            } catch (_: Exception) {
+                // Ignore cleanup errors on a detached player.
+            }
+        }
+        djFile?.let { file ->
+            try {
+                file.delete()
+            } catch (_: Exception) {
+                // Best effort cleanup.
+            }
+        }
+        djFile = null
+        djPendingFile?.let { file ->
+            try {
+                if (file.exists()) file.delete()
+            } catch (_: Exception) {
+                // Best effort cleanup.
+            }
+        }
+        djPendingFile = null
+    }
+
+    private fun stopRadioDj(restoreDurationMs: Long? = 250, applyVolume: Boolean = true): Boolean {
+        val wasSpeaking = radioDjSpeaking || djPlayer != null || djStartJob != null || djDuckFactor < 0.999f
+        djPlaybackGeneration++
+        releaseDjPlayer()
+        radioDjSpeaking = false
+        radioDjScript = null
+        radioDjVoiceLabel = null
+        if (!wasSpeaking) return false
+        if (restoreDurationMs != null && restoreDurationMs > 0 && applyVolume) {
+            restoreMusic(restoreDurationMs)
+        } else {
+            djVolumeJob?.cancel()
+            djVolumeJob = null
+            djDuckFactor = 1f
+            if (applyVolume) applyDjDuckVolume()
+        }
+        return wasSpeaking
+    }
+
+    private fun clearPreparedDj() {
+        preparedDj = null
+        djPrefetchKey = null
+    }
+
+    private fun resetRadioDjPrefetch() {
+        djPrefetchKey = null
+        djPrefetchRetryKey = null
+        djPrefetchRetryAt = 0L
+    }
+
+    private fun scheduleRadioDjRetry(key: String, delayMs: Long) {
+        djPrefetchKey = null
+        djPrefetchRetryKey = key
+        djPrefetchRetryAt = System.currentTimeMillis() + delayMs
+    }
+
+    private fun noteTrackStart(song: Song, manual: Boolean) {
+        if (song.id == lastStartedSongId) return
+        val hadPrevious = lastStartedSongId != null
+        lastStartedSongId = song.id
+        if (isRadio || vm.party.isFollowing) {
+            djEligibleSongId = null
+            return
+        }
+        if (!hadPrevious) {
+            djEligibleSongId = song.id
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (manual) {
+            manualSkipStreak = if (now - lastManualSkipAt <= 120_000) manualSkipStreak + 1 else 1
+            lastManualSkipAt = now
+        } else {
+            manualSkipStreak = 0
+        }
+        songsSinceDj += 1
+        if (manual && manualSkipStreak >= 3) {
+            clearPreparedDj()
+            djEligibleSongId = null
+        } else {
+            djEligibleSongId = song.id
+        }
+        if (manual) scheduleSkipSpreeReset()
+    }
+
+    private fun scheduleSkipSpreeReset() {
+        djSettleJob?.cancel()
+        djSettleJob = scope.launch {
+            delay(5000)
+            if (isActive) manualSkipStreak = 0
+        }
+    }
+
+    private fun maybeSpeakRadioDj(requirePlaying: Boolean) {
+        if (!vm.radioDjEnabled || isRadio || vm.party.isFollowing) return
+        if (radioDjSpeaking || djPlayer != null) return
+        val song = currentSong ?: return
+        if (djEligibleSongId != song.id) return
+        val prepared = preparedDj ?: return
+        if (prepared.forSongId != song.id) return
+        if (requirePlaying) {
+            if (!isPlaying) return
+            if (position > 4.0) return
+        }
+        startRadioDj(prepared)
+    }
+
+    private fun startRadioDj(prepared: PreparedDj) {
+        preparedDj = null
+        djPrefetchKey = null
+        djPrefetchRetryKey = null
+        djPrefetchRetryAt = 0L
+        if (djEligibleSongId == prepared.forSongId) djEligibleSongId = null
+        songsSinceDj = 0
+        radioDjSpeaking = true
+        radioDjScript = prepared.script.takeIf { it.isNotBlank() }
+        radioDjVoiceLabel = prepared.voiceLabel.takeIf { it.isNotBlank() }
+        duckMusic()
+        val generation = ++djPlaybackGeneration
+        val target = File(appContext.cacheDir, "radio_dj_clip_${generation}.wav")
+        djPendingFile = target
+        djStartJob = scope.launch {
+            val file = try {
+                withContext(Dispatchers.IO) {
+                    target.outputStream().use { it.write(prepared.bytes) }
+                }
+                target
+            } catch (_: Exception) {
+                if (generation == djPlaybackGeneration) {
+                    djPendingFile = null
+                    stopRadioDj(restoreDurationMs = 300)
+                }
+                return@launch
+            }
+            if (generation != djPlaybackGeneration || !radioDjSpeaking) {
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                    // Best effort cleanup.
+                }
+                if (djPendingFile === file) djPendingFile = null
+                return@launch
+            }
+            if (djPendingFile === file) djPendingFile = null
+            try {
+                val player = MediaPlayer()
+                player.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                player.setDataSource(file.absolutePath)
+                player.setVolume(0f, 0f)
+                player.setOnCompletionListener { finished ->
+                    if (djPlayer !== finished) return@setOnCompletionListener
+                    stopRadioDj(restoreDurationMs = 1100)
+                }
+                player.setOnErrorListener { failed, _, _ ->
+                    if (djPlayer === failed) {
+                        stopRadioDj(restoreDurationMs = 1100)
+                    }
+                    true
+                }
+                player.prepare()
+                djPlayer = player
+                djFile = file
+                player.start()
+                djClipVolumeJob?.cancel()
+                djClipVolumeJob = scope.launch {
+                    val steps = 4
+                    val stepDelay = max(10L, RADIO_DJ_FADE_IN_MS / steps)
+                    for (step in 1..steps) {
+                        if (!isActive || djPlayer !== player) return@launch
+                        val level = step.toFloat() / steps
+                        try {
+                            player.setVolume(level, level)
+                        } catch (_: Exception) {
+                            return@launch
+                        }
+                        delay(stepDelay)
+                    }
+                }
+            } catch (_: Exception) {
+                try {
+                    file.delete()
+                } catch (_: Exception) {
+                    // Best effort cleanup.
+                }
+                if (generation == djPlaybackGeneration) {
+                    stopRadioDj(restoreDurationMs = 400)
+                }
+            }
+        }
+    }
+
+    private fun maybePrefetchRadioDj() {
+        if (!vm.radioDjEnabled || isRadio || vm.party.isFollowing) return
+        if (!vm.radioDjServerReady) return
+        if (manualSkipStreak >= 3) return
+        val current = currentSong ?: return
+        val nextSong = queue.getOrNull(queueIndex + 1) ?: return
+        if (songsSinceDj + 1 < vm.radioDjEverySongs) return
+        if (preparedDj?.forSongId == nextSong.id) return
+        if (duration > 35) {
+            if (position < 12.0) return
+            if (duration - position > 55.0) return
+        }
+        val key = current.id + ":" + nextSong.id
+        if (djPrefetchKey == key) return
+        if (djPrefetchRetryKey == key && System.currentTimeMillis() < djPrefetchRetryAt) return
+        djPrefetchKey = key
+        val generation = playGeneration
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        scope.launch {
+            try {
+                val intro = vm.radioDjIntro(nextSong.id, current.id, hour)
+                if (!intro.hasAudio || intro.audioUrl.isNullOrBlank()) {
+                    scheduleRadioDjRetry(key, 30_000)
+                    return@launch
+                }
+                val bytes = vm.radioDjClipBytes(intro.audioUrl)
+                if (!vm.radioDjEnabled || isRadio || vm.party.isFollowing) {
+                    djPrefetchKey = null
+                    return@launch
+                }
+                val stillNext = queue.getOrNull(queueIndex + 1)?.id == nextSong.id
+                val nowCurrent = currentSong?.id == nextSong.id
+                if (!stillNext && !nowCurrent) {
+                    djPrefetchKey = null
+                    return@launch
+                }
+                if (generation != playGeneration && !nowCurrent) {
+                    djPrefetchKey = null
+                    return@launch
+                }
+                preparedDj = PreparedDj(
+                    forSongId = nextSong.id,
+                    script = intro.script,
+                    voiceLabel = intro.voiceLabel,
+                    bytes = bytes,
+                )
+                djPrefetchKey = null
+                djPrefetchRetryKey = null
+                djPrefetchRetryAt = 0L
+                if (nowCurrent && djEligibleSongId == nextSong.id) {
+                    maybeSpeakRadioDj(requirePlaying = true)
+                }
+            } catch (_: Exception) {
+                scheduleRadioDjRetry(key, 15_000)
+            }
+        }
+    }
+
+    fun muteRadioDj() {
+        stopRadioDj(restoreDurationMs = 300)
+        clearPreparedDj()
+        djEligibleSongId = null
     }
 
     private fun gainToVolume(gainDb: Double?): Float {
@@ -315,13 +739,19 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun onPreferencesChanged() {
         baseVolume = gainToVolume(lastGainDb)
+        if (!vm.radioDjEnabled) {
+            stopRadioDj(restoreDurationMs = null, applyVolume = false)
+            clearPreparedDj()
+            resetRadioDjPrefetch()
+            djEligibleSongId = null
+        }
         // An in-flight handoff is already playing the next track on the secondary
         // deck; let it finish instead of cutting the audio off.
         if (pendingHandoff != null) return
         if (vm.crossfadeSeconds <= 0) {
             if (crossfadeState != null) settleCrossfade(keepPlaying = isPlaying) else cancelCrossfade()
         } else if (crossfadeState == null) {
-            withPlayer { player -> player.volume = baseVolume }
+            withPlayer { player -> player.volume = baseVolume * djDuckFactor }
             prefetchNextForCrossfade()
         }
     }
@@ -361,7 +791,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         crossfadeState = null
         pendingHandoff = null
         releaseCrossfadePlayer()
-        withPlayer { player -> player.volume = baseVolume }
+        withPlayer { player -> player.volume = baseVolume * djDuckFactor }
     }
 
     /// Queue edits only need to stop a fade that is still in progress; the
@@ -390,7 +820,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         crossfadeState = null
         pendingHandoff = null
         withPlayer { player ->
-            player.volume = state.targetVolume
+            player.volume = duckTargetVolume(state.targetVolume)
             player.setMediaItem(state.nextItem, elapsedMs)
             player.prepare()
             if (keepPlaying) player.play() else player.pause()
@@ -429,7 +859,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val handoff = pendingHandoff ?: return
         pendingHandoff = null
         if (handoff.generation == playGeneration) {
-            withPlayer { player -> player.volume = handoff.targetVolume }
+            withPlayer { player -> player.volume = duckTargetVolume(handoff.targetVolume) }
         }
         if (crossfadePlayer === handoff.secondary) {
             releaseCrossfadePlayer()
@@ -444,7 +874,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val nextSong = queue[nextIndex]
         val prepared = preparedNext
         if (prepared == null || prepared.songId != nextSong.id) return
-        val oldVolume = (controller?.volume ?: baseVolume).coerceAtLeast(0.0001f)
+        val currentLevel = (controller?.volume ?: baseVolume) / djDuckFactor.coerceAtLeast(0.01f)
+        val oldVolume = currentLevel.coerceAtLeast(0.0001f)
         val targetVolume = gainToVolume(prepared.gainDb)
         val item = songMediaItem(nextSong, prepared.url, prepared.ticket)
         val secondary = ensureCrossfadePlayer()
@@ -483,8 +914,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val angle = progress * (Math.PI / 2.0)
                 val oldLevel = (oldVolume * kotlin.math.cos(angle)).toFloat().coerceIn(0f, 1f)
                 val newLevel = (targetVolume * kotlin.math.sin(angle)).toFloat().coerceIn(0f, 1f)
-                withPlayer { player -> player.volume = oldLevel }
-                secondary.volume = newLevel
+                withPlayer { player -> player.volume = oldLevel * djDuckFactor }
+                secondary.volume = newLevel * djDuckFactor
                 delay(stepDelay)
             }
             if (isActive && crossfadeState === state) {
@@ -497,6 +928,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     /// running on both decks. The fade job keeps the old primary track audibly
     /// fading out until [completeCrossfade] hands the stream back to it.
     private fun promoteCrossfade(state: CrossfadeState) {
+        if (radioDjSpeaking || djPlayer != null) stopRadioDj(restoreDurationMs = 300)
         finishActivePlay()
         queueIndex = state.nextIndex
         currentSong = state.nextSong
@@ -513,6 +945,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         isPlaying = true
         isBuffering = false
         beginActivePlay(state.nextSong, null, 0.0)
+        noteTrackStart(state.nextSong, manual = false)
+        maybeSpeakRadioDj(requirePlaying = false)
         prefetchNextForCrossfade()
         ensureRadioTail()
         vm.onPlaybackChanged()
@@ -553,7 +987,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         } else {
             releaseCrossfadePlayer()
             withPlayer { player ->
-                player.volume = state.targetVolume
+                player.volume = duckTargetVolume(state.targetVolume)
                 player.setMediaItem(state.nextItem, elapsedMs)
                 player.prepare()
                 player.play()
@@ -637,6 +1071,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             )
             return
         }
+        stopRadioDj(restoreDurationMs = 250)
         finishActivePlay()
         originalQueue = list
         shuffle = false
@@ -689,6 +1124,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             )
             return
         }
+        stopRadioDj(restoreDurationMs = 250)
         finishActivePlay()
         upNextTuner = UpNextTuner.All
         queueIndex = index
@@ -743,9 +1179,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         reason: String?,
         startPositionSeconds: Double? = null,
         autoPlay: Boolean = true,
+        manual: Boolean = true,
     ) {
         val prepared = preparedNext?.takeIf {
             it.songId == song.id && startPositionSeconds == null && pendingTransferSeek == null
+        }
+        stopRadioDj(restoreDurationMs = 250)
+        if (preparedDj?.forSongId != song.id) {
+            clearPreparedDj()
         }
         cancelCrossfade()
         prefetchJob?.cancel()
@@ -771,7 +1212,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val startPosition = startPositionSeconds ?: pendingTransferSeek.also { pendingTransferSeek = null }
                 val item = songMediaItem(song, url, ticket)
                 withPlayer { player ->
-                    player.volume = baseVolume
+                    player.volume = baseVolume * djDuckFactor
                     player.setMediaItem(item)
                     player.prepare()
                     if (startPosition != null && startPosition > 0) {
@@ -784,6 +1225,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 duration = (song.durationSeconds ?: 0).toDouble()
                 error = null
                 beginActivePlay(song, reason, position)
+                noteTrackStart(song, manual)
+                if (autoPlay) maybeSpeakRadioDj(requirePlaying = false)
                 prefetchNextForCrossfade()
                 vm.onPlaybackChanged()
             } catch (failure: Exception) {
@@ -792,7 +1235,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 if (local != null) {
                     val item = songMediaItem(song, Uri.fromFile(local).toString(), null)
                     withPlayer { player ->
-                        player.volume = 1f
+                        player.volume = djDuckFactor
                         player.setMediaItem(item)
                         player.prepare()
                         if (startPositionSeconds != null && startPositionSeconds > 0) {
@@ -802,6 +1245,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     }
                     error = null
                     beginActivePlay(song, reason, startPositionSeconds ?: 0.0)
+                    noteTrackStart(song, manual)
+                    if (autoPlay) maybeSpeakRadioDj(requirePlaying = false)
                     vm.onPlaybackChanged()
                     return@launch
                 }
@@ -835,6 +1280,9 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         receivedAtMillis: Long,
     ) {
         if (vm.party.isHost) return
+        if (radioDjSpeaking || djPlayer != null) stopRadioDj(restoreDurationMs = 250)
+        clearPreparedDj()
+        djEligibleSongId = null
         val elapsed = if (isPlaying) {
             ((System.currentTimeMillis() - receivedAtMillis).coerceAtLeast(0L)) / 1000.0
         } else {
@@ -879,11 +1327,19 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun pauseForOtherDevice() {
         if (!isPlaying || vm.party.isActive) return
+        stopRadioDj(restoreDurationMs = 400)
         if (crossfadeState != null) settleCrossfade(keepPlaying = false) else cancelCrossfade()
         withPlayer { player -> player.pause() }
     }
 
     fun playRadio(station: RadioStation) {
+        stopRadioDj(restoreDurationMs = null, applyVolume = false)
+        clearPreparedDj()
+        resetRadioDjPrefetch()
+        djEligibleSongId = null
+        songsSinceDj = 0
+        lastStartedSongId = null
+        manualSkipStreak = 0
         finishActivePlay()
         resetLocalRadio()
         radioTailMode = false
@@ -923,6 +1379,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             return
         }
         if (currentSong == null && !isRadio) return
+        if (isRadio) {
+            stopRadioDj(restoreDurationMs = null, applyVolume = false)
+        } else if (isPlaying || crossfadeState != null) {
+            stopRadioDj(restoreDurationMs = 400)
+        }
         val connected = controller
         if (connected == null) {
             withPlayer { player ->
@@ -956,7 +1417,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         }
         if (connected.playbackState == Player.STATE_IDLE || connected.playbackState == Player.STATE_ENDED) {
             val song = currentSong ?: return
-            startSong(song, null)
+            startSong(song, null, manual = false)
             return
         }
         if (connected.isPlaying) {
@@ -988,12 +1449,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         vm.onPlaybackChanged()
     }
 
-    fun next() {
+    fun next(auto: Boolean = false) {
         if (vm.party.isFollowing && !applyingPartyCommand) {
             vm.party.sendCommand(action = "next")
             return
         }
         if (isRadio) return
+        stopRadioDj(restoreDurationMs = 250)
+        val manual = !auto
         cancelCrossfade()
         prefetchJob?.cancel()
         prefetchJob = null
@@ -1002,13 +1465,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             finishActivePlay()
             queueIndex = nextIndex
             currentSong = queue[nextIndex]
-            startSong(queue[nextIndex], null)
+            startSong(queue[nextIndex], null, manual = manual)
             ensureRadioTail()
             return
         }
         if (queue.isEmpty()) return
         if (tailLoadingGeneration == playGeneration) {
             pendingAdvanceWhenTailReady = true
+            pendingAdvanceManual = manual
             return
         }
         // The end of a playlist is where the radio takes over.
@@ -1022,7 +1486,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             finishActivePlay()
             queueIndex = start
             currentSong = queue[start]
-            startSong(queue[start], null)
+            startSong(queue[start], null, manual = manual)
             prefetchNextForCrossfade()
             return
         }
@@ -1055,7 +1519,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     finishActivePlay()
                     queueIndex = start
                     currentSong = queue[start]
-                    startSong(queue[start], null)
+                    startSong(queue[start], null, manual = manual)
                     started = true
                     pendingAdvanceWhenTailReady = false
                 } else {
@@ -1068,7 +1532,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     finishActivePlay()
                     queueIndex = start
                     currentSong = queue[start]
-                    startSong(queue[start], null)
+                    startSong(queue[start], null, manual = manual)
                     started = true
                     pendingAdvanceWhenTailReady = false
                 } else {
@@ -1137,7 +1601,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 if (tailLoadingGeneration == generation) tailLoadingGeneration = null
                 if (generation == playGeneration && pendingAdvanceWhenTailReady) {
                     pendingAdvanceWhenTailReady = false
-                    if (queueIndex + 1 in queue.indices) next()
+                    if (queueIndex + 1 in queue.indices) next(auto = !pendingAdvanceManual)
                 }
             }
         }
@@ -1182,13 +1646,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             seekInternal(0.0)
             return
         }
+        stopRadioDj(restoreDurationMs = 250)
         cancelCrossfade()
         val previousIndex = queueIndex - 1
         if (previousIndex in queue.indices) {
             finishActivePlay()
             queueIndex = previousIndex
             currentSong = queue[previousIndex]
-            startSong(queue[previousIndex], null)
+            startSong(queue[previousIndex], null, manual = true)
             ensureRadioTail()
         }
     }
@@ -1211,9 +1676,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         } else {
             cancelCrossfade()
         }
+        val wasDj = stopRadioDj(restoreDurationMs = 180)
         withPlayer { player ->
             player.seekTo((clamped * 1000).toLong())
-            player.volume = baseVolume
+            if (!wasDj) player.volume = baseVolume
             if (wasPlaying && !player.playWhenReady) {
                 player.play()
             }
@@ -1348,6 +1814,15 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     fun stop() {
+        stopRadioDj(restoreDurationMs = null, applyVolume = false)
+        clearPreparedDj()
+        resetRadioDjPrefetch()
+        djEligibleSongId = null
+        songsSinceDj = 0
+        lastStartedSongId = null
+        manualSkipStreak = 0
+        djSettleJob?.cancel()
+        djSettleJob = null
         finishActivePlay()
         playGeneration++
         prefetchJob?.cancel()
@@ -1382,6 +1857,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun release() {
         PlaybackBridge.detach(this)
+        djSettleJob?.cancel()
+        djSettleJob = null
+        stopRadioDj(restoreDurationMs = null, applyVolume = false)
+        clearPreparedDj()
         finishActivePlay()
         prefetchJob?.cancel()
         prefetchJob = null

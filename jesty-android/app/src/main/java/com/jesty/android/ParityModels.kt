@@ -270,6 +270,25 @@ data class AccountSessionInfo(
 )
 
 @Serializable
+data class RadioDjStatus(
+    val enabled: Boolean = false,
+    val ttsConfigured: Boolean = false,
+    val llmConfigured: Boolean = false,
+    val stationName: String = "",
+)
+
+@Serializable
+data class RadioDjIntroResponse(
+    val script: String = "",
+    val voice: String = "",
+    val voiceLabel: String = "",
+    val usedLlm: Boolean = false,
+    val hasAudio: Boolean = false,
+    val clipId: String? = null,
+    val audioUrl: String? = null,
+)
+
+@Serializable
 data class ScrobblingSettings(val listenBrainzConnected: Boolean = false)
 
 @Serializable

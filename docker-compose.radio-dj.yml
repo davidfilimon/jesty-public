@@ -1,46 +1,24 @@
-# Optional AI Radio DJ add-on for Jesty (Kokoro TTS + Ollama LLM).
+# Optional local AI Radio DJ add-on for Jesty (Chatterbox Turbo TTS + Ollama LLM).
 #
-# Start alongside the main stack (CPU mode):
+# Place your default reference voice file at ./radio-dj-voices/jesty-dj.wav
+# (10–20 seconds of clean speech, mono 24 kHz WAV recommended), then start:
 #   docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
 #   docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml exec ollama ollama pull llama3.2:3b
-#
-# GPU mode (NVIDIA Container Toolkit installed on the host):
-#   Set RADIO_DJ_KOKORO_IMAGE=ghcr.io/remsky/kokoro-fastapi-gpu:latest in .env
-#   and uncomment the `deploy:` GPU blocks below.
 services:
   app:
     environment:
-      RadioDj__TtsUrl: ${RADIO_DJ_TTS_URL:-http://kokoro:8880}
-      RadioDj__TtsModel: ${RADIO_DJ_TTS_MODEL:-kokoro}
+      RadioDj__TtsUrl: ${RADIO_DJ_TTS_URL:-http://chatterbox:8004}
+      RadioDj__TtsModel: ${RADIO_DJ_TTS_MODEL:-chatterbox-turbo}
+      RadioDj__TtsVoice: ${RADIO_DJ_TTS_VOICE:-jesty-dj.wav}
       RadioDj__LlmUrl: ${RADIO_DJ_LLM_URL:-http://ollama:11434}
       RadioDj__LlmModel: ${RADIO_DJ_LLM_MODEL:-llama3.2:3b}
       RadioDj__StationName: ${RADIO_DJ_STATION_NAME:-Jesty FM}
-
-  kokoro:
-    image: ${RADIO_DJ_KOKORO_IMAGE:-ghcr.io/remsky/kokoro-fastapi-cpu:latest}
-    restart: unless-stopped
-    # Uncomment for NVIDIA GPU acceleration:
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: 1
-    #           capabilities: [gpu]
 
   ollama:
     image: ollama/ollama:latest
     restart: unless-stopped
     volumes:
       - jesty-ollama-data:/root/.ollama
-    # Uncomment for NVIDIA GPU acceleration:
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: 1
-    #           capabilities: [gpu]
 
 volumes:
   jesty-ollama-data:

@@ -2204,23 +2204,11 @@ export function getPlaybackTicket(accessToken: string, songId: string): Promise<
   })
 }
 
-export interface RadioDjVoiceProfile {
-  id: 'classic' | 'street' | 'midnight' | 'chaotic'
-  label: string
-  stationTag: string
-  description: string
-  sampleLine: string
-}
-
 export interface RadioDjStatus {
   enabled: boolean
-  provider: string | null
   ttsConfigured: boolean
-  personalKeyConfigured: boolean
-  serverKeyConfigured: boolean
   llmConfigured: boolean
   stationName: string
-  voices: RadioDjVoiceProfile[]
 }
 
 export interface RadioDjIntroResponse {
@@ -2237,22 +2225,12 @@ export function getRadioDjStatus(accessToken: string): Promise<RadioDjStatus> {
   return request('/api/radio-dj/status', authorizedRequest(accessToken))
 }
 
-export function updatePersonalRadioDjKey(
-  accessToken: string,
-  geminiApiKey: string | null,
-): Promise<RadioDjStatus> {
-  return request(
-    '/api/radio-dj/account-key',
-    jsonRequest('PUT', { geminiApiKey }, accessToken),
-  )
-}
-
 export function generateRadioDjIntro(
   accessToken: string,
   input: {
     nextSongId: string
     previousSongId?: string | null
-    voice: string
+    voice?: string | null
     localHour?: number
   },
 ): Promise<RadioDjIntroResponse> {

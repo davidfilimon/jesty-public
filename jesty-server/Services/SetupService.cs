@@ -55,14 +55,11 @@ public sealed class SetupDocument
     /// <summary>Server-wide toggle for the optional AI Radio DJ.</summary>
     public bool RadioDjEnabled { get; set; } = true;
 
-    /// <summary>Optional Google AI Studio / Gemini API key for studio Radio DJ voices.</summary>
-    public string? RadioDjGeminiApiKey { get; set; }
-
-    /// <summary>Gemini TTS model name (for example gemini-2.5-flash-preview-tts).</summary>
-    public string? RadioDjGeminiModel { get; set; }
-
     /// <summary>Station name spoken by the Radio DJ (for example Jesty FM).</summary>
     public string? RadioDjStationName { get; set; }
+
+    /// <summary>Optional voice filename/id override sent to the local TTS engine (e.g. jesty-dj.wav).</summary>
+    public string? RadioDjVoice { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }
 }

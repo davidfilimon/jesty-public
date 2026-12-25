@@ -987,14 +987,15 @@ function pill(text, kind) {
 function applyAdminRadioDj(settings) {
   qs('#radio-dj-enabled').checked = settings.enabled !== false;
   qs('#radio-dj-station').value = settings.stationName || 'Jesty FM';
-  qs('#radio-dj-model').value = settings.geminiModel || 'gemini-2.5-flash-preview-tts';
-  const keyInput = qs('#radio-dj-key');
-  keyInput.value = '';
-  keyInput.placeholder = settings.geminiConfigured
-    ? 'Saved — leave blank to keep'
-    : 'AIza…';
-  qs('#radio-dj-key-state').textContent = settings.geminiConfigured ? 'configured' : 'not set';
-  qs('#radio-dj-clear-key').hidden = !settings.geminiConfigured;
+  qs('#radio-dj-voice').value = settings.voice || 'jesty-dj.wav';
+  const statusNode = qs('#radio-dj-engine-status');
+  if (settings.ttsConfigured) {
+    statusNode.textContent = settings.llmConfigured
+      ? 'Voice server connected · local AI script writer active.'
+      : 'Voice server connected · using built-in radio scripts.';
+  } else {
+    statusNode.textContent = 'No local voice server configured (set RadioDj__TtsUrl in Docker / appsettings).';
+  }
 }
 
 async function loadAdminRadioDj() {
@@ -1020,14 +1021,12 @@ qs('#radio-dj-form').addEventListener('submit', async (event) => {
   button.disabled = true;
   button.textContent = 'Saving…';
   try {
-    const key = qs('#radio-dj-key').value.trim();
     const updated = await api('/api/admin/radio-dj', {
       method: 'PUT',
       body: JSON.stringify({
         enabled: qs('#radio-dj-enabled').checked,
         stationName: qs('#radio-dj-station').value.trim(),
-        geminiModel: qs('#radio-dj-model').value.trim(),
-        geminiApiKey: key || undefined
+        voice: qs('#radio-dj-voice').value.trim()
       })
     });
     applyAdminRadioDj(updated);
@@ -1039,29 +1038,6 @@ qs('#radio-dj-form').addEventListener('submit', async (event) => {
   } finally {
     button.disabled = false;
     button.textContent = 'Save Radio DJ';
-  }
-});
-
-qs('#radio-dj-clear-key').addEventListener('click', async () => {
-  const button = qs('#radio-dj-clear-key');
-  const error = qs('#radio-dj-error');
-  const notice = qs('#radio-dj-notice');
-  error.hidden = true;
-  notice.hidden = true;
-  button.disabled = true;
-  try {
-    const updated = await api('/api/admin/radio-dj', {
-      method: 'PUT',
-      body: JSON.stringify({ clearGeminiApiKey: true })
-    });
-    applyAdminRadioDj(updated);
-    notice.hidden = false;
-    notice.textContent = 'Gemini API key removed.';
-  } catch (caught) {
-    error.hidden = false;
-    error.textContent = caught.message;
-  } finally {
-    button.disabled = false;
   }
 });
 

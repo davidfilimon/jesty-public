@@ -168,9 +168,6 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.Property(user => user.ListenBrainzToken)
                 .HasColumnName("listenbrainz_token")
                 .HasColumnType("character varying(200)");
-            entity.Property(user => user.RadioDjGeminiApiKey)
-                .HasColumnName("radio_dj_gemini_api_key")
-                .HasColumnType("character varying(256)");
             entity.Property(user => user.TasteGenresJson).HasColumnName("taste_genres_json");
             entity.Property(user => user.TasteOriginsJson).HasColumnName("taste_origins_json");
             entity.Property(user => user.TasteArtistsJson).HasColumnName("taste_artists_json");

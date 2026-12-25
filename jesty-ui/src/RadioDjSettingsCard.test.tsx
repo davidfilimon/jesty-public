@@ -8,11 +8,10 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...actual,
     getRadioDjStatus: vi.fn(),
-    updatePersonalRadioDjKey: vi.fn(),
   }
 })
 
-import { getRadioDjStatus, updatePersonalRadioDjKey } from './api'
+import { getRadioDjStatus } from './api'
 
 const withAccessToken = async <T,>(action: (token: string) => Promise<T>): Promise<T> =>
   action('test-token')
@@ -28,57 +27,31 @@ describe('RadioDjSettingsCard', () => {
     vi.clearAllMocks()
   })
 
-  it('disables the toggle until either a personal or server key is configured', async () => {
+  it('disables the toggle when no local voice server is configured', async () => {
     vi.mocked(getRadioDjStatus).mockResolvedValue({
       enabled: true,
-      provider: null,
       ttsConfigured: false,
-      personalKeyConfigured: false,
-      serverKeyConfigured: false,
       llmConfigured: false,
       stationName: 'Jesty FM',
-      voices: [],
-    })
-    vi.mocked(updatePersonalRadioDjKey).mockResolvedValue({
-      enabled: true,
-      provider: 'gemini',
-      ttsConfigured: true,
-      personalKeyConfigured: true,
-      serverKeyConfigured: false,
-      llmConfigured: false,
-      stationName: 'Jesty FM',
-      voices: [],
     })
 
     render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
 
+    await waitFor(() => {
+      expect(screen.getByText('Radio DJ is not enabled on this server.')).toBeTruthy()
+    })
+
     const toggle = screen.getByLabelText('Enable Radio DJ') as HTMLInputElement
-    await waitFor(() => {
-      expect(screen.getByLabelText(/Personal Gemini API key/)).toBeTruthy()
-    })
     expect(toggle.disabled).toBe(true)
-
-    fireEvent.change(screen.getByLabelText(/Personal Gemini API key/), {
-      target: { value: 'AIza-test-personal' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
-
-    await waitFor(() => {
-      expect(updatePersonalRadioDjKey).toHaveBeenCalledWith('test-token', 'AIza-test-personal')
-      expect(toggle.disabled).toBe(false)
-    })
+    expect(toggle.checked).toBe(false)
   })
 
   it('reveals the frequency slider when enabled and persists changes', async () => {
     vi.mocked(getRadioDjStatus).mockResolvedValue({
       enabled: true,
-      provider: 'gemini',
       ttsConfigured: true,
-      personalKeyConfigured: false,
-      serverKeyConfigured: true,
-      llmConfigured: false,
+      llmConfigured: true,
       stationName: 'Jesty FM',
-      voices: [],
     })
 
     render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)

@@ -4161,48 +4161,9 @@ app.MapGet("/api/radio/countries", async (
     }
 }).RequireAuthorization("UserAccess");
 
-app.MapGet("/api/radio-dj/status", async (
-    ClaimsPrincipal user,
-    MusicDbContext database,
-    RadioDjService radioDj,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    return Results.Ok(await radioDj.GetStatusForUserAsync(userId.Value, database, cancellationToken));
-}).RequireAuthorization("UserAccess");
-
-app.MapPut("/api/radio-dj/account-key", async (
-    UpdatePersonalRadioDjKeyRequest request,
-    ClaimsPrincipal user,
-    MusicDbContext database,
-    RadioDjService radioDj,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    try
-    {
-        var updated = await radioDj.UpdatePersonalKeyAsync(
-            userId.Value,
-            request.GeminiApiKey,
-            database,
-            cancellationToken);
-        return updated is null ? Results.NotFound() : Results.Ok(updated);
-    }
-    catch (ArgumentException exception)
-    {
-        return Results.BadRequest(new { error = exception.Message });
-    }
-}).RequireAuthorization("UserAccess");
+app.MapGet("/api/radio-dj/status", (RadioDjService radioDj) =>
+    Results.Ok(radioDj.GetStatus()))
+    .RequireAuthorization("UserAccess");
 
 app.MapGet("/api/admin/radio-dj", (RadioDjService radioDj) =>
     Results.Ok(radioDj.GetAdminSettings()))

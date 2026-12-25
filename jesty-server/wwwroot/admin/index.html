@@ -276,30 +276,25 @@
         <div class="panel">
           <h3>Radio DJ</h3>
           <p class="muted">
-            Add a Google AI Studio (Gemini) API key to enable the optional Radio DJ for listeners
-            on this server. When daily credits run out, it pauses silently without interrupting
-            playback.
+            Configure the optional local Radio DJ (Chatterbox / OpenAI-compatible voice server).
+            Listeners only see the toggle enabled when a local voice server is connected.
           </p>
+          <p id="radio-dj-engine-status" class="muted"></p>
           <form id="radio-dj-form" class="stack">
             <label class="checkbox">
               <input id="radio-dj-enabled" type="checkbox" checked>
               Allow Radio DJ on this server
             </label>
-            <label>
-              <span>Gemini API key <span id="radio-dj-key-state" class="optional">not set</span></span>
-              <input id="radio-dj-key" type="password" autocomplete="off" spellcheck="false" placeholder="AIza…">
-            </label>
             <div class="row row--even">
               <label>Station name
                 <input id="radio-dj-station" maxlength="48" autocomplete="off" value="Jesty FM">
               </label>
-              <label>Gemini TTS model
-                <input id="radio-dj-model" maxlength="80" autocomplete="off" spellcheck="false" value="gemini-2.5-flash-preview-tts">
+              <label>Default voice file
+                <input id="radio-dj-voice" maxlength="80" autocomplete="off" spellcheck="false" value="jesty-dj.wav">
               </label>
             </div>
             <div class="actions">
               <button class="primary" type="submit">Save Radio DJ</button>
-              <button id="radio-dj-clear-key" class="ghost" type="button" hidden>Remove API key</button>
             </div>
             <p id="radio-dj-error" class="error" role="alert" hidden></p>
             <p id="radio-dj-notice" class="notice" hidden></p>

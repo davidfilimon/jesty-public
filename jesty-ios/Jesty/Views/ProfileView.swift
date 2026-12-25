@@ -851,20 +851,21 @@ struct ProfileView: View {
                         player.radioDjPreferencesDidChange()
                     }
 
-                Stepper(
-                    radioDJEverySongs <= 1
-                        ? "After every song"
-                        : "Every \(radioDJEverySongs) songs",
-                    value: $radioDJEverySongs,
-                    in: 1...15,
-                    step: 1
-                )
-                .disabled(!radioDJServerAvailable)
-                .onChange(of: radioDJEverySongs) { _, value in
-                    let clamped = max(1, min(15, value))
-                    radioDJEverySongs = clamped
-                    PlaybackPreferences.radioDjEverySongs = clamped
-                    player.radioDjPreferencesDidChange()
+                if radioDJServerAvailable && radioDJEnabled {
+                    Stepper(
+                        radioDJEverySongs <= 1
+                            ? "After every song"
+                            : "Every \(radioDJEverySongs) songs",
+                        value: $radioDJEverySongs,
+                        in: 1...15,
+                        step: 1
+                    )
+                    .onChange(of: radioDJEverySongs) { _, value in
+                        let clamped = max(1, min(15, value))
+                        radioDJEverySongs = clamped
+                        PlaybackPreferences.radioDjEverySongs = clamped
+                        player.radioDjPreferencesDidChange()
+                    }
                 }
 
                 if let radioDJPreviewError {
@@ -910,6 +911,9 @@ struct ProfileView: View {
             let data = try await session.authorized { api, token in
                 try await api.radioDjClipData(audioUrl: audioUrl, token: token)
             }
+            // Preview must be audible even on the silent switch before any
+            // music has activated the session.
+            RadioDJAudioPlayer.activatePlaybackSession()
             try radioDJPreviewPlayer.play(data: data)
         } catch {
             radioDJPreviewError = error.localizedDescription
@@ -1748,6 +1752,7 @@ struct ProfileView: View {
             }
             radioDJStatus = status
             radioDJStatusError = nil
+            player.applyRadioDJStatus(status)
             let available = status.enabled && status.ttsConfigured
             if !available {
                 // The server cannot speak right now, so do not leave a stale

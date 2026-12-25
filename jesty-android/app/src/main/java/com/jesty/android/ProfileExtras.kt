@@ -347,8 +347,10 @@ fun RadioDjSection(viewModel: JestyViewModel) {
                 )
             }
             Slider(
-                value = viewModel.radioDjEverySongs.toFloat(),
-                onValueChange = { viewModel.updateRadioDjEverySongs(it.roundToInt()) },
+                value = (16 - viewModel.radioDjEverySongs).toFloat(),
+                onValueChange = {
+                    viewModel.updateRadioDjEverySongs((16 - it.roundToInt()).coerceIn(1, 15))
+                },
                 valueRange = 1f..15f,
                 steps = 13,
                 colors = SliderDefaults.colors(
@@ -361,8 +363,8 @@ fun RadioDjSection(viewModel: JestyViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("After every song", color = JestyColors.Muted, fontSize = 11.sp)
                 Text("Every 15 songs", color = JestyColors.Muted, fontSize = 11.sp)
+                Text("After every song", color = JestyColors.Muted, fontSize = 11.sp)
             }
         }
         if (available) {

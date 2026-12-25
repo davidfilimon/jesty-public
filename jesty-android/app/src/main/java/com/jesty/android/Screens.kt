@@ -162,19 +162,20 @@ private fun ArtistSearchArtwork(artist: ArtistSearchResult) {
         contentAlignment = Alignment.Center,
     ) {
         val url = artist.pictureUrl?.trim().orEmpty()
+        // Keep the icon underneath so a failed or offline image load still
+        // leaves a visible fallback instead of an empty circle.
+        Icon(
+            Icons.Default.LibraryMusic,
+            contentDescription = null,
+            tint = JestyColors.Accent,
+            modifier = Modifier.size(18.dp),
+        )
         if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
             AsyncImage(
                 model = url,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            Icon(
-                Icons.Default.LibraryMusic,
-                contentDescription = null,
-                tint = JestyColors.Accent,
-                modifier = Modifier.size(18.dp),
             )
         }
     }

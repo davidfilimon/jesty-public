@@ -2595,34 +2595,71 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     file.delete()
                     return@launch
                 }
-                val player = android.media.MediaPlayer()
-                player.setAudioAttributes(
-                    android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                player.setDataSource(file.absolutePath)
-                player.setOnCompletionListener { stopRadioDjPreview() }
-                player.setOnErrorListener { _, _, _ ->
-                    radioDjPreviewError = "Could not play the voice preview."
-                    stopRadioDjPreview()
-                    true
+                var player: android.media.MediaPlayer? = null
+                var adopted = false
+                try {
+                    val created = android.media.MediaPlayer()
+                    player = created
+                    created.setAudioAttributes(
+                        android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    created.setDataSource(file.absolutePath)
+                    created.setOnCompletionListener { stopRadioDjPreview() }
+                    created.setOnErrorListener { _, _, _ ->
+                        radioDjPreviewError = "Could not play the voice preview."
+                        stopRadioDjPreview()
+                        true
+                    }
+                    created.prepare()
+                    if (seq != radioDjPreviewSeq) {
+                        try {
+                            created.release()
+                        } catch (_: Exception) {
+                            // Ignore cleanup errors on a detached player.
+                        }
+                        try {
+                            file.delete()
+                        } catch (_: Exception) {
+                            // Best effort cleanup.
+                        }
+                        return@launch
+                    }
+                    radioDjPreviewPlayer = created
+                    radioDjPreviewFile = file
+                    adopted = true
+                    radioDjPreviewScript = intro.script.takeIf { it.isNotBlank() }
+                    radioDjPreviewVoiceLabel = intro.voiceLabel.takeIf { it.isNotBlank() }
+                    radioDjPreviewPlaying = true
+                    radioDjPreviewBusy = false
+                    created.start()
+                } catch (error: Exception) {
+                    if (!adopted) {
+                        try {
+                            player?.release()
+                        } catch (_: Exception) {
+                            // Ignore cleanup errors on a failed player.
+                        }
+                        try {
+                            file.delete()
+                        } catch (_: Exception) {
+                            // Best effort cleanup.
+                        }
+                    }
+                    if (seq == radioDjPreviewSeq) {
+                        radioDjPreviewError = friendlyError(error)
+                        radioDjPreviewBusy = false
+                        stopRadioDjPreview(keepError = true)
+                    }
                 }
-                player.prepare()
-                radioDjPreviewPlayer = player
-                radioDjPreviewFile = file
-                radioDjPreviewScript = intro.script.takeIf { it.isNotBlank() }
-                radioDjPreviewVoiceLabel = intro.voiceLabel.takeIf { it.isNotBlank() }
-                radioDjPreviewPlaying = true
-                radioDjPreviewBusy = false
-                player.start()
             } catch (error: Exception) {
                 if (seq == radioDjPreviewSeq) {
                     radioDjPreviewError = friendlyError(error)
                     radioDjPreviewBusy = false
+                    stopRadioDjPreview(keepError = true)
                 }
-                stopRadioDjPreview(keepError = true)
             }
         }
     }

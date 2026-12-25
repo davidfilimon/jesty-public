@@ -69,10 +69,19 @@ enum RadioDJAudioError: LocalizedError {
 
 /// Plays a Radio DJ clip WAV with a short fade-in. Shared by the player (over
 /// the music) and the profile's voice preview.
+@MainActor
 final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var isPlaying = false
     private var player: AVAudioPlayer?
     private var onFinish: (() -> Void)?
+
+    /// Previews are user-initiated and may run before playback ever starts, so
+    /// make the session audible even when the iPhone mute switch is on.
+    static func activatePlaybackSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+    }
 
     func play(data: Data, fadeIn: TimeInterval = 0.06, onFinish: (() -> Void)? = nil) throws {
         stop()
@@ -100,16 +109,22 @@ final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
         }
     }
 
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        finish(player)
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            self?.finish(id)
+        }
     }
 
-    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        finish(player)
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let id = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            self?.finish(id)
+        }
     }
 
-    private func finish(_ finished: AVAudioPlayer) {
-        guard self.player === finished else { return }
+    private func finish(_ finishedId: ObjectIdentifier) {
+        guard let current = player, ObjectIdentifier(current) == finishedId else { return }
         let callback = onFinish
         player = nil
         onFinish = nil
@@ -264,6 +279,17 @@ final class PlayerModel: ObservableObject {
     /// Tracks started since the DJ last spoke. Reset to 0 when the intro
     /// starts, then the track it introduced counts as the first.
     private var songsSinceDj = 0
+    /// Manual skips in quick succession; the DJ stays quiet while the listener
+    /// hops through tracks. Mirrors the Web and Android guards.
+    private var manualSkipStreak = 0
+    private var lastManualSkipAt: Date?
+    private var manualSkipResetTask: Task<Void, Never>?
+    /// Server capability check, loaded once per session so the player does not
+    /// keep requesting intros on a server where Radio DJ is disabled.
+    private var radioDJServerReady = false
+    private var radioDJStatusLoaded = false
+    private var radioDJStatusLoading = false
+    private var radioDJStatusTask: Task<Void, Never>?
     /// 1 is normal music volume, 0.22 while a DJ clip is ducking the music.
     private var radioDJVolumeScale: Float = 1
     private var radioDJVolumeTask: Task<Void, Never>?
@@ -496,6 +522,8 @@ final class PlayerModel: ObservableObject {
         crossfade?.task?.cancel()
         crossfade?.statusObservation?.invalidate()
         radioDJTask?.cancel()
+        radioDJStatusTask?.cancel()
+        manualSkipResetTask?.cancel()
         radioDJVolumeTask?.cancel()
         for (index, deck) in [deckA, deckB].enumerated() where index < deckTimeObservers.count {
             deck.removeTimeObserver(deckTimeObservers[index])
@@ -512,6 +540,14 @@ final class PlayerModel: ObservableObject {
     /// panel even before anything is playing.
     func attach(_ session: Session) {
         self.session = session
+        radioDJStatusTask?.cancel()
+        radioDJStatusTask = nil
+        radioDJStatusLoading = false
+        radioDJStatusLoaded = false
+        radioDJServerReady = false
+        if PlaybackPreferences.radioDjEnabled {
+            ensureRadioDJStatus()
+        }
         restorePersistedStateIfNeeded()
         // Let Home and Library finish their initial handshake before sending the
         // first idle presence heartbeat.
@@ -554,6 +590,7 @@ final class PlayerModel: ObservableObject {
         cancelRadioDJPrefetch(clearPrepared: true)
         stopRadioDJ(restoreMusic: true)
         songsSinceDj = 0
+        resetRadioDJSkipStreak()
         // The host owns the party queue, so a guest never grows it with radio.
         abandonRadioTail()
         radioTailMode = false
@@ -636,6 +673,7 @@ final class PlayerModel: ObservableObject {
         self.session = session
         // Starting music by hand supersedes any pending automatic resume.
         clearInterruptionResume()
+        resetRadioDJSkipStreak()
         // Only a single-track start hands the queue to the radio. A playlist or
         // an album keeps the tracks the listener chose; the radio takes over at
         // its end. `avoidIds` keeps the Home shelf a pick came from out of the run.
@@ -682,6 +720,7 @@ final class PlayerModel: ObservableObject {
         }
         self.session = session
         clearInterruptionResume()
+        resetRadioDJSkipStreak()
         isShuffleEnabled = true
         abandonRadioTail()
         radioTailMode = false
@@ -935,6 +974,7 @@ final class PlayerModel: ObservableObject {
         stopRadioDJ(restoreMusic: false)
         cancelRadioDJPrefetch(clearPrepared: true)
         songsSinceDj = 0
+        resetRadioDJSkipStreak()
         loadGeneration += 1
         let generation = loadGeneration
         PlaybackCache.shared.cancel()
@@ -1147,7 +1187,7 @@ final class PlayerModel: ObservableObject {
         party?.playbackChanged()
     }
 
-    func next() {
+    func next(auto: Bool = false) {
         guard !isRadio else {
             return
         }
@@ -1155,7 +1195,7 @@ final class PlayerModel: ObservableObject {
             Task { await party.skipNext() }
             return
         }
-        Task { await advance(by: 1) }
+        Task { await advance(by: 1, manual: !auto) }
     }
 
     /// Puts the song right after the one playing. If it is already in the queue
@@ -1240,7 +1280,7 @@ final class PlayerModel: ObservableObject {
         if clock.position > 5 {
             seek(to: 0)
         } else {
-            Task { await advance(by: -1) }
+            Task { await advance(by: -1, manual: true) }
         }
     }
 
@@ -1284,6 +1324,7 @@ final class PlayerModel: ObservableObject {
         stopRadioDJ(restoreMusic: false)
         cancelRadioDJPrefetch(clearPrepared: true)
         songsSinceDj = 0
+        resetRadioDJSkipStreak()
         preloadedNext = nil
         clearInterruptionResume()
         partySyncAnchor = nil
@@ -1314,7 +1355,7 @@ final class PlayerModel: ObservableObject {
         sendPresence()
     }
 
-    private func advance(by offset: Int) async {
+    private func advance(by offset: Int, manual: Bool = false) async {
         // The outgoing track is over, whether it ended or the listener skipped it.
         finishActivePlay()
         stopRadioDJ(restoreMusic: true)
@@ -1347,7 +1388,7 @@ final class PlayerModel: ObservableObject {
                     return
                 }
                 queueIndex = firstRadioIndex
-                await start(queue[firstRadioIndex].song, session: session)
+                await start(queue[firstRadioIndex].song, session: session, manualSkip: manual)
                 // The first recommended track is now the current one, which leaves
                 // nine ahead; asking again tops the tail back up to ten.
                 await topUpRadioTail()
@@ -1355,7 +1396,7 @@ final class PlayerModel: ObservableObject {
             return
         }
         queueIndex = nextIndex
-        await start(queue[nextIndex].song, session: session)
+        await start(queue[nextIndex].song, session: session, manualSkip: manual)
         await topUpRadioTail()
     }
 
@@ -1602,7 +1643,8 @@ final class PlayerModel: ObservableObject {
         resumeAt: Double = 0,
         recordPlay: Bool = true,
         autoplay: Bool = true,
-        partyAnchor: (position: Double, receivedAt: Date)? = nil
+        partyAnchor: (position: Double, receivedAt: Date)? = nil,
+        manualSkip: Bool = false
     ) async {
         // A new track ends the previous play in the listening log first.
         finishActivePlay()
@@ -1663,7 +1705,7 @@ final class PlayerModel: ObservableObject {
             observeStatus(of: item)
             updateNowPlayingInfo()
             beginVolume(gainDb: nil)
-            handleRadioDJForTrackStart(songId: song.id)
+            handleRadioDJForTrackStart(songId: song.id, manualSkip: manualSkip)
             preloadNextTrack(after: song, session: session, generation: generation)
             if recordPlay {
                 beginActivePlay(for: song, at: resumeAt)
@@ -1739,7 +1781,7 @@ final class PlayerModel: ObservableObject {
             observeStatus(of: item)
             updateNowPlayingInfo()
             beginVolume(gainDb: stream.gainDb)
-            handleRadioDJForTrackStart(songId: song.id)
+            handleRadioDJForTrackStart(songId: song.id, manualSkip: manualSkip)
             preloadNextTrack(after: song, session: session, generation: generation)
 
             if recordPlay {
@@ -1919,7 +1961,7 @@ final class PlayerModel: ObservableObject {
         // seconds belong to the next song and a skip moves past it instead of
         // replaying it from the start.
         guard promoteCrossfade(state) else {
-            next()
+            next(auto: true)
             return
         }
         let steps = max(1, Int(duration * 20))
@@ -2026,7 +2068,7 @@ final class PlayerModel: ObservableObject {
         let failedActive = state.promoted && player.currentItem === state.newItem
         resetStandbyDeck()
         if failedActive {
-            next()
+            next(auto: true)
         } else if player.currentItem === state.oldItem {
             player.volume = baseVolume * radioDJVolumeScale
         }
@@ -2337,6 +2379,72 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    /// Called by the profile once it has fresh status, so a probe that failed
+    /// earlier cannot leave the player permanently silent.
+    func applyRadioDJStatus(_ status: RadioDJStatus?) {
+        guard let status else { return }
+        radioDJStatusLoaded = true
+        radioDJServerReady = status.enabled && status.ttsConfigured
+    }
+
+    private func ensureRadioDJStatus() {
+        guard !radioDJStatusLoaded, !radioDJStatusLoading else { return }
+        guard let session, session.tokens != nil else { return }
+        radioDJStatusLoading = true
+        radioDJStatusTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            defer {
+                self.radioDJStatusLoading = false
+                self.radioDJStatusTask = nil
+            }
+            do {
+                let status = try await session.authorized { api, token in
+                    try await api.radioDjStatus(token: token)
+                }
+                guard !Task.isCancelled else { return }
+                self.applyRadioDJStatus(status)
+                if !self.radioDJServerReady, PlaybackPreferences.radioDjEnabled {
+                    PlaybackPreferences.radioDjEnabled = false
+                    self.radioDjPreferencesDidChange()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                // Probe once per session; the Profile screen retries explicitly.
+                self.radioDJStatusLoaded = true
+                self.radioDJServerReady = false
+            }
+        }
+    }
+
+    private func resetRadioDJSkipStreak() {
+        manualSkipStreak = 0
+        lastManualSkipAt = nil
+        manualSkipResetTask?.cancel()
+        manualSkipResetTask = nil
+    }
+
+    private func recordRadioDJTrackStart(manual: Bool) {
+        guard manual else {
+            manualSkipStreak = 0
+            manualSkipResetTask?.cancel()
+            manualSkipResetTask = nil
+            return
+        }
+        let now = Date()
+        if let lastManualSkipAt, now.timeIntervalSince(lastManualSkipAt) <= 120 {
+            manualSkipStreak += 1
+        } else {
+            manualSkipStreak = 1
+        }
+        lastManualSkipAt = now
+        manualSkipResetTask?.cancel()
+        manualSkipResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.manualSkipStreak = 0
+        }
+    }
+
     /// Fetches the intro for the next queued track once the cadence says it is
     /// due and the current track is close enough to its end.
     private func maybePrefetchRadioDJ() {
@@ -2344,6 +2452,16 @@ final class PlayerModel: ObservableObject {
         guard !isRadio, !needsRestorePlayback, isPlaying, currentSong != nil else { return }
         guard party?.isFollowing != true else { return }
         guard let session, session.tokens != nil else { return }
+        ensureRadioDJStatus()
+        guard radioDJServerReady else { return }
+        // Do not burn TTS requests while the listener is skipping through tracks,
+        // but let the host come back once the listener settles on one track.
+        if manualSkipStreak >= 3 {
+            if let lastManualSkipAt, Date().timeIntervalSince(lastManualSkipAt) < 6 {
+                return
+            }
+            manualSkipStreak = 0
+        }
         let nextIndex = queueIndex + 1
         guard queue.indices.contains(nextIndex) else { return }
         let nextSong = queue[nextIndex].song
@@ -2437,13 +2555,21 @@ final class PlayerModel: ObservableObject {
 
     /// Counts the newly started track and speaks the prepared intro when it
     /// belongs to this track. Missing or unplayable clips never block playback.
-    private func handleRadioDJForTrackStart(songId: UUID) {
+    private func handleRadioDJForTrackStart(songId: UUID, manualSkip: Bool = false) {
         stopRadioDJ(restoreMusic: false)
         let prepared = radioDJPrepared
         radioDJPrepared = nil
-        guard party?.isFollowing != true, !isRadio else { return }
+        guard party?.isFollowing != true, !isRadio else {
+            resetRadioDJSkipStreak()
+            return
+        }
+        recordRadioDJTrackStart(manual: manualSkip)
         songsSinceDj += 1
-        guard isPlaying, PlaybackPreferences.radioDjEnabled else { return }
+        if manualSkip && manualSkipStreak >= 3 {
+            cancelRadioDJPrefetch(clearPrepared: true)
+            return
+        }
+        guard isPlaying, PlaybackPreferences.radioDjEnabled, radioDJServerReady else { return }
         guard let prepared, prepared.songId == songId else { return }
         guard let audio = prepared.audio, !audio.isEmpty else { return }
         let script = prepared.intro.script.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2697,7 +2823,7 @@ final class PlayerModel: ObservableObject {
                 // A guest waits for the host to move the party; sending a skip
                 // here would double-advance when everyone's track ends together.
                 if self.party?.isFollowing == true { return }
-                self.next()
+                self.next(auto: true)
             }
         }
     }

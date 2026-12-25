@@ -616,39 +616,41 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 return@launch
             }
             if (djPendingFile === file) djPendingFile = null
+            var player: MediaPlayer? = null
             try {
-                val player = MediaPlayer()
-                player.setAudioAttributes(
+                val created = MediaPlayer()
+                player = created
+                created.setAudioAttributes(
                     android.media.AudioAttributes.Builder()
                         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                player.setDataSource(file.absolutePath)
-                player.setVolume(0f, 0f)
-                player.setOnCompletionListener { finished ->
+                created.setDataSource(file.absolutePath)
+                created.setVolume(0f, 0f)
+                created.setOnCompletionListener { finished ->
                     if (djPlayer !== finished) return@setOnCompletionListener
                     stopRadioDj(restoreDurationMs = 1100)
                 }
-                player.setOnErrorListener { failed, _, _ ->
+                created.setOnErrorListener { failed, _, _ ->
                     if (djPlayer === failed) {
                         stopRadioDj(restoreDurationMs = 1100)
                     }
                     true
                 }
-                player.prepare()
-                djPlayer = player
+                created.prepare()
+                djPlayer = created
                 djFile = file
-                player.start()
+                created.start()
                 djClipVolumeJob?.cancel()
                 djClipVolumeJob = scope.launch {
                     val steps = 4
                     val stepDelay = max(10L, RADIO_DJ_FADE_IN_MS / steps)
                     for (step in 1..steps) {
-                        if (!isActive || djPlayer !== player) return@launch
+                        if (!isActive || djPlayer !== created) return@launch
                         val level = step.toFloat() / steps
                         try {
-                            player.setVolume(level, level)
+                            created.setVolume(level, level)
                         } catch (_: Exception) {
                             return@launch
                         }
@@ -656,6 +658,14 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     }
                 }
             } catch (_: Exception) {
+                val failed = player
+                if (failed != null && djPlayer !== failed) {
+                    try {
+                        failed.release()
+                    } catch (_: Exception) {
+                        // Ignore cleanup errors on a failed player.
+                    }
+                }
                 try {
                     file.delete()
                 } catch (_: Exception) {

@@ -27,7 +27,7 @@ FORCE_CPU=0
 FORCE_GPU=0
 FORCE_LOW_VRAM=0
 LLM_PREF="auto"
-LLM_MODEL="${RADIO_DJ_LLM_MODEL:-llama3.2:3b}"
+LLM_MODEL="${RADIO_DJ_LLM_MODEL:-}"
 
 for arg in "$@"; do
   case "$arg" in
@@ -43,7 +43,7 @@ for arg in "$@"; do
       exit 1
       ;;
     -h|--help)
-      sed -n '2,18p' "$0" 2>/dev/null || true
+      sed -n '2,19p' "$0" 2>/dev/null || true
       exit 0
       ;;
     *)
@@ -82,6 +82,13 @@ if [ ! -f "$ROOT/docker-compose.yml" ]; then
   fail "Could not find docker-compose.yml. Run this from the Jesty stack directory (or a repo checkout)."
 fi
 cd "$ROOT"
+
+if [ -z "$LLM_MODEL" ]; then
+  LLM_MODEL=$(env_value RADIO_DJ_LLM_MODEL)
+fi
+if [ -z "$LLM_MODEL" ]; then
+  LLM_MODEL="llama3.2:3b"
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   fail "Docker is not installed."
@@ -248,9 +255,9 @@ if [ ! -f radio-dj-voices/voices.json ]; then
     || fail "Could not download radio-dj-voices/voices.json."
 fi
 
-ENV_TTS_IMAGE=$(env_value RADIO_DJ_TTS_IMAGE)
-ENV_TTS_DEVICE=$(env_value RADIO_DJ_TTS_DEVICE)
-ENV_LLM_URL=$(env_value RADIO_DJ_LLM_URL)
+ENV_TTS_IMAGE="${RADIO_DJ_TTS_IMAGE:-$(env_value RADIO_DJ_TTS_IMAGE)}"
+ENV_TTS_DEVICE="${RADIO_DJ_TTS_DEVICE:-$(env_value RADIO_DJ_TTS_DEVICE)}"
+ENV_LLM_URL="${RADIO_DJ_LLM_URL:-$(env_value RADIO_DJ_LLM_URL)}"
 DEFAULT_CPU_IMAGE="ghcr.io/doguitar/chatterbox-tts-openai:cpu"
 DEFAULT_GPU_IMAGE="ghcr.io/doguitar/chatterbox-tts-openai:cuda"
 
@@ -275,19 +282,31 @@ if [ "$INSTALL_LLM" -ne 1 ] && [ -z "$ENV_LLM_URL" ]; then
   CLEAR_LLM_URL=1
 fi
 
+NEED_APP_OVERRIDE=0
+if [ "$INSTALL_LLM" -eq 1 ] || [ "$CLEAR_LLM_URL" -eq 1 ]; then
+  NEED_APP_OVERRIDE=1
+fi
 OVERRIDE_FILE="radio-dj-gpu-override.yml"
 GPU_OVERRIDE=""
-if [ "$GPU_MODE" != "none" ] || [ "$CLEAR_LLM_URL" -eq 1 ]; then
+if [ "$GPU_MODE" != "none" ] || [ "$NEED_APP_OVERRIDE" -eq 1 ]; then
   section "Writing local override"
   cat > "$OVERRIDE_FILE" <<'YAML'
 services:
 YAML
-  if [ "$CLEAR_LLM_URL" -eq 1 ]; then
+  if [ "$NEED_APP_OVERRIDE" -eq 1 ]; then
     cat >> "$OVERRIDE_FILE" <<'YAML'
   app:
     environment:
-      RadioDj__LlmUrl: ""
 YAML
+    if [ "$INSTALL_LLM" -eq 1 ]; then
+      printf '      RadioDj__LlmModel: "%s"\n' "$LLM_MODEL" >> "$OVERRIDE_FILE"
+    fi
+    if [ "$CLEAR_LLM_URL" -eq 1 ]; then
+      printf '      RadioDj__LlmUrl: ""\n' >> "$OVERRIDE_FILE"
+    fi
+    if [ "$INSTALL_LLM" -eq 1 ]; then
+      echo "  LLM model persisted: $LLM_MODEL"
+    fi
   fi
   if [ "$GPU_MODE" != "none" ]; then
     cat >> "$OVERRIDE_FILE" <<YAML
@@ -393,6 +412,10 @@ if [ "$TTS_MODE" = "cpu" ]; then
   printf '  - CPU mode: generation is slower; the overlay raises the Voice/LLM timeout to 90 s.\n'
 fi
 if [ "$INSTALL_LLM" -ne 1 ]; then
-  printf '  - Ollama model was skipped; Radio DJ uses built-in scripts until you run:\n'
-  printf '    docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml exec ollama ollama pull %s\n' "$LLM_MODEL"
+  if [ "$CLEAR_LLM_URL" -eq 1 ]; then
+    printf '  - Ollama model was skipped; Radio DJ uses built-in scripts.\n'
+    printf '    To enable AI scripts later, run: sh scripts/radio-dj-setup.sh --with-llm\n'
+  else
+    printf '  - Ollama model was skipped; keeping RADIO_DJ_LLM_URL from .env.\n'
+  fi
 fi

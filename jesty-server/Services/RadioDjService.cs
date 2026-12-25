@@ -32,6 +32,13 @@ public sealed partial class RadioDjService
     private const int MaxTtsAudioBytes = 4 * 1024 * 1024;
     private const int MaxScriptLength = 460;
     private static readonly TimeSpan ClipTtl = TimeSpan.FromMinutes(5);
+    // A cheap GET probe, cached briefly so opening Profile or the admin panel
+    // does not hit the TTS/LLM hosts on every refresh (and never starts TTS).
+    private static readonly TimeSpan StatusProbeTimeout = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan StatusProbeTtl = TimeSpan.FromSeconds(20);
+    private readonly object statusProbeGate = new();
+    private (string Url, bool Reachable, DateTimeOffset CheckedAt)? ttsStatusProbe;
+    private (string Url, bool Reachable, DateTimeOffset CheckedAt)? llmStatusProbe;
 
     // Spoken replacements applied after admin overrides and before symbol
     // normalisation. Initialisms are matched case-sensitively so ordinary
@@ -151,14 +158,195 @@ public sealed partial class RadioDjService
         this.setupService = setupService;
     }
 
-    public RadioDjStatusResponse GetStatus()
+    public async Task<RadioDjStatusResponse> GetStatusAsync(
+        CancellationToken cancellationToken = default,
+        bool forceRefresh = false)
     {
         var settings = ReadConfig();
+        var ttsConfigured = settings.TtsBaseUri is not null;
+        var llmConfigured = settings.LlmBaseUri is not null;
+
+        var ttsTask = ttsConfigured
+            ? ProbeTtsStatusAsync(settings, forceRefresh, cancellationToken)
+            : Task.FromResult(false);
+        var llmTask = llmConfigured
+            ? ProbeLlmStatusAsync(settings, forceRefresh, cancellationToken)
+            : Task.FromResult(false);
+        await Task.WhenAll(ttsTask, llmTask);
+
+        var ttsReachable = ttsTask.Result;
+        var llmReachable = llmTask.Result;
         return new RadioDjStatusResponse(
             Enabled: settings.Enabled,
-            TtsConfigured: settings.TtsBaseUri is not null,
-            LlmConfigured: settings.LlmBaseUri is not null,
+            TtsConfigured: ttsConfigured,
+            LlmConfigured: llmConfigured,
+            Ready: settings.Enabled && ttsReachable,
+            TtsReachable: ttsReachable,
+            LlmReachable: llmReachable,
             StationName: settings.StationName);
+    }
+
+    private async Task<bool> ProbeTtsStatusAsync(
+        RadioDjConfig settings,
+        bool forceRefresh,
+        CancellationToken cancellationToken)
+    {
+        var baseUri = settings.TtsBaseUri!;
+        if (!forceRefresh && TryGetCachedProbe(llm: false, baseUri.AbsoluteUri, out var cached))
+        {
+            return cached;
+        }
+
+        var reachable = await RunStatusProbeAsync(
+            "TTS",
+            token => ProbeTtsEndpointAsync(baseUri, settings.TtsApiKey, token),
+            cancellationToken);
+        if (reachable is bool value)
+        {
+            lock (statusProbeGate)
+            {
+                ttsStatusProbe = (baseUri.AbsoluteUri, value, DateTimeOffset.UtcNow);
+            }
+            return value;
+        }
+
+        return false;
+    }
+
+    private async Task<bool> ProbeLlmStatusAsync(
+        RadioDjConfig settings,
+        bool forceRefresh,
+        CancellationToken cancellationToken)
+    {
+        var baseUri = settings.LlmBaseUri!;
+        if (!forceRefresh && TryGetCachedProbe(llm: true, baseUri.AbsoluteUri, out var cached))
+        {
+            return cached;
+        }
+
+        var reachable = await RunStatusProbeAsync(
+            "LLM",
+            token => ProbeLlmEndpointAsync(baseUri, settings.LlmApiKey, token),
+            cancellationToken);
+        if (reachable is bool value)
+        {
+            lock (statusProbeGate)
+            {
+                llmStatusProbe = (baseUri.AbsoluteUri, value, DateTimeOffset.UtcNow);
+            }
+            return value;
+        }
+
+        return false;
+    }
+
+    private bool TryGetCachedProbe(bool llm, string url, out bool reachable)
+    {
+        lock (statusProbeGate)
+        {
+            var cached = llm ? llmStatusProbe : ttsStatusProbe;
+            if (cached is { } value
+                && string.Equals(value.Url, url, StringComparison.Ordinal)
+                && DateTimeOffset.UtcNow - value.CheckedAt < StatusProbeTtl)
+            {
+                reachable = value.Reachable;
+                return true;
+            }
+        }
+
+        reachable = false;
+        return false;
+    }
+
+    private async Task<bool?> RunStatusProbeAsync(
+        string label,
+        Func<CancellationToken, Task<bool>> probe,
+        CancellationToken cancellationToken)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(StatusProbeTimeout);
+        try
+        {
+            return await probe(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug("Radio DJ {Service} status probe timed out.", label);
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug(exception, "Radio DJ {Service} status probe failed.", label);
+            return false;
+        }
+    }
+
+    private async Task<bool> ProbeTtsEndpointAsync(
+        Uri baseUri,
+        string? apiKey,
+        CancellationToken cancellationToken)
+    {
+        var client = httpClientFactory.CreateClient(TtsHttpClientName);
+        Uri[] endpoints =
+        [
+            BuildRootEndpoint(baseUri, "health"),
+            BuildEndpoint(baseUri, "v1/models"),
+            BuildRootEndpoint(baseUri, "api/model-info"),
+        ];
+        return await AnyProbeSucceedsAsync(client, endpoints, apiKey, cancellationToken);
+    }
+
+    private async Task<bool> ProbeLlmEndpointAsync(
+        Uri baseUri,
+        string? apiKey,
+        CancellationToken cancellationToken)
+    {
+        var client = httpClientFactory.CreateClient(LlmHttpClientName);
+        Uri[] endpoints =
+        [
+            BuildRootEndpoint(baseUri, "api/tags"),
+            BuildEndpoint(baseUri, "v1/models"),
+        ];
+        return await AnyProbeSucceedsAsync(client, endpoints, apiKey, cancellationToken);
+    }
+
+    private static async Task<bool> AnyProbeSucceedsAsync(
+        HttpClient client,
+        IEnumerable<Uri> endpoints,
+        string? apiKey,
+        CancellationToken cancellationToken)
+    {
+        foreach (var endpoint in endpoints.Distinct())
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            }
+
+            try
+            {
+                using var response = await client.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cancellationToken);
+                if (response.IsSuccessStatusCode)
+                {
+                    return true;
+                }
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (HttpRequestException)
+            {
+                // The host itself is down; another path on the same host will not help.
+                return false;
+            }
+        }
+
+        return false;
     }
 
     public AdminRadioDjSettingsResponse GetAdminSettings()

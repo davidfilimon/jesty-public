@@ -20,6 +20,8 @@ services:
       RadioDj__StationName: ${RADIO_DJ_STATION_NAME:-Jesty FM}
       RadioDj__Style: ${RADIO_DJ_STYLE:-balanced}
       RadioDj__Pronunciations: ${RADIO_DJ_PRONUNCIATIONS:-}
+      # CPU-only synthesis on a small server can exceed the 30s default.
+      RadioDj__TimeoutSeconds: ${RADIO_DJ_TIMEOUT_SECONDS:-90}
 
   chatterbox:
     image: ${RADIO_DJ_TTS_IMAGE:-ghcr.io/doguitar/chatterbox-tts-openai:cpu}

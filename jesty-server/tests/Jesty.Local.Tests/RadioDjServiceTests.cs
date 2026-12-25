@@ -15,25 +15,139 @@ namespace Jesty.Local.Tests;
 public sealed class RadioDjServiceTests
 {
     [Fact]
-    public void StatusReportsConfigurationFlagsAndStationName()
+    public async Task StatusReportsConfigurationFlagsAndStationName()
     {
         var unconfigured = CreateService(new Dictionary<string, string?>());
-        var statusOff = unconfigured.GetStatus();
+        var statusOff = await unconfigured.GetStatusAsync();
         Assert.True(statusOff.Enabled);
         Assert.False(statusOff.TtsConfigured);
         Assert.False(statusOff.LlmConfigured);
+        Assert.False(statusOff.TtsReachable);
+        Assert.False(statusOff.LlmReachable);
+        Assert.False(statusOff.Ready);
         Assert.Equal("Jesty FM", statusOff.StationName);
 
-        var configured = CreateService(new Dictionary<string, string?>
+        var handler = new StubHttpMessageHandler(request =>
         {
-            ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
-            ["RadioDj:LlmUrl"] = "http://ollama:11434",
-            ["RadioDj:StationName"] = "Pulse FM"
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var path = request.RequestUri!.AbsolutePath;
+            var ok = path is "/health" or "/api/tags";
+            return Task.FromResult(new HttpResponseMessage(ok ? HttpStatusCode.OK : HttpStatusCode.NotFound));
         });
-        var statusOn = configured.GetStatus();
+        var configured = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:LlmUrl"] = "http://ollama:11434",
+                ["RadioDj:StationName"] = "Pulse FM"
+            },
+            handler);
+        var statusOn = await configured.GetStatusAsync();
         Assert.True(statusOn.TtsConfigured);
         Assert.True(statusOn.LlmConfigured);
+        Assert.True(statusOn.TtsReachable);
+        Assert.True(statusOn.LlmReachable);
+        Assert.True(statusOn.Ready);
         Assert.Equal("Pulse FM", statusOn.StationName);
+    }
+
+    [Fact]
+    public async Task StatusProbeFallsBackToDevnenModelInfoWithGetOnly()
+    {
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var path = request.RequestUri!.AbsolutePath;
+            var ok = path == "/api/model-info";
+            return Task.FromResult(new HttpResponseMessage(ok ? HttpStatusCode.OK : HttpStatusCode.NotFound));
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://homeserver:8004/v1",
+            },
+            handler);
+
+        var status = await service.GetStatusAsync();
+
+        Assert.True(status.TtsConfigured);
+        Assert.True(status.TtsReachable);
+        Assert.False(status.LlmConfigured);
+        Assert.False(status.LlmReachable);
+        Assert.True(status.Ready);
+    }
+
+    [Fact]
+    public async Task StatusProbeCachesResultAndRefreshBypassesCache()
+    {
+        var calls = 0;
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            calls += 1;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+            },
+            handler);
+
+        var first = await service.GetStatusAsync();
+        Assert.True(first.TtsConfigured);
+        Assert.False(first.TtsReachable);
+        Assert.False(first.Ready);
+        var callsAfterFirst = calls;
+        Assert.Equal(3, callsAfterFirst);
+
+        var cached = await service.GetStatusAsync();
+        Assert.False(cached.TtsReachable);
+        Assert.Equal(callsAfterFirst, calls);
+
+        await service.GetStatusAsync(forceRefresh: true);
+        Assert.True(calls > callsAfterFirst);
+    }
+
+    [Fact]
+    public async Task DisabledRadioDjIsNotReadyEvenWhenVoiceIsReachable()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"jesty-radio-dj-{Guid.NewGuid():N}");
+        var setupPath = Path.Combine(directory, "setup.json");
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Setup:FilePath"] = setupPath,
+                    ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                })
+                .Build();
+            var setup = new SetupService(config, NullLogger<SetupService>.Instance);
+            var service = new RadioDjService(
+                config,
+                new StubHttpClientFactory(new StubHttpMessageHandler(request =>
+                {
+                    var path = request.RequestUri!.AbsolutePath;
+                    return Task.FromResult(new HttpResponseMessage(
+                        path == "/health" ? HttpStatusCode.OK : HttpStatusCode.NotFound));
+                })),
+                NullLogger<RadioDjService>.Instance,
+                setup);
+            service.UpdateAdminSettings(new AdminRadioDjSettingsUpdate(false, null, null, null));
+
+            var status = await service.GetStatusAsync();
+
+            Assert.False(status.Enabled);
+            Assert.True(status.TtsReachable);
+            Assert.False(status.Ready);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
     }
 
     [Fact]

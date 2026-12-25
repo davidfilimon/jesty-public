@@ -7,7 +7,28 @@
 # creates ./jesty, downloads docker-compose.yml, generates .env with random
 # secrets once, then pulls and starts the stack. An existing .env is never
 # overwritten.
+#
+# Pass --with-radio-dj to also run the optional Radio DJ preflight/installer
+# (Chatterbox voice + optional Ollama model). Extra options are passed through:
+# --cpu, --gpu, --no-llm, --with-llm, --llm-model=NAME.
 set -eu
+
+WITH_RADIO_DJ=0
+DJ_ARGS=""
+for arg in "$@"; do
+  case "$arg" in
+    --with-radio-dj) WITH_RADIO_DJ=1 ;;
+    --cpu|--gpu|--force|--no-llm|--with-llm|--llm-model=*) DJ_ARGS="$DJ_ARGS $arg" ;;
+    -h|--help)
+      echo "Usage: $0 [--with-radio-dj] [--cpu|--gpu] [--no-llm|--with-llm] [--llm-model=NAME]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg (try --help)" >&2
+      exit 1
+      ;;
+  esac
+done
 
 REPO="${JESTY_REPO:-davidfilimon/jesty-public}"
 REF="${JESTY_REF:-main}"
@@ -65,10 +86,24 @@ else
   exit 1
 fi
 
-echo "==> Pulling images"
-$COMPOSE pull
-echo "==> Starting Jesty"
-$COMPOSE up -d
+if [ "$WITH_RADIO_DJ" -eq 1 ]; then
+  echo "==> Setting up Radio DJ"
+  if [ -f scripts/radio-dj-setup.sh ]; then
+    DJ_SCRIPT="scripts/radio-dj-setup.sh"
+  else
+    DJ_SCRIPT="./radio-dj-setup.sh"
+    echo "==> Downloading Radio DJ setup script"
+    curl -fsSL "$BASE/scripts/radio-dj-setup.sh" -o "$DJ_SCRIPT"
+    chmod +x "$DJ_SCRIPT"
+  fi
+  # shellcheck disable=SC2086
+  sh "$DJ_SCRIPT" $DJ_ARGS
+else
+  echo "==> Pulling images"
+  $COMPOSE pull
+  echo "==> Starting Jesty"
+  $COMPOSE up -d
+fi
 
 PORT="$(sed -n 's/^JESTY_PORT=//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'\r")"
 [ -n "$PORT" ] || PORT=5080

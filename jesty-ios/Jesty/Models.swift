@@ -429,7 +429,15 @@ struct RadioDJStatus: Codable, Equatable {
     let enabled: Bool
     let ttsConfigured: Bool
     let llmConfigured: Bool
+    let ready: Bool?
+    let ttsReachable: Bool?
+    let llmReachable: Bool?
     let stationName: String?
+
+    /// Older servers only report the configuration flags; prefer the live probe.
+    var isAvailable: Bool {
+        enabled && (ready ?? ttsConfigured)
+    }
 
     var displayName: String {
         let trimmed = stationName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

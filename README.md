@@ -40,7 +40,9 @@ checkout; otherwise it creates `./jesty`, downloads `docker-compose.yml`, create
 `JWT_SIGNING_KEY` and `WATCHTOWER_TOKEN` values without overwriting an existing
 `.env`, then runs `docker compose pull && docker compose up -d` and prints the
 URL (default **http://localhost:5080**). Add your audio files to `music/` and
-reload the page.
+reload the page. Add `--with-radio-dj` to also run the Radio DJ preflight and
+install the optional Chatterbox voice + Ollama scripts (see
+[`docs/RADIO_DJ.md`](docs/RADIO_DJ.md)).
 
 Or do the same steps manually:
 

@@ -4186,8 +4186,11 @@ app.MapGet("/api/radio/countries", async (
     }
 }).RequireAuthorization("UserAccess");
 
-app.MapGet("/api/radio-dj/status", (RadioDjService radioDj) =>
-    Results.Ok(radioDj.GetStatus()))
+app.MapGet("/api/radio-dj/status", async (
+    bool? refresh,
+    RadioDjService radioDj,
+    CancellationToken cancellationToken) =>
+    Results.Ok(await radioDj.GetStatusAsync(cancellationToken, refresh == true)))
     .RequireAuthorization("UserAccess");
 
 app.MapGet("/api/radio-dj/voice", async (

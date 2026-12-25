@@ -289,7 +289,7 @@ fun ScrobblingSection(viewModel: JestyViewModel) {
 fun RadioDjSection(viewModel: JestyViewModel) {
     LaunchedEffect(Unit) { viewModel.loadRadioDjStatus() }
     val status = viewModel.radioDjStatus
-    val available = status?.enabled == true && status.ttsConfigured
+    val available = status?.isAvailable == true
     ProfileSectionBlock("Radio DJ") {
         Text(
             "Optional spoken host that drops in between tracks to talk about your music and what is coming next.",
@@ -309,6 +309,7 @@ fun RadioDjSection(viewModel: JestyViewModel) {
                         status == null -> "Could not read the Radio DJ status."
                         !status.enabled -> "Radio DJ is not enabled on this server."
                         !status.ttsConfigured -> "No voice engine is configured on the server."
+                        !status.isAvailable -> "The voice server is not reachable right now."
                         else -> status.stationName.ifBlank { "Radio DJ" } + " is ready."
                     },
                     color = JestyColors.Secondary,

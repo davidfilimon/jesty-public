@@ -76,6 +76,28 @@ describe('RadioDjSettingsCard', () => {
     expect(toggle.checked).toBe(false)
   })
 
+  it('disables the toggle when the voice server is unreachable', async () => {
+    vi.mocked(getRadioDjStatus).mockResolvedValue({
+      enabled: true,
+      ttsConfigured: true,
+      llmConfigured: false,
+      ready: false,
+      ttsReachable: false,
+      llmReachable: false,
+      stationName: 'Jesty FM',
+    })
+
+    render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('The Radio DJ voice server is not reachable right now.')).toBeTruthy()
+    })
+    const toggle = screen.getByLabelText('Enable Radio DJ') as HTMLInputElement
+    expect(toggle.disabled).toBe(true)
+    expect(toggle.checked).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Preview voice' })).toBeNull()
+  })
+
   it('previews the current DJ voice', async () => {
     vi.mocked(getRadioDjStatus).mockResolvedValue({
       enabled: true,

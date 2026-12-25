@@ -808,15 +808,14 @@ struct ProfileView: View {
     }
 
     private var radioDJServerAvailable: Bool {
-        guard let status = radioDJStatus else { return false }
-        return status.enabled && status.ttsConfigured
+        radioDJStatus?.isAvailable == true
     }
 
     private var radioDJSection: some View {
         JestySection("Radio DJ") {
             VStack(alignment: .leading, spacing: 12) {
                 if let status = radioDJStatus {
-                    if status.enabled && status.ttsConfigured {
+                    if status.enabled && status.isAvailable {
                         Text("Spoken intros between songs from \(status.displayName).")
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
@@ -829,8 +828,12 @@ struct ProfileView: View {
                         Text("Radio DJ is disabled on the server.")
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
-                    } else {
+                    } else if !status.ttsConfigured {
                         Text("No text-to-speech voice is configured on the server.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.secondary)
+                    } else {
+                        Text("The voice server is configured but not reachable right now.")
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
                     }

@@ -681,7 +681,17 @@ tunnel mode; no separate UI build is required.
 
 The optional AI Radio DJ runs a local Chatterbox Turbo voice server and an
 Ollama model next to the API and speaks short FM-style intros between queued
-tracks on Web/Desktop. Start it with the compose overlay:
+tracks on Web/Desktop. Start it with the preflight helper (checks RAM, disk,
+GPU/VRAM and Docker's GPU runtime, then starts the overlay and pulls the Ollama
+model when the machine can handle it):
+
+```bash
+sh scripts/radio-dj-setup.sh --check
+sh scripts/radio-dj-setup.sh
+```
+
+For a fresh install, `scripts/docker-setup.sh --with-radio-dj` runs it
+automatically. The manual equivalent is:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
@@ -690,9 +700,10 @@ docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml exec ollama 
 
 Put the reference WAV in `radio-dj-voices/jesty-dj.wav` (see
 `radio-dj-voices/README.md`), then configure the station name, voice(s), style
-and pronunciation hints from Admin → Setup → Radio DJ. The full setup, GPU,
-voice-rotation and audio-mastering notes live in
-[`../docs/RADIO_DJ.md`](../docs/RADIO_DJ.md).
+and pronunciation hints from Admin → Setup → Radio DJ. The admin card shows a
+live **Not configured / Unreachable / Ready** status, a **Check again** button
+and a copyable setup command. The full setup, GPU, voice-rotation and
+audio-mastering notes live in [`../docs/RADIO_DJ.md`](../docs/RADIO_DJ.md).
 
 ## Database
 

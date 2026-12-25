@@ -999,6 +999,60 @@ function applyAdminRadioDj(settings) {
   }
 }
 
+const RADIO_DJ_SETUP_COMMAND =
+  'curl -fsSL https://raw.githubusercontent.com/davidfilimon/jesty-public/main/scripts/radio-dj-setup.sh | sh';
+
+function renderAdminRadioDjLive(status) {
+  const pillNode = qs('#radio-dj-live-pill');
+  const detail = qs('#radio-dj-live-detail');
+  if (!status) {
+    pillNode.textContent = 'Unknown';
+    pillNode.className = 'pill pill--muted';
+    detail.textContent = 'Could not read the live Radio DJ status.';
+    return;
+  }
+  let label = 'Not configured';
+  let kind = 'muted';
+  let text = 'No voice server is configured. Run the setup command, then press Check again.';
+  if (status.ttsConfigured && !status.ttsReachable) {
+    label = 'Unreachable';
+    kind = 'warn';
+    text = 'The configured voice server did not answer. Start the Radio DJ containers or check the URL.';
+  } else if (status.ttsConfigured && status.ttsReachable && !status.enabled) {
+    label = 'Disabled';
+    kind = 'muted';
+    text = 'The voice server is reachable, but Radio DJ is disabled on this server.';
+  } else if (status.ttsConfigured && status.ready) {
+    label = 'Ready';
+    kind = 'ok';
+    if (status.llmReachable) {
+      text = 'Voice server reachable · local AI script writer reachable.';
+    } else if (status.llmConfigured) {
+      text = 'Voice server reachable · AI script writer unreachable, using built-in scripts.';
+    } else {
+      text = 'Voice server reachable · using built-in scripts.';
+    }
+  }
+  pillNode.textContent = label;
+  pillNode.className = `pill pill--${kind}`;
+  detail.textContent = text;
+}
+
+async function loadAdminRadioDjLive(forceRefresh = false) {
+  if (!canCallAdmin()) return;
+  const pillNode = qs('#radio-dj-live-pill');
+  if (forceRefresh) {
+    pillNode.textContent = 'Checking';
+    pillNode.className = 'pill pill--muted';
+  }
+  try {
+    const status = await api(`/api/radio-dj/status${forceRefresh ? '?refresh=true' : ''}`);
+    renderAdminRadioDjLive(status);
+  } catch {
+    renderAdminRadioDjLive(null);
+  }
+}
+
 async function loadAdminRadioDj() {
   if (!canCallAdmin()) return;
   const error = qs('#radio-dj-error');
@@ -1006,11 +1060,45 @@ async function loadAdminRadioDj() {
     const settings = await api('/api/admin/radio-dj');
     applyAdminRadioDj(settings);
     error.hidden = true;
+    await loadAdminRadioDjLive(false);
   } catch (caught) {
     error.hidden = false;
     error.textContent = caught.message;
   }
 }
+
+qs('#radio-dj-check').addEventListener('click', async () => {
+  const button = qs('#radio-dj-check');
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  await loadAdminRadioDjLive(true);
+  button.disabled = false;
+  button.textContent = 'Check again';
+});
+
+qs('#radio-dj-copy-setup').addEventListener('click', async () => {
+  const notice = qs('#radio-dj-copy-notice');
+  notice.hidden = true;
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(RADIO_DJ_SETUP_COMMAND);
+    } else {
+      const area = document.createElement('textarea');
+      area.value = RADIO_DJ_SETUP_COMMAND;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    notice.hidden = false;
+    notice.textContent = 'Setup command copied. Run it in the folder with docker-compose.yml.';
+  } catch {
+    notice.hidden = false;
+    notice.textContent = RADIO_DJ_SETUP_COMMAND;
+  }
+});
 
 qs('#radio-dj-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -1034,6 +1122,7 @@ qs('#radio-dj-form').addEventListener('submit', async (event) => {
     applyAdminRadioDj(updated);
     notice.hidden = false;
     notice.textContent = 'Radio DJ settings saved.';
+    void loadAdminRadioDjLive(true);
   } catch (caught) {
     error.hidden = false;
     error.textContent = caught.message;

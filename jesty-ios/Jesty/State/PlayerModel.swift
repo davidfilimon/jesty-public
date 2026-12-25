@@ -2384,7 +2384,7 @@ final class PlayerModel: ObservableObject {
     func applyRadioDJStatus(_ status: RadioDJStatus?) {
         guard let status else { return }
         radioDJStatusLoaded = true
-        radioDJServerReady = status.enabled && status.ttsConfigured
+        radioDJServerReady = status.isAvailable
     }
 
     private func ensureRadioDJStatus() {
@@ -2403,7 +2403,9 @@ final class PlayerModel: ObservableObject {
                 }
                 guard !Task.isCancelled else { return }
                 self.applyRadioDJStatus(status)
-                if !self.radioDJServerReady, PlaybackPreferences.radioDjEnabled {
+                if !self.radioDJServerReady,
+                   PlaybackPreferences.radioDjEnabled,
+                   !status.enabled || !status.ttsConfigured {
                     PlaybackPreferences.radioDjEnabled = false
                     self.radioDjPreferencesDidChange()
                 }

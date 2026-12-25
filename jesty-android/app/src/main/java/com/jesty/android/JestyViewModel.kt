@@ -2500,7 +2500,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val radioDjServerReady: Boolean
-        get() = radioDjStatus?.let { it.enabled && it.ttsConfigured } ?: false
+        get() = radioDjStatus?.isAvailable ?: false
 
     fun updateRadioDjEnabled(value: Boolean) {
         radioDjEnabled = value

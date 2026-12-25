@@ -76,7 +76,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
     }
   }, [])
 
-  const available = Boolean(status?.enabled && status?.ttsConfigured)
+  const available = Boolean(status?.enabled && (status.ready ?? status.ttsConfigured))
   const useCustomVoice = Boolean(voiceStatus?.hasCustomVoice && voiceStatus.useCustomVoice)
   const sliderValue = MAX_EVERY_SONGS + MIN_EVERY_SONGS - settings.radioDjEverySongs
 
@@ -392,7 +392,9 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
 
       {loaded && !available && (
         <p className="radio-dj-settings__hint">
-          Radio DJ is not enabled on this server.
+          {status?.enabled && status.ttsConfigured
+            ? 'The Radio DJ voice server is not reachable right now.'
+            : 'Radio DJ is not enabled on this server.'}
         </p>
       )}
     </section>

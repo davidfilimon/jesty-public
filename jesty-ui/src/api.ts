@@ -2209,6 +2209,10 @@ export interface RadioDjStatus {
   enabled: boolean
   ttsConfigured: boolean
   llmConfigured: boolean
+  /** Live probe result; older servers omit it. */
+  ready?: boolean
+  ttsReachable?: boolean
+  llmReachable?: boolean
   stationName: string
 }
 

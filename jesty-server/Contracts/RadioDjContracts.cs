@@ -5,6 +5,9 @@ public sealed record RadioDjStatusResponse(
     bool Enabled,
     bool TtsConfigured,
     bool LlmConfigured,
+    bool Ready,
+    bool TtsReachable,
+    bool LlmReachable,
     string StationName);
 
 /// <summary>Admin-facing Radio DJ server configuration.</summary>

@@ -280,6 +280,15 @@
             Listeners only see the toggle enabled when a local voice server is connected.
           </p>
           <p id="radio-dj-engine-status" class="muted"></p>
+          <p class="muted">
+            <span id="radio-dj-live-pill" class="pill pill--muted">Checking</span>
+            <span id="radio-dj-live-detail"></span>
+          </p>
+          <div class="actions">
+            <button id="radio-dj-check" class="ghost" type="button">Check again</button>
+            <button id="radio-dj-copy-setup" class="ghost" type="button">Copy setup command</button>
+          </div>
+          <p id="radio-dj-copy-notice" class="notice" hidden></p>
           <form id="radio-dj-form" class="stack">
             <label class="checkbox">
               <input id="radio-dj-enabled" type="checkbox" checked>

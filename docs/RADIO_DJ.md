@@ -10,23 +10,39 @@ on your machine; no API key is required.
 The base stack stays unchanged. The optional overlay adds a `chatterbox` voice
 server and an `ollama` container:
 
-1. Put a clean reference recording at `radio-dj-voices/jesty-dj.wav` (10–30
-   seconds of dry speech, no music or reverb). Edit `radio-dj-voices/voices.json`
-   so `ref_text` matches what is spoken in the clip. See
-   [`radio-dj-voices/README.md`](../radio-dj-voices/README.md) for adding more
-   voices.
-2. Start the stack:
+1. From a repo checkout run the setup helper (or in the folder with
+   `docker-compose.yml`):
+
+   ```bash
+   sh scripts/radio-dj-setup.sh --check   # hardware preflight only
+   sh scripts/radio-dj-setup.sh           # checks, downloads and starts the stack
+   ```
+
+   On a fresh install, `scripts/docker-setup.sh --with-radio-dj` runs the same
+   helper after creating `.env`. The helper checks RAM, free disk, the NVIDIA
+   GPU/VRAM and Docker's GPU runtime, picks CPU or CUDA automatically, starts
+   the overlay and pulls the Ollama model only when the machine can handle it
+   (`--no-llm` skips it and keeps built-in scripts; `--llm-model=llama3.2:1b`
+   uses a smaller model). It downloads the overlay and `radio-dj-voices/` when
+   they are missing.
+
+2. Or start the overlay manually (the bundled `radio-dj-voices/jesty-dj.wav` is
+   a usable default; replace it with your own 10–30 s dry recording and update
+   `ref_text` in `radio-dj-voices/voices.json`):
 
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
    docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml exec ollama ollama pull llama3.2:3b
    ```
 
-3. Open the admin panel → **Setup** → **Radio DJ**. Pick the station name, voice
-   file(s), and style, then press **Preview voice** to hear the result.
+3. Open the admin panel → **Setup** → **Radio DJ**. The card shows live status
+   (**Not configured / Unreachable / Ready**), a **Check again** button and a
+   copyable setup command. Pick the station name, voice file(s), and style, then
+   press **Preview voice** to hear the result.
 4. In the listener's Profile → **Radio DJ**, enable the feature, choose how
    often it speaks (after every song, or every 2–15 songs), and optionally
    upload a short custom voice recording (up to 10 seconds) with its transcript.
+   The toggle stays disabled until the server reports the voice server ready.
 
 The first synthesis downloads the Chatterbox weights into the
 `jesty-chatterbox-hf` volume, so it can take a few minutes. If you run without
@@ -36,7 +52,17 @@ voice name that server knows.
 
 ### GPU
 
-The default image is CPU-only. For NVIDIA GPUs use the CUDA image and device:
+The default image is CPU-only. `scripts/radio-dj-setup.sh` chooses:
+
+- **≥ 10 GB VRAM**: Chatterbox CUDA + Ollama on GPU;
+- **6–10 GB VRAM**: Chatterbox CUDA + Ollama on CPU;
+- **< 6 GB VRAM** (including 4 GB cards): CPU-only by default, because the
+  standard Chatterbox CUDA image can run out of memory there. A low-VRAM
+  patched image can be forced with `--gpu --force` (and setting its image via
+  `RADIO_DJ_TTS_IMAGE`).
+
+For a manual CUDA start use the CUDA image, the device and the generated GPU
+override (or uncomment the `deploy` blocks in `docker-compose.radio-dj.yml`):
 
 ```bash
 RADIO_DJ_TTS_IMAGE=ghcr.io/doguitar/chatterbox-tts-openai:cuda \
@@ -45,7 +71,8 @@ docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
 ```
 
 Uncomment the `deploy` blocks in `docker-compose.radio-dj.yml` to reserve the
-GPU for `chatterbox` and/or `ollama`.
+GPU for `chatterbox` and/or `ollama`. Docker needs `nvidia-container-toolkit`
+for either.
 
 ## Voices and styles
 
@@ -104,6 +131,7 @@ The compose overlay maps these optional variables:
 | `RADIO_DJ_STATION_NAME` | `Jesty FM` | Name spoken in the scripts |
 | `RADIO_DJ_STYLE` | `balanced` | `balanced`, `energetic`, or `smooth` |
 | `RADIO_DJ_PRONUNCIATIONS` | *(empty)* | `from=to` pairs separated by `;` |
+| `RADIO_DJ_TIMEOUT_SECONDS` | `90` (overlay) | Per-request LLM/TTS timeout; CPU mode needs a longer window |
 
 Additional appsettings keys (also usable as environment variables, e.g.
 `RadioDj__TtsTemperature=0.9`):
@@ -121,6 +149,16 @@ Additional appsettings keys (also usable as environment variables, e.g.
 Only enable the extra `Tts*` parameters for your voice server if it documents
 them; unknown fields may be ignored or rejected. The bundled Chatterbox image
 uses the generation settings in `radio-dj-voices/voices.json`.
+
+## Status probe
+
+`GET /api/radio-dj/status` checks the configured voice server with a short,
+cached GET probe (`/health`, `/v1/models`, or `/api/model-info` for
+`devnen/Chatterbox-TTS-Server`) and returns `ready`, `ttsReachable` and
+`llmReachable` alongside the older `enabled` / `ttsConfigured` flags. It never
+POSTs to `/v1/audio/speech`, so opening Profile or the admin panel does not
+start GPU inference. Clients only enable the listener toggle when `ready` is
+true (falling back to `enabled && ttsConfigured` against older servers).
 
 ## Notes
 

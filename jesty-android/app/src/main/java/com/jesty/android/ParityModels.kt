@@ -274,8 +274,14 @@ data class RadioDjStatus(
     val enabled: Boolean = false,
     val ttsConfigured: Boolean = false,
     val llmConfigured: Boolean = false,
+    val ready: Boolean? = null,
+    val ttsReachable: Boolean? = null,
+    val llmReachable: Boolean? = null,
     val stationName: String = "",
-)
+) {
+    val isAvailable: Boolean
+        get() = enabled && (ready ?: ttsConfigured)
+}
 
 @Serializable
 data class RadioDjIntroResponse(

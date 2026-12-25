@@ -142,8 +142,10 @@ builder.Services.AddSingleton<TelemetryCounters>();
 builder.Services.AddSingleton<InMemoryLogStore>();
 builder.Services.AddSingleton<ILoggerProvider, InMemoryLoggerProvider>();
 builder.Services.AddSingleton<SystemMetricsService>();
+builder.Services.AddSingleton<GpuMetricsService>();
 builder.Services.AddSingleton<ServerUpdateService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<SystemMetricsService>());
+builder.Services.AddHostedService(services => services.GetRequiredService<GpuMetricsService>());
 builder.Services.AddSingleton<TunnelService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<TunnelService>());
 builder.Services.Configure<MongoLogOptions>(builder.Configuration.GetSection("Mongo"));
@@ -214,12 +216,14 @@ builder.Services.AddHttpClient<RadioService>(client =>
 });
 builder.Services.AddHttpClient(RadioDjService.TtsHttpClientName, client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(45);
+    // RadioDjService enforces RadioDj:TimeoutSeconds per request via CancellationTokenSource;
+    // keep HttpClient.Timeout infinite so values above 45s (e.g. CPU synthesis or GPU wake) work.
+    client.Timeout = Timeout.InfiniteTimeSpan;
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 builder.Services.AddHttpClient(RadioDjService.LlmHttpClientName, client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(45);
+    client.Timeout = Timeout.InfiniteTimeSpan;
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
 builder.Services.AddSingleton<RadioDjService>();

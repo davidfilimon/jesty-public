@@ -74,6 +74,16 @@ services:
     labels:
       # Only labelled containers are updated; Postgres/Mongo are untouched.
       com.centurylinklabs.watchtower.enable: "true"
+    # Uncomment to show live NVIDIA GPU usage in the admin dashboard (needs
+    # nvidia-container-toolkit). The Radio DJ setup helper enables this
+    # automatically when a GPU is available.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
     ports:
       # Loopback by default; set JESTY_BIND=0.0.0.0 in .env only when the
       # server should be reachable directly from other devices on the network.

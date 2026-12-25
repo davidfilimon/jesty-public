@@ -83,7 +83,12 @@ final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
         try? session.setActive(true)
     }
 
-    func play(data: Data, fadeIn: TimeInterval = 0.06, onFinish: (() -> Void)? = nil) throws {
+    func play(
+        data: Data,
+        volume: Float = 1,
+        fadeIn: TimeInterval = 0.06,
+        onFinish: (() -> Void)? = nil
+    ) throws {
         stop()
         let player = try AVAudioPlayer(data: data)
         player.delegate = self
@@ -92,7 +97,7 @@ final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
         guard player.play() else {
             throw RadioDJAudioError.playbackFailed
         }
-        player.setVolume(1, fadeDuration: fadeIn)
+        player.setVolume(min(1, max(0, volume)), fadeDuration: fadeIn)
         self.player = player
         self.onFinish = onFinish
         isPlaying = true
@@ -222,6 +227,9 @@ final class PlayerModel: ObservableObject {
     /// Base volume for this track after loudness normalisation; crossfade fades
     /// the player down to zero from this level.
     private var baseVolume: Float = 1
+    /// ReplayGain of the active track; a positive value means it is quieter
+    /// than the -14 LUFS target because the player cannot boost above volume 1.
+    private var currentGainDb: Double?
     private var fadeTask: Task<Void, Never>?
 
     private final class CrossfadeState {
@@ -992,6 +1000,7 @@ final class PlayerModel: ObservableObject {
         cancelCrossfade()
         preloadedNext = nil
         baseVolume = 1
+        currentGainDb = nil
         player.volume = 1
         radioStation = station
         radioArtwork = nil
@@ -1801,6 +1810,7 @@ final class PlayerModel: ObservableObject {
     /// it starts silent and ramps up instead of popping in at full level.
     private func beginVolume(gainDb: Double?) {
         fadeTask?.cancel()
+        currentGainDb = gainDb
         let normalised = PlaybackPreferences.volume(for: gainDb)
         baseVolume = normalised
         // Radio DJ ducking scales the normalised level instead of replacing it.
@@ -1934,6 +1944,7 @@ final class PlayerModel: ObservableObject {
     ) {
         let outgoing = player
         let incoming = standbyPlayer
+        currentGainDb = stream.gainDb
         let targetVolume = PlaybackPreferences.volume(for: stream.gainDb)
         let oldStart = max(outgoing.volume, 0.0001)
         incoming.volume = 0
@@ -2580,7 +2591,7 @@ final class PlayerModel: ObservableObject {
         isRadioDjSpeaking = true
         setRadioDJDucked(true)
         do {
-            try radioDJClipPlayer.play(data: audio) { [weak self] in
+            try radioDJClipPlayer.play(data: audio, volume: radioDJHostVolume()) { [weak self] in
                 self?.finishRadioDJClip()
             }
             // Reset the cadence; the track this intro just introduced is the
@@ -2618,6 +2629,15 @@ final class PlayerModel: ObservableObject {
             radioDJVolumeTask = nil
             radioDJVolumeScale = 1
         }
+    }
+
+    /// Keeps the host clip in proportion when the music is a quiet master.
+    /// Host clips are mastered at -16 LUFS, so without this a quiet track
+    /// (positive ReplayGain that cannot be boosted above volume 1) plays far
+    /// below the voice and the host suddenly sounds much too loud.
+    private func radioDJHostVolume() -> Float {
+        guard let gainDb = currentGainDb, gainDb.isFinite, gainDb > 0 else { return 1 }
+        return Float(min(1, max(0.25, pow(10, -gainDb / 20))))
     }
 
     /// Smoothly ducks the music under the DJ (180 ms) and restores it (1.05 s).

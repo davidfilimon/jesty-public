@@ -1794,7 +1794,7 @@ public sealed partial class RadioDjService
         }
 
         var timeoutSeconds = configuration.GetValue<int?>("RadioDj:TimeoutSeconds") ?? 30;
-        timeoutSeconds = Math.Clamp(timeoutSeconds, 5, 90);
+        timeoutSeconds = Math.Clamp(timeoutSeconds, 5, 180);
         var ffmpegPath = configuration["RadioDj:FfmpegPath"]?.Trim();
         var masterAudio = configuration.GetValue<bool?>("RadioDj:MasterAudio") ?? true;
 

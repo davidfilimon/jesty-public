@@ -194,8 +194,13 @@ fn main() {
                 MenuItem::with_id(app, "mini", "Show / hide mini player", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Jesty", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &mini_item, &quit_item])?;
-            let _tray = TrayIconBuilder::with_id("jesty-tray")
-                .icon(tauri::include_image!("icons/icon.png"))
+            let tray_builder = TrayIconBuilder::with_id("jesty-tray");
+            #[cfg(target_os = "macos")]
+            let tray_builder =
+                tray_builder.icon_templated(tauri::include_image!("icons/tray-macos.png"));
+            #[cfg(not(target_os = "macos"))]
+            let tray_builder = tray_builder.icon(tauri::include_image!("icons/tray-color.png"));
+            let _tray = tray_builder
                 .tooltip("Jesty")
                 .menu(&menu)
                 .show_menu_on_left_click(false)

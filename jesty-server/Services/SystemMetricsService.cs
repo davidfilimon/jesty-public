@@ -300,7 +300,7 @@ public sealed class SystemMetricsService : BackgroundService
         return long.TryParse(vmStat[start..end], out var pages) ? pages : null;
     }
 
-    private static string? RunForOutput(string fileName, string[] arguments)
+    internal static string? RunForOutput(string fileName, string[] arguments)
     {
         try
         {

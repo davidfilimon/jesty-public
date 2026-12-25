@@ -579,6 +579,16 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         startRadioDj(prepared)
     }
 
+    /// Host clips are mastered at -16 LUFS while music is normalised towards
+    /// -14 LUFS. A quiet track has a positive ReplayGain, but playback never
+    /// boosts above volume 1, so attenuate the host by that unapplied boost to
+    /// keep the voice in proportion with the music.
+    private fun radioDjHostVolume(): Float {
+        val gainDb = lastGainDb
+        if (gainDb == null || !gainDb.isFinite() || gainDb <= 0.0) return 1f
+        return 10.0.pow(-gainDb / 20.0).toFloat().coerceIn(0.25f, 1f)
+    }
+
     private fun startRadioDj(prepared: PreparedDj) {
         preparedDj = null
         djPrefetchKey = null
@@ -590,6 +600,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         radioDjScript = prepared.script.takeIf { it.isNotBlank() }
         radioDjVoiceLabel = prepared.voiceLabel.takeIf { it.isNotBlank() }
         duckMusic()
+        val hostVolume = radioDjHostVolume()
         val generation = ++djPlaybackGeneration
         val target = File(appContext.cacheDir, "radio_dj_clip_${generation}.wav")
         djPendingFile = target
@@ -648,7 +659,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     val stepDelay = max(10L, RADIO_DJ_FADE_IN_MS / steps)
                     for (step in 1..steps) {
                         if (!isActive || djPlayer !== created) return@launch
-                        val level = step.toFloat() / steps
+                        val level = hostVolume * step.toFloat() / steps
                         try {
                             created.setVolume(level, level)
                         } catch (_: Exception) {

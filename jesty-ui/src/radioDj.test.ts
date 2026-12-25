@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { playRadioDjClip } from './radioDj'
+import { playRadioDjClip, radioDjHostVolume } from './radioDj'
 
 interface FakeGainParam {
   value: number
@@ -125,6 +125,15 @@ describe('playRadioDjClip', () => {
     expect(master.linearRampToValueAtTime).toHaveBeenCalledWith(1, 0.06)
   })
 
+  it('respects a low user volume instead of enforcing an audible floor', () => {
+    playRadioDjClip({
+      blobUrl: 'blob:voice',
+      volume: 0.1,
+      onDone: vi.fn(),
+    })
+    expect(FakeAudioElement.instances[0]!.volume).toBe(0.1)
+  })
+
   it('lets the audio tail drain before closing the context at the natural end', () => {
     vi.useFakeTimers()
     const onDone = vi.fn()
@@ -140,5 +149,24 @@ describe('playRadioDjClip', () => {
     vi.advanceTimersByTime(1)
     expect(onDone).toHaveBeenCalledTimes(1)
     expect(FakeAudioElement.instances[0]!.pause).toHaveBeenCalled()
+  })
+})
+
+describe('radioDjHostVolume', () => {
+  it('keeps the user volume for normal or loud masters', () => {
+    expect(radioDjHostVolume(0.8, null)).toBeCloseTo(0.8)
+    expect(radioDjHostVolume(0.8, 0)).toBeCloseTo(0.8)
+    expect(radioDjHostVolume(0.8, -6)).toBeCloseTo(0.8)
+  })
+
+  it('attenuates the host for quiet tracks with a positive gain', () => {
+    expect(radioDjHostVolume(1, 10)).toBeCloseTo(10 ** (-10 / 20), 4)
+    expect(radioDjHostVolume(0.5, 12)).toBeCloseTo(0.5 * 10 ** (-12 / 20), 4)
+  })
+
+  it('clamps the compensation and the final volume', () => {
+    expect(radioDjHostVolume(1, 40)).toBeCloseTo(0.25, 4)
+    expect(radioDjHostVolume(-1, 6)).toBe(0)
+    expect(radioDjHostVolume(2, 6)).toBeLessThanOrEqual(1)
   })
 })

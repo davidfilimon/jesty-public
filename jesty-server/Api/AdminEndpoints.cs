@@ -343,6 +343,7 @@ public static class AdminEndpoints
         var statsEndpoint = app.MapGet("/api/server/stats", async (
             MusicDbContext database,
             SystemMetricsService metrics,
+            GpuMetricsService gpuMetrics,
             TelemetryCounters counters,
             PresenceTracker presence,
             TunnelService tunnel,
@@ -352,6 +353,7 @@ public static class AdminEndpoints
         {
             var samples = metrics.Snapshot();
             var latest = samples.LastOrDefault();
+            var gpu = gpuMetrics.Snapshot();
             var tunnelStatus = tunnel.GetStatus();
             var musicRoot = Path.GetFullPath(
                 configuration["Music:Root"] ?? "music",
@@ -381,6 +383,14 @@ public static class AdminEndpoints
                     memory = SystemMetricsService.ReadSystemMemory(),
                     load = SystemMetricsService.ReadLoadAverage()
                 },
+                gpu = new
+                {
+                    available = gpu.Available,
+                    name = gpu.Name,
+                    usagePercent = gpu.UsagePercent,
+                    memoryUsedMb = gpu.MemoryUsedMb,
+                    memoryTotalMb = gpu.MemoryTotalMb
+                },
                 disks,
                 library = new
                 {
@@ -394,7 +404,9 @@ public static class AdminEndpoints
                 series = new
                 {
                     cpu = samples.Select(sample => new { t = sample.Timestamp, v = sample.CpuPercent }),
-                    memoryMb = samples.Select(sample => new { t = sample.Timestamp, v = sample.WorkingSetMb })
+                    memoryMb = samples.Select(sample => new { t = sample.Timestamp, v = sample.WorkingSetMb }),
+                    gpu = gpu.Samples.Select(sample => new { t = sample.Timestamp, v = sample.UsagePercent }),
+                    vramMb = gpu.Samples.Select(sample => new { t = sample.Timestamp, v = sample.MemoryUsedMb })
                 },
                 tunnel = tunnelStatus.State,
                 tunnelHost = tunnelStatus.PublicHostname,

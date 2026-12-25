@@ -747,6 +747,8 @@ function renderStats(stats) {
   const process = stats.process || {};
   const library = stats.library || {};
   const requests = stats.requests || {};
+  const gpu = stats.gpu || {};
+  const gpuAvailable = Boolean(gpu.available);
   const disks = stats.disks || [];
   const musicDisk = disks.length > 1 ? disks[1] : disks[0];
 
@@ -756,6 +758,17 @@ function renderStats(stats) {
   setCard('threads', `${process.threads ?? 0} threads`);
   setCard('memory', `${formatNumber(process.workingSetMb)} MB`);
   setCard('gc', `${formatNumber(process.gcMb)} MB managed`);
+  setCard('gpu', gpuAvailable ? `${gpu.usagePercent ?? 0}%` : 'No GPU');
+  setCard('gpu-name', gpuAvailable ? gpu.name || 'Detected' : 'Not detected');
+  setCard('vram', gpuAvailable ? `${formatNumber(gpu.memoryUsedMb)} MB` : '—');
+  setCard(
+    'vram-total',
+    gpuAvailable
+      ? gpu.memoryTotalMb > 0
+        ? `of ${formatNumber(gpu.memoryTotalMb)} MB`
+        : 'total unknown'
+      : '—'
+  );
   setCard('songs', numberFormat.format(library.songs ?? 0));
   setCard('playlists', `${library.playlists ?? 0} playlists`);
   setCard('online', numberFormat.format(library.online ?? 0));
@@ -783,6 +796,18 @@ function renderStats(stats) {
   $('[data-legend=cpu]').textContent = `${process.cpuPercent ?? 0}%`;
   drawChart('memory', (stats.series?.memoryMb || []).map((point) => point.v), '#7c9cff');
   $('[data-legend=memory]').textContent = `${formatNumber(process.workingSetMb)} MB`;
+  document.querySelectorAll('[data-gpu-chart]').forEach((node) => {
+    node.hidden = !gpuAvailable;
+  });
+  if (gpuAvailable) {
+    drawChart('gpu', (stats.series?.gpu || []).map((point) => point.v), '#ff9f0a');
+    $('[data-legend=gpu]').textContent = `${gpu.usagePercent ?? 0}%`;
+    drawChart('vram', (stats.series?.vramMb || []).map((point) => point.v), '#bf5af2');
+    $('[data-legend=vram]').textContent =
+      gpu.memoryTotalMb > 0
+        ? `${formatNumber(gpu.memoryUsedMb)} / ${formatNumber(gpu.memoryTotalMb)} MB`
+        : `${formatNumber(gpu.memoryUsedMb)} MB`;
+  }
   drawChart('requests', (requests.series || []).map((point) => point.count), '#34c759');
   $('[data-legend=requests]').textContent = `${requests.lastMinute ?? 0}/min`;
 
@@ -804,6 +829,7 @@ function renderStats(stats) {
       ? ['System memory', `${formatNumber(memory.availableMb)} / ${formatNumber(memory.totalMb)} MB free`]
       : ['System memory', 'Not available'],
     ['Load average', load.one != null ? `${load.one} / ${load.five} / ${load.fifteen}` : 'Not available'],
+    ['GPU', gpuAvailable ? `${gpu.name || 'Detected'} · ${gpu.usagePercent ?? 0}%` : 'Not detected'],
     ['Client errors (4xx)', numberFormat.format(requests.clientErrors ?? 0)],
     ['Tunnel', capitalize(stats.tunnel || 'stopped')]
   ]);

@@ -293,19 +293,35 @@ if [ "$GPU_MODE" != "none" ] || [ "$NEED_APP_OVERRIDE" -eq 1 ]; then
   cat > "$OVERRIDE_FILE" <<'YAML'
 services:
 YAML
-  if [ "$NEED_APP_OVERRIDE" -eq 1 ]; then
+  if [ "$NEED_APP_OVERRIDE" -eq 1 ] || [ "$GPU_MODE" != "none" ]; then
     cat >> "$OVERRIDE_FILE" <<'YAML'
   app:
+YAML
+    if [ "$NEED_APP_OVERRIDE" -eq 1 ]; then
+      cat >> "$OVERRIDE_FILE" <<'YAML'
     environment:
 YAML
-    if [ "$INSTALL_LLM" -eq 1 ]; then
-      printf '      RadioDj__LlmModel: "%s"\n' "$LLM_MODEL" >> "$OVERRIDE_FILE"
+      if [ "$INSTALL_LLM" -eq 1 ]; then
+        printf '      RadioDj__LlmModel: "%s"\n' "$LLM_MODEL" >> "$OVERRIDE_FILE"
+      fi
+      if [ "$CLEAR_LLM_URL" -eq 1 ]; then
+        printf '      RadioDj__LlmUrl: ""\n' >> "$OVERRIDE_FILE"
+      fi
+      if [ "$INSTALL_LLM" -eq 1 ]; then
+        echo "  LLM model persisted: $LLM_MODEL"
+      fi
     fi
-    if [ "$CLEAR_LLM_URL" -eq 1 ]; then
-      printf '      RadioDj__LlmUrl: ""\n' >> "$OVERRIDE_FILE"
-    fi
-    if [ "$INSTALL_LLM" -eq 1 ]; then
-      echo "  LLM model persisted: $LLM_MODEL"
+    if [ "$GPU_MODE" != "none" ]; then
+      cat >> "$OVERRIDE_FILE" <<'YAML'
+    # Lets the admin dashboard read live GPU utilization through NVML.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+YAML
     fi
   fi
   if [ "$GPU_MODE" != "none" ]; then

@@ -134,7 +134,7 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
-import { RADIO_DJ_DUCK_RATIO, playRadioDjClip, type ActiveDjPlayback } from './radioDj'
+import { RADIO_DJ_DUCK_RATIO, playRadioDjClip, radioDjHostVolume, type ActiveDjPlayback } from './radioDj'
 import { type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
 import { useEqualizerProfile } from './deviceEqualizer'
@@ -3753,7 +3753,7 @@ function LibraryScreen({
       pauseIfPlaying(outgoing)
       outgoing.volume = 0
       stopRetiredDeck()
-      if (djReadyForIncoming) maybeSpeakRadioDj(incoming, prepared.song.id)
+      if (djReadyForIncoming) maybeSpeakRadioDj(incoming, prepared.song.id, prepared.gainDb)
       return true
     }
     incoming.volume = 0
@@ -3771,7 +3771,7 @@ function LibraryScreen({
         if (retiringDeckRef.current === outgoing) stopRetiredDeck()
       },
     )
-    if (djReadyForIncoming) maybeSpeakRadioDj(incoming, prepared.song.id)
+    if (djReadyForIncoming) maybeSpeakRadioDj(incoming, prepared.song.id, prepared.gainDb)
     return true
   }
 
@@ -3874,7 +3874,11 @@ function LibraryScreen({
       })
   }
 
-  function maybeSpeakRadioDj(audio: HTMLAudioElement, songId: string) {
+  function maybeSpeakRadioDj(
+    audio: HTMLAudioElement,
+    songId: string,
+    gainDb: number | null = playbackGainDbRef.current,
+  ) {
     if (!radioDjEnabledRef.current || isRadioRef.current || partyFollowing) return
     if (djEligibleTransitionRef.current !== songId) return
     djEligibleTransitionRef.current = null
@@ -3898,7 +3902,7 @@ function LibraryScreen({
 
     const playback = playRadioDjClip({
       blobUrl: prepared.blobUrl,
-      volume: Math.max(0.35, volumeRef.current),
+      volume: radioDjHostVolume(volumeRef.current, gainDb),
       onDone: () => {
         URL.revokeObjectURL(prepared.blobUrl)
         if (activeDjRef.current !== playback) return

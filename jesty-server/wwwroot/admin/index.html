@@ -183,6 +183,16 @@
             <small data-stat="gc">—</small>
           </div>
           <div class="card">
+            <span class="card-label">GPU</span>
+            <strong data-stat="gpu">—</strong>
+            <small data-stat="gpu-name">—</small>
+          </div>
+          <div class="card">
+            <span class="card-label">VRAM</span>
+            <strong data-stat="vram">—</strong>
+            <small data-stat="vram-total">—</small>
+          </div>
+          <div class="card">
             <span class="card-label">Songs</span>
             <strong data-stat="songs">—</strong>
             <small data-stat="playlists">—</small>
@@ -214,9 +224,17 @@
             <div class="chart-head"><h3>CPU</h3><span data-legend="cpu">—</span></div>
             <canvas data-chart="cpu" height="120"></canvas>
           </div>
+          <div class="chart-card" data-gpu-chart hidden>
+            <div class="chart-head"><h3>GPU</h3><span data-legend="gpu">—</span></div>
+            <canvas data-chart="gpu" height="120"></canvas>
+          </div>
           <div class="chart-card">
             <div class="chart-head"><h3>Memory</h3><span data-legend="memory">—</span></div>
             <canvas data-chart="memory" height="120"></canvas>
+          </div>
+          <div class="chart-card" data-gpu-chart hidden>
+            <div class="chart-head"><h3>VRAM</h3><span data-legend="vram">—</span></div>
+            <canvas data-chart="vram" height="120"></canvas>
           </div>
           <div class="chart-card chart-card--wide">
             <div class="chart-head"><h3>Requests per minute</h3><span data-legend="requests">—</span></div>

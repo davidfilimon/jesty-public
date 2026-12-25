@@ -14,6 +14,7 @@ import { ConnectDeviceCard } from './ConnectDeviceCard'
 import { SessionsCard } from './SessionsCard'
 import { ScrobblingCard } from './ScrobblingCard'
 import { PlaybackSettingsCard } from './PlaybackSettingsCard'
+import { RadioDjSettingsCard } from './RadioDjSettingsCard'
 import { EqualizerCard } from './EqualizerCard'
 import { KeybindSettingsCard } from './KeybindSettingsCard'
 import { TasteProfileCard } from './TasteProfileCard'
@@ -387,6 +388,7 @@ export function ProfilePage({
                 </div>
 
                 <PlaybackSettingsCard />
+                <RadioDjSettingsCard withAccessToken={withAccessToken} />
                 <ScrobblingCard withAccessToken={withAccessToken} />
                 <SessionsCard withAccessToken={withAccessToken} onCurrentRevoked={onLogout} />
                 <div className="profile-card profile-form">

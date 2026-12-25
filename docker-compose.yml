@@ -55,6 +55,15 @@ services:
       # (e.g. 172.18.0.1) when running behind Caddy or Nginx on the host so rate
       # limiting and request logs see real client IPs.
       ForwardedHeaders__KnownProxies__0: ${JESTY_TRUSTED_PROXY:-}
+      # Optional AI Radio DJ (Kokoro-FastAPI TTS + optional Ollama LLM).
+      # Leave blank to keep disabled or use docker-compose.radio-dj.yml.
+      RadioDj__StationName: ${RADIO_DJ_STATION_NAME:-Jesty FM}
+      RadioDj__TtsUrl: ${RADIO_DJ_TTS_URL:-}
+      RadioDj__TtsModel: ${RADIO_DJ_TTS_MODEL:-kokoro}
+      RadioDj__TtsApiKey: ${RADIO_DJ_TTS_API_KEY:-}
+      RadioDj__LlmUrl: ${RADIO_DJ_LLM_URL:-}
+      RadioDj__LlmModel: ${RADIO_DJ_LLM_MODEL:-llama3.2:3b}
+      RadioDj__LlmApiKey: ${RADIO_DJ_LLM_API_KEY:-}
       # The admin Update button asks the internal Watchtower service to pull
       # the same image tag and recreate this container. No Docker socket is
       # mounted into the app container.

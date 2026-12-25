@@ -13,16 +13,22 @@ describe('playbackSettings', () => {
     expect(defaultPlaybackSettings.discordRichPresence).toBe(true)
   })
 
-  it('clamps the crossfade and reads the stored values', () => {
+  it('clamps the crossfade and radio DJ frequency and reads the stored values', () => {
     writePlaybackSettings({
       normalizeLoudness: false,
       crossfadeSeconds: 99,
       discordRichPresence: false,
+      radioDjEnabled: true,
+      radioDjVoice: 'midnight',
+      radioDjEverySongs: 42,
     })
     expect(readPlaybackSettings()).toEqual({
       normalizeLoudness: false,
       crossfadeSeconds: 12,
       discordRichPresence: false,
+      radioDjEnabled: true,
+      radioDjVoice: 'midnight',
+      radioDjEverySongs: 6,
     })
     localStorage.setItem('jesty-playback-settings', '{not json')
     expect(readPlaybackSettings()).toEqual(defaultPlaybackSettings)

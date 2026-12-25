@@ -212,6 +212,17 @@ builder.Services.AddHttpClient<RadioService>(client =>
     client.Timeout = TimeSpan.FromSeconds(12);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
 });
+builder.Services.AddHttpClient(RadioDjService.TtsHttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(45);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+});
+builder.Services.AddHttpClient(RadioDjService.LlmHttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(45);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("Jesty/1.0 (+https://github.com/davidfilimon/jesty-public)");
+});
+builder.Services.AddSingleton<RadioDjService>();
 // Proxies are resolved from configuration and the current setup mode on every
 // request, so enabling a tunnel from the admin panel takes effect immediately
 // instead of waiting for a restart. Only listed proxies are trusted, otherwise
@@ -4148,6 +4159,68 @@ app.MapGet("/api/radio/countries", async (
             new { error = "Could not reach the radio directory. Check the server's internet connection." },
             statusCode: StatusCodes.Status502BadGateway);
     }
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/radio-dj/status", (RadioDjService radioDj) =>
+    Results.Ok(radioDj.GetStatus()))
+    .RequireAuthorization("UserAccess");
+
+app.MapPost("/api/radio-dj/intro", async (
+    RadioDjIntroRequest request,
+    ClaimsPrincipal user,
+    MusicDbContext database,
+    RadioDjService radioDj,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (request.NextSongId == Guid.Empty)
+    {
+        return Results.BadRequest(new { error = "A next song id is required." });
+    }
+
+    var result = await radioDj.GenerateIntroAsync(userId.Value, request, database, cancellationToken);
+    return result is null ? Results.NotFound() : Results.Ok(result);
+}).RequireAuthorization("UserAccess");
+
+app.MapPost("/api/radio-dj/preview", async (
+    RadioDjPreviewRequest request,
+    ClaimsPrincipal user,
+    MusicDbContext database,
+    RadioDjService radioDj,
+    CancellationToken cancellationToken) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var result = await radioDj.GeneratePreviewAsync(userId.Value, request, database, cancellationToken);
+    return Results.Ok(result);
+}).RequireAuthorization("UserAccess");
+
+app.MapGet("/api/radio-dj/clips/{clipId:guid}", (
+    Guid clipId,
+    ClaimsPrincipal user,
+    RadioDjService radioDj) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    if (!radioDj.TryGetClip(userId.Value, clipId, out var bytes, out var contentType))
+    {
+        return Results.NotFound();
+    }
+
+    return Results.File(bytes, contentType, enableRangeProcessing: true);
 }).RequireAuthorization("UserAccess");
 
 app.Run();

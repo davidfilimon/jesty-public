@@ -2204,6 +2204,75 @@ export function getPlaybackTicket(accessToken: string, songId: string): Promise<
   })
 }
 
+export interface RadioDjVoiceProfile {
+  id: 'classic' | 'street' | 'midnight' | 'chaotic'
+  label: string
+  stationTag: string
+  description: string
+  sampleLine: string
+}
+
+export interface RadioDjStatus {
+  ttsConfigured: boolean
+  llmConfigured: boolean
+  stationName: string
+  voices: RadioDjVoiceProfile[]
+}
+
+export interface RadioDjIntroResponse {
+  script: string
+  voice: string
+  voiceLabel: string
+  usedLlm: boolean
+  hasAudio: boolean
+  clipId: string | null
+  audioUrl: string | null
+}
+
+export function getRadioDjStatus(accessToken: string): Promise<RadioDjStatus> {
+  return request('/api/radio-dj/status', authorizedRequest(accessToken))
+}
+
+export function generateRadioDjIntro(
+  accessToken: string,
+  input: {
+    nextSongId: string
+    previousSongId?: string | null
+    voice: string
+    localHour?: number
+  },
+): Promise<RadioDjIntroResponse> {
+  return request(
+    '/api/radio-dj/intro',
+    jsonRequest('POST', input, accessToken),
+  )
+}
+
+export function previewRadioDjVoice(
+  accessToken: string,
+  input: { voice: string; localHour?: number },
+): Promise<RadioDjIntroResponse> {
+  return request(
+    '/api/radio-dj/preview',
+    jsonRequest('POST', input, accessToken),
+  )
+}
+
+export async function fetchRadioDjClipUrl(
+  accessToken: string,
+  audioPath: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const response = await fetch(apiUrl(audioPath), {
+    ...authorizedRequest(accessToken),
+    signal,
+  })
+  if (!response.ok) return null
+  const blob = await response.blob()
+  if (blob.size === 0) return null
+  return URL.createObjectURL(blob)
+}
+
 function authorizedRequest(accessToken: string): RequestInit {
   return { headers: { Authorization: `Bearer ${accessToken}` } }
 }

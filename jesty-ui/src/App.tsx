@@ -13,6 +13,8 @@ import {
   deleteSong,
   deletePlaylist,
   deletePlaylistCover,
+  fetchRadioDjClipUrl,
+  generateRadioDjIntro,
   getAccountProfile,
   getAudioAnalysis,
   getCollectionCoverState,
@@ -131,7 +133,8 @@ import { TastePickerDialog, type TasteSelection } from './TastePicker'
 import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
-import { usePlaybackSettings } from './playbackSettings'
+import { usePlaybackSettings, type RadioDjVoiceId } from './playbackSettings'
+import { playRadioDjClip, type ActiveDjPlayback } from './radioDj'
 import { type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
 import { useEqualizerProfile } from './deviceEqualizer'
@@ -2461,6 +2464,26 @@ function LibraryScreen({
   queueIndexRef.current = playbackQueueIndex
   const crossfadeSecondsRef = useRef(playbackSettings.crossfadeSeconds)
   crossfadeSecondsRef.current = playbackSettings.crossfadeSeconds
+  const radioDjEnabledRef = useRef(playbackSettings.radioDjEnabled)
+  radioDjEnabledRef.current = playbackSettings.radioDjEnabled
+  const radioDjVoiceRef = useRef<RadioDjVoiceId>(playbackSettings.radioDjVoice)
+  radioDjVoiceRef.current = playbackSettings.radioDjVoice
+  const radioDjEverySongsRef = useRef(playbackSettings.radioDjEverySongs)
+  radioDjEverySongsRef.current = playbackSettings.radioDjEverySongs
+  const songsSinceDjRef = useRef(0)
+  const djEligibleTransitionRef = useRef<string | null>(null)
+  const djPrefetchKeyRef = useRef('')
+  const preparedDjRef = useRef<{
+    forSongId: string
+    voice: RadioDjVoiceId
+    script: string
+    voiceLabel: string
+    blobUrl: string | null
+  } | null>(null)
+  const activeDjRef = useRef<ActiveDjPlayback | null>(null)
+  const activeDjSongIdRef = useRef<string | null>(null)
+  const djDuckingRef = useRef(false)
+  const [djBanner, setDjBanner] = useState<{ voiceLabel: string; script: string } | null>(null)
 
   const deckForKey = (key: 'a' | 'b') => (key === 'a' ? deckARef.current : deckBRef.current)
   // Internet radio uses a dedicated element that never enters the Web Audio
@@ -2516,7 +2539,11 @@ function LibraryScreen({
     }
     if (!restoreActive) return
     const active = activeDeck()
-    if (active) active.volume = targetVolumeRef.current
+    if (active) {
+      active.volume = djDuckingRef.current
+        ? clampVolume(targetVolumeRef.current * 0.28)
+        : targetVolumeRef.current
+    }
   }, [])
 
   // Volume ramps are driven by timers, not requestAnimationFrame: a hidden tab or
@@ -3658,15 +3685,21 @@ function LibraryScreen({
     crossfadeTriggeredRevisionRef.current = -1
     const target = targetVolumeForGain(prepared.gainDb)
     audioSongRef.current = prepared.song.id
+    songsSinceDjRef.current += 1
+    djEligibleTransitionRef.current = prepared.song.id
+    const djReadyForIncoming = radioDjEnabledRef.current
+      && preparedDjRef.current?.forSongId === prepared.song.id
+    const incomingTarget = djReadyForIncoming ? clampVolume(target * 0.28) : target
     setPlayerNotice('')
     setIsPlaying(true)
     setMediaSessionPlaybackState('playing')
     syncNativeMediaState(buildNativeMediaState(true, true))
     if (force) {
-      incoming.volume = target
+      incoming.volume = incomingTarget
       pauseIfPlaying(outgoing)
       outgoing.volume = 0
       stopRetiredDeck()
+      if (djReadyForIncoming) maybeSpeakRadioDj(incoming, prepared.song.id)
       return true
     }
     incoming.volume = 0
@@ -3677,14 +3710,134 @@ function LibraryScreen({
     startVolumeFade(
       [
         { audio: outgoing, from: outgoing.volume, to: 0, curve: 'cosine' },
-        { audio: incoming, from: 0, to: target, curve: 'sine' },
+        { audio: incoming, from: 0, to: incomingTarget, curve: 'sine' },
       ],
       durationMs,
       () => {
         if (retiringDeckRef.current === outgoing) stopRetiredDeck()
       },
     )
+    if (djReadyForIncoming) maybeSpeakRadioDj(incoming, prepared.song.id)
     return true
+  }
+
+  function clearPreparedDj() {
+    const prepared = preparedDjRef.current
+    preparedDjRef.current = null
+    if (prepared?.blobUrl) {
+      URL.revokeObjectURL(prepared.blobUrl)
+    }
+  }
+
+  function stopActiveDj(restoreVolume: boolean) {
+    const wasDucking = djDuckingRef.current
+    djDuckingRef.current = false
+    activeDjSongIdRef.current = null
+    setDjBanner(null)
+    const activePlayback = activeDjRef.current
+    activeDjRef.current = null
+    activePlayback?.stop()
+    if (restoreVolume && wasDucking) {
+      const deck = activeDeck()
+      if (deck && !deck.paused) {
+        startVolumeFade(
+          [{ audio: deck, from: deck.volume, to: targetVolumeRef.current, curve: 'sine' }],
+          500,
+        )
+      } else if (deck) {
+        deck.volume = targetVolumeRef.current
+      }
+    }
+  }
+
+  function maybePrefetchRadioDj(remainingSeconds: number, durationSeconds: number) {
+    if (!radioDjEnabledRef.current || isRadioRef.current || partyFollowing) return
+    const current = queueRef.current[queueIndexRef.current]
+    const nextSong = queueRef.current[queueIndexRef.current + 1]
+    if (!current || !nextSong) return
+    if (songsSinceDjRef.current + 1 < radioDjEverySongsRef.current) return
+    if (remainingSeconds > 32 && durationSeconds > 35) return
+    const voice = radioDjVoiceRef.current
+    const key = `${current.id}:${nextSong.id}:${voice}`
+    if (djPrefetchKeyRef.current === key) return
+    djPrefetchKeyRef.current = key
+
+    void withAccessToken((accessToken) =>
+      generateRadioDjIntro(accessToken, {
+        nextSongId: nextSong.id,
+        previousSongId: current.id,
+        voice,
+        localHour: new Date().getHours(),
+      }),
+    )
+      .then(async (intro) => {
+        let blobUrl: string | null = null
+        if (intro.hasAudio && intro.audioUrl) {
+          blobUrl = await withAccessToken((accessToken) =>
+            fetchRadioDjClipUrl(accessToken, intro.audioUrl!),
+          )
+        }
+        const stillNext = queueRef.current[queueIndexRef.current + 1]
+        if (!radioDjEnabledRef.current || !stillNext || stillNext.id !== nextSong.id) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl)
+          return
+        }
+        clearPreparedDj()
+        preparedDjRef.current = {
+          forSongId: nextSong.id,
+          voice,
+          script: intro.script,
+          voiceLabel: intro.voiceLabel,
+          blobUrl,
+        }
+      })
+      .catch(() => {
+        // Non-fatal: music continues smoothly even if DJ synthesis fails.
+      })
+  }
+
+  function maybeSpeakRadioDj(audio: HTMLAudioElement, songId: string) {
+    if (!radioDjEnabledRef.current || isRadioRef.current || partyFollowing) return
+    if (djEligibleTransitionRef.current !== songId) return
+    djEligibleTransitionRef.current = null
+    const prepared = preparedDjRef.current
+    if (!prepared || prepared.forSongId !== songId) return
+    preparedDjRef.current = null
+    songsSinceDjRef.current = 0
+
+    stopActiveDj(false)
+    djDuckingRef.current = true
+    activeDjSongIdRef.current = songId
+    const duckedVolume = clampVolume(targetVolumeRef.current * 0.28)
+    if (!volumeFadeRef.current) {
+      audio.volume = duckedVolume
+    }
+    setDjBanner({ voiceLabel: prepared.voiceLabel, script: prepared.script })
+
+    const playback = playRadioDjClip({
+      blobUrl: prepared.blobUrl,
+      script: prepared.script,
+      voice: prepared.voice,
+      volume: Math.max(0.35, volumeRef.current),
+      onDone: () => {
+        if (prepared.blobUrl) URL.revokeObjectURL(prepared.blobUrl)
+        if (activeDjRef.current !== playback) return
+        activeDjRef.current = null
+        activeDjSongIdRef.current = null
+        djDuckingRef.current = false
+        setDjBanner(null)
+        const currentDeck = activeDeck()
+        if (currentDeck && !currentDeck.paused && audioSongRef.current === songId) {
+          startVolumeFade(
+            [{ audio: currentDeck, from: currentDeck.volume, to: targetVolumeRef.current, curve: 'sine' }],
+            900,
+          )
+        } else if (currentDeck) {
+          currentDeck.volume = targetVolumeRef.current
+        }
+      },
+    })
+    activeDjRef.current = playback
   }
 
   function seekActiveAudio(time: number) {
@@ -3692,6 +3845,7 @@ function LibraryScreen({
     if (!audio || !Number.isFinite(time)) return
     // Seeking cancels a fade or crossfade in either direction and restores the
     // active deck's level, so the track never keeps playing silent after a jump.
+    stopActiveDj(false)
     stopVolumeFade(true)
     clearCrossfadeTimer()
     cancelPendingCrossfade()
@@ -3723,6 +3877,8 @@ function LibraryScreen({
     // A guest waits for the host's next track; advancing locally would race
     // the host and snap back on the next poll.
     if (partySession.party && !partySession.isHost) return
+    songsSinceDjRef.current += 1
+    djEligibleTransitionRef.current = queueRef.current[queueIndexRef.current + 1]?.id ?? null
     onPlayNext()
   }
 
@@ -3766,6 +3922,7 @@ function LibraryScreen({
     if (audio !== activeDeck()) return
     // A pause during the final seconds must stop the fade/crossfade, or the track
     // resumes at volume 0 and sounds dead until the next track starts.
+    stopActiveDj(false)
     stopVolumeFade(true)
     clearCrossfadeTimer()
     cancelPendingCrossfade()
@@ -3800,7 +3957,14 @@ function LibraryScreen({
     if (audio !== activeDeck()) return
     // Starting playback is the point where the next crossfade may be scheduled;
     // before this the track is still buffering and its duration may be unknown.
-    if (!volumeFadeRef.current) audio.volume = targetVolumeRef.current
+    if (audioSongRef.current) {
+      maybeSpeakRadioDj(audio, audioSongRef.current)
+    }
+    if (!volumeFadeRef.current) {
+      audio.volume = djDuckingRef.current
+        ? clampVolume(targetVolumeRef.current * 0.28)
+        : targetVolumeRef.current
+    }
     scheduleCrossfadeCheck()
   }
 
@@ -3809,6 +3973,9 @@ function LibraryScreen({
     const position = audio.currentTime
     onPlaybackTime(position)
     updateTimeline(position)
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      maybePrefetchRadioDj(Math.max(0, audio.duration - position), audio.duration)
+    }
     maybeStartCrossfade()
   }
 
@@ -4293,9 +4460,26 @@ function LibraryScreen({
 
 
   useEffect(() => () => {
+    stopActiveDj(false)
+    clearPreparedDj()
     stopVolumeFade()
     clearCrossfadeTimer()
   }, [stopVolumeFade])
+
+  useEffect(() => {
+    if (!playbackSettings.radioDjEnabled) {
+      stopActiveDj(true)
+      clearPreparedDj()
+      djPrefetchKeyRef.current = ''
+      djEligibleTransitionRef.current = null
+    }
+  }, [playbackSettings.radioDjEnabled])
+
+  useEffect(() => {
+    if (activeDjSongIdRef.current && currentSong?.id !== activeDjSongIdRef.current) {
+      stopActiveDj(true)
+    }
+  }, [currentSong?.id])
 
   // Keep the active deck at the computed level. During a fade only the running
   // fade's target is retuned for the incoming deck; the outgoing deck keeps
@@ -4303,12 +4487,15 @@ function LibraryScreen({
   useEffect(() => {
     const active = activeDeck()
     if (!active) return
+    const effectiveTarget = djDuckingRef.current
+      ? clampVolume(targetVolume * 0.28)
+      : targetVolume
     if (!volumeFadeRef.current) {
-      active.volume = targetVolume
+      active.volume = effectiveTarget
       return
     }
     for (const step of volumeFadeRef.current.steps) {
-      if (step.audio === active && step.to > 0) step.to = targetVolume
+      if (step.audio === active && step.to > 0) step.to = effectiveTarget
     }
   }, [targetVolume])
 
@@ -6560,7 +6747,20 @@ function LibraryScreen({
           )}
         </div>
         <div className="player-options">
-          <span className="player-message" role="status">{playbackError || playerNotice}</span>
+          {djBanner ? (
+            <button
+              className="radio-dj-onair"
+              type="button"
+              title={`${djBanner.voiceLabel}: ${djBanner.script} (click to mute DJ)`}
+              onClick={() => stopActiveDj(true)}
+            >
+              <span className="radio-dj-onair__dot" aria-hidden="true" />
+              <span className="radio-dj-onair__tag">ON AIR</span>
+              <span className="radio-dj-onair__line">{djBanner.script}</span>
+            </button>
+          ) : (
+            <span className="player-message" role="status">{playbackError || playerNotice}</span>
+          )}
           <div className="device-control">
             <button
               className={`player-control player-control--tool${

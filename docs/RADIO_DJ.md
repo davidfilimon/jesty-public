@@ -25,7 +25,7 @@ server and an `ollama` container:
 3. Open the admin panel → **Setup** → **Radio DJ**. Pick the station name, voice
    file(s), and style, then press **Preview voice** to hear the result.
 4. In the listener's Profile → **Radio DJ**, enable the feature and choose how
-   often it speaks (every 3–15 songs).
+   often it speaks (after every song, or every 2–15 songs).
 
 The first synthesis downloads the Chatterbox weights into the
 `jesty-chatterbox-hf` volume, so it can take a few minutes. If you run without

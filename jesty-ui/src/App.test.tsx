@@ -5333,6 +5333,94 @@ describe('Jesty UI', () => {
     expect(first.getAttribute('src')).toBeNull()
   })
 
+  it('defers the crossfade while the seek bar is scrubbed near the end', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    localStorage.setItem('jesty-playback-settings', JSON.stringify({
+      normalizeLoudness: false,
+      crossfadeSeconds: 6,
+    }))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
+    vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
+      streamUrl: `/api/songs/${songId}/stream`,
+      expiresAt: '2026-12-02T15:00:00Z',
+    }))
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+    await openPlaylist('Evening mix', songs[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Audio player').getAttribute('src')).toBe('/api/songs/song-1/stream'))
+    const decks = Array.from(document.querySelectorAll('audio'))
+    await waitFor(() => expect(decks.some((deck) =>
+      deck.getAttribute('src') === '/api/songs/song-2/stream')).toBe(true))
+    const first = decks.find((deck) => deck.getAttribute('src') === '/api/songs/song-1/stream')
+    const second = decks.find((deck) => deck.getAttribute('src') === '/api/songs/song-2/stream')
+    if (!first || !second) throw new Error('Decks were not prepared')
+    Object.defineProperty(first, 'duration', { configurable: true, value: 100 })
+    Object.defineProperty(first, 'paused', { configurable: true, value: false })
+    fireEvent.loadedMetadata(first)
+
+    const seek = screen.getByRole('slider', { name: 'Playback position' })
+    fireEvent.change(seek, { target: { value: '95' } })
+    expect(first.currentTime).toBe(95)
+    fireEvent.seeked(first)
+    fireEvent.timeUpdate(first)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    // The next track must not burst in while the listener is still scrubbing.
+    expect(play.mock.contexts).not.toContain(second)
+
+    await waitFor(() => expect(play.mock.contexts).toContain(second), { timeout: 1_500 })
+  })
+
+  it('seeking during a crossfade stops the old deck and restores the active volume', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    localStorage.setItem('jesty-playback-settings', JSON.stringify({
+      normalizeLoudness: false,
+      crossfadeSeconds: 6,
+    }))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    mockPlaylist(songs)
+    vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
+      streamUrl: `/api/songs/${songId}/stream`,
+      expiresAt: '2026-12-02T15:00:00Z',
+    }))
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+    await openPlaylist('Evening mix', songs[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('Audio player').getAttribute('src')).toBe('/api/songs/song-1/stream'))
+    const decks = Array.from(document.querySelectorAll('audio'))
+    await waitFor(() => expect(decks.some((deck) =>
+      deck.getAttribute('src') === '/api/songs/song-2/stream')).toBe(true))
+    const first = decks.find((deck) => deck.getAttribute('src') === '/api/songs/song-1/stream')
+    const second = decks.find((deck) => deck.getAttribute('src') === '/api/songs/song-2/stream')
+    if (!first || !second) throw new Error('Decks were not prepared')
+    Object.defineProperty(first, 'duration', { configurable: true, value: 100 })
+    Object.defineProperty(first, 'paused', { configurable: true, value: false })
+    fireEvent.loadedMetadata(first)
+    first.currentTime = 97
+    fireEvent.timeUpdate(first)
+    await waitFor(() => expect(play.mock.contexts).toContain(second))
+    fireEvent.playing(second)
+    await waitFor(() => expect(screen.getByLabelText('Audio player')).toBe(second))
+    await waitFor(() => expect(second.volume).toBeGreaterThan(0))
+
+    Object.defineProperty(second, 'duration', { configurable: true, value: 100 })
+    Object.defineProperty(second, 'paused', { configurable: true, value: false })
+    fireEvent.loadedMetadata(second)
+    const seek = screen.getByRole('slider', { name: 'Playback position' })
+    fireEvent.change(seek, { target: { value: '12' } })
+    expect(second.currentTime).toBe(12)
+    expect(first.getAttribute('src')).toBeNull()
+    await waitFor(() => expect(second.volume).toBeCloseTo(1, 1))
+  })
+
   it('reuses the prepared next track and its ticket when skipping', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     localStorage.setItem('jesty-playback-settings', JSON.stringify({

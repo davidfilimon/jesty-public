@@ -110,8 +110,9 @@ describe('RadioDjSettingsCard', () => {
 
     const slider = screen.getByLabelText('Frequency') as HTMLInputElement
     expect(screen.getByText('Every 10 songs')).toBeTruthy()
+    expect(slider.min).toBe('1')
     fireEvent.change(slider, { target: { value: '15' } })
-    expect(screen.getByText('Every 3 songs')).toBeTruthy()
-    expect(readPlaybackSettings().radioDjEverySongs).toBe(3)
+    expect(screen.getByText('After every song')).toBeTruthy()
+    expect(readPlaybackSettings().radioDjEverySongs).toBe(1)
   })
 })

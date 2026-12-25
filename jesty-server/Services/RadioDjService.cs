@@ -672,7 +672,7 @@ public sealed partial class RadioDjService
                 text = Regex.Replace(
                     text,
                     Regex.Escape(from),
-                    to,
+                    _ => to,
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             }
         }
@@ -681,7 +681,7 @@ public sealed partial class RadioDjService
         text = FeatWordPattern().Replace(text, " featuring ");
         text = VersusPattern().Replace(text, " versus ");
         text = text.Replace("%", " percent", StringComparison.Ordinal);
-        text = text.Replace("$", " S", StringComparison.Ordinal);
+        text = ReplaceDollarSigns(text);
         text = text.Replace("#", " number ", StringComparison.Ordinal);
         text = DjAcronymPattern().Replace(text, "Dee Jay");
         text = FmAcronymPattern().Replace(text, "eff emm");
@@ -693,6 +693,32 @@ public sealed partial class RadioDjService
                 ? YearToWords(year)
                 : match.Value);
         return WhitespacePattern().Replace(text, " ").Trim();
+    }
+
+    private static string ReplaceDollarSigns(string text)
+    {
+        var withAmounts = DollarAmountPattern().Replace(
+            text,
+            match => $"{match.Groups["amount"].Value} dollars");
+        return DollarSignPattern().Replace(withAmounts, match =>
+        {
+            var index = match.Index;
+            var before = index > 0 ? withAmounts[index - 1] : '\0';
+            var after = index + 1 < withAmounts.Length ? withAmounts[index + 1] : '\0';
+            // Stylised names such as A$AP or Ke$ha keep the dollar inside the
+            // word; a standalone currency symbol is read out as a word.
+            if (char.IsLetter(before))
+            {
+                return char.IsUpper(before) ? "S" : "s";
+            }
+
+            if (char.IsLetter(after))
+            {
+                return "S";
+            }
+
+            return " dollars ";
+        });
     }
 
     private static string YearToWords(int year)
@@ -1309,8 +1335,16 @@ public sealed partial class RadioDjService
     [GeneratedRegex(@"\bTV\b", RegexOptions.IgnoreCase)]
     private static partial Regex TvAcronymPattern();
 
-    [GeneratedRegex(@"\bAM\b", RegexOptions.IgnoreCase)]
+    // Case-sensitive on purpose: lowercase "am" is a common English verb and
+    // must not turn into "ay emm" in normal DJ sentences.
+    [GeneratedRegex(@"\bAM\b")]
     private static partial Regex AmAcronymPattern();
+
+    [GeneratedRegex(@"\$(?<amount>\d[\d,]*(?:\.\d+)?)")]
+    private static partial Regex DollarAmountPattern();
+
+    [GeneratedRegex(@"\$")]
+    private static partial Regex DollarSignPattern();
 
     [GeneratedRegex(@"\b24/7\b", RegexOptions.IgnoreCase)]
     private static partial Regex TwentyFourSevenPattern();

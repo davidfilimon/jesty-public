@@ -13,7 +13,7 @@ interface RadioDjSettingsCardProps {
   withAccessToken: WithAccessToken
 }
 
-const MIN_EVERY_SONGS = 3
+const MIN_EVERY_SONGS = 1
 const MAX_EVERY_SONGS = 15
 
 /**
@@ -186,7 +186,9 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
           <div className="playback-settings__label-row">
             <label htmlFor="radio-dj-frequency">Frequency</label>
             <span className="playback-settings__value">
-              Every {settings.radioDjEverySongs} songs
+              {settings.radioDjEverySongs <= 1
+                ? 'After every song'
+                : `Every ${settings.radioDjEverySongs} songs`}
             </span>
           </div>
           <input
@@ -205,7 +207,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
           />
           <div className="playback-settings__scale" aria-hidden="true">
             <span>Rare ({MAX_EVERY_SONGS} songs)</span>
-            <span>Frequent ({MIN_EVERY_SONGS} songs)</span>
+            <span>Every song</span>
           </div>
         </div>
       )}

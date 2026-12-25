@@ -55,7 +55,7 @@ internal static class RadioDjAudioMaster
             {
                 FileName = executable,
                 RedirectStandardError = true,
-                RedirectStandardOutput = true,
+                RedirectStandardOutput = false,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };

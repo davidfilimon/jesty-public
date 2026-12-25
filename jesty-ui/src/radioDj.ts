@@ -25,9 +25,12 @@ export function nextRadioDjInterval(): number {
 export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   const safeVolume = Math.min(1, Math.max(0.2, options.volume))
   let finished = false
+  let stopping = false
   let audio: HTMLAudioElement | null = null
   let audioCtx: AudioContext | null = null
+  let outputGain: GainNode | null = null
   let safetyTimer: number | null = null
+  let stopTimer: number | null = null
 
   const finish = () => {
     if (finished) return
@@ -35,6 +38,10 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     if (safetyTimer !== null) {
       window.clearTimeout(safetyTimer)
       safetyTimer = null
+    }
+    if (stopTimer !== null) {
+      window.clearTimeout(stopTimer)
+      stopTimer = null
     }
     if (audio) {
       audio.onended = null
@@ -51,6 +58,7 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
       void audioCtx.close().catch(() => undefined)
       audioCtx = null
     }
+    outputGain = null
     options.onDone()
   }
 
@@ -98,14 +106,19 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
       const voiceGain = ctx.createGain()
       voiceGain.gain.value = 1.15
 
+      const master = ctx.createGain()
+      master.gain.value = 1
+
       source.connect(highPass)
       highPass.connect(warmth)
       warmth.connect(presence)
       presence.connect(deEsser)
       deEsser.connect(compressor)
       compressor.connect(voiceGain)
-      voiceGain.connect(ctx.destination)
+      voiceGain.connect(master)
+      master.connect(ctx.destination)
       audioCtx = ctx
+      outputGain = master
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => undefined)
       }
@@ -118,5 +131,28 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   element.onerror = finish
   void element.play().catch(finish)
 
-  return { stop: finish }
+  // Interrupting the voice on a seek or track skip needs a short ramp: pausing
+  // and closing the Web Audio context mid-waveform produced an audible click.
+  const stop = () => {
+    if (finished || stopping) return
+    if (!audio || audio.paused || audio.ended || !audioCtx || !outputGain) {
+      finish()
+      return
+    }
+    stopping = true
+    const ctx = audioCtx
+    const gain = outputGain
+    try {
+      const now = ctx.currentTime
+      gain.gain.cancelScheduledValues(now)
+      gain.gain.setValueAtTime(gain.gain.value, now)
+      gain.gain.linearRampToValueAtTime(0, now + 0.09)
+      stopTimer = window.setTimeout(finish, 110)
+    } catch {
+      stopping = false
+      finish()
+    }
+  }
+
+  return { stop }
 }

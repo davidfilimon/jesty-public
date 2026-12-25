@@ -36,6 +36,24 @@ public sealed class RadioDjServiceTests
     }
 
     [Fact]
+    public void TtsInputKeepsLowercaseAmAndHandlesDollarNames()
+    {
+        Assert.Equal("I am loving this track", RadioDjService.PrepareTtsInput("I am loving this track"));
+        Assert.Equal("ay emm radio", RadioDjService.PrepareTtsInput("AM radio"));
+        Assert.Equal(
+            "ASAP Rocky and Kesha spent 100 dollars on Sign albums",
+            RadioDjService.PrepareTtsInput("A$AP Rocky and Ke$ha spent $100 on $ign albums"));
+    }
+
+    [Fact]
+    public void PronunciationReplacementTreatsDollarAsLiteralText()
+    {
+        var pronunciations = new[] { new KeyValuePair<string, string>("Daft Punk", "$$") };
+        var prepared = RadioDjService.PrepareTtsInput("Daft Punk tonight", pronunciations);
+        Assert.Equal("dollars dollars tonight", prepared);
+    }
+
+    [Fact]
     public async Task ReturnsSilentEmptyIntroWhenNoTtsBackendConfigured()
     {
         await using var database = CreateDatabase();

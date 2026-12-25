@@ -9,7 +9,7 @@ export interface PlaybackSettings {
   discordRichPresence: boolean
   /** Spoken FM radio host intros between queued songs. */
   radioDjEnabled: boolean
-  /** How many songs between Radio DJ breaks (3 = frequent, 15 = rare). */
+  /** How many songs between Radio DJ breaks (1 = every song, 15 = rare). */
   radioDjEverySongs: number
 }
 
@@ -31,7 +31,7 @@ const normalize = (value: unknown): PlaybackSettings => {
     ? Math.max(0, Math.min(12, raw.crossfadeSeconds))
     : defaultPlaybackSettings.crossfadeSeconds
   const everySongs = typeof raw.radioDjEverySongs === 'number' && Number.isFinite(raw.radioDjEverySongs)
-    ? Math.max(3, Math.min(15, Math.round(raw.radioDjEverySongs)))
+    ? Math.max(1, Math.min(15, Math.round(raw.radioDjEverySongs)))
     : defaultPlaybackSettings.radioDjEverySongs
   return {
     normalizeLoudness: typeof raw.normalizeLoudness === 'boolean'

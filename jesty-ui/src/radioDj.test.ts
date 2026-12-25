@@ -1,0 +1,124 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { playRadioDjClip } from './radioDj'
+
+interface FakeGainParam {
+  value: number
+  cancelScheduledValues: (time: number) => void
+  setValueAtTime: (value: number, time: number) => void
+  linearRampToValueAtTime: (value: number, time: number) => void
+}
+
+class FakeAudioElement {
+  static instances: FakeAudioElement[] = []
+  src: string
+  volume = 1
+  paused = false
+  ended = false
+  onended: (() => void) | null = null
+  onerror: (() => void) | null = null
+  pause = vi.fn()
+  removeAttribute = vi.fn()
+  play = vi.fn(() => Promise.resolve())
+
+  constructor(src = '') {
+    this.src = src
+    FakeAudioElement.instances.push(this)
+  }
+}
+
+const gainParams: FakeGainParam[] = []
+
+class FakeAudioContext {
+  state = 'running'
+  currentTime = 0
+  destination = {}
+  close = vi.fn(() => Promise.resolve())
+  resume = vi.fn(() => Promise.resolve())
+  createMediaElementSource = vi.fn(() => ({ connect: vi.fn() }))
+  createBiquadFilter = vi.fn(() => ({
+    type: '',
+    frequency: { value: 0 },
+    Q: { value: 0 },
+    gain: { value: 0 },
+    connect: vi.fn(),
+  }))
+  createDynamicsCompressor = vi.fn(() => ({
+    threshold: { value: 0 },
+    ratio: { value: 0 },
+    attack: { value: 0 },
+    release: { value: 0 },
+    connect: vi.fn(),
+  }))
+  createGain = vi.fn(() => {
+    const param: FakeGainParam = {
+      value: 1,
+      cancelScheduledValues: vi.fn(),
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+    }
+    gainParams.push(param)
+    return { gain: param, connect: vi.fn() }
+  })
+}
+
+describe('playRadioDjClip', () => {
+  const originalAudio = window.Audio
+  const originalAudioContext = window.AudioContext
+
+  beforeEach(() => {
+    FakeAudioElement.instances = []
+    gainParams.length = 0
+    Object.defineProperty(window, 'Audio', {
+      configurable: true,
+      value: FakeAudioElement,
+    })
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: FakeAudioContext,
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    Object.defineProperty(window, 'Audio', { configurable: true, value: originalAudio })
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: originalAudioContext,
+    })
+  })
+
+  it('ramps the voice down briefly before stopping and reports done once', () => {
+    vi.useFakeTimers()
+    const onDone = vi.fn()
+    const playback = playRadioDjClip({
+      blobUrl: 'blob:voice',
+      volume: 0.8,
+      onDone,
+    })
+    const master = gainParams[1]
+    if (!master) throw new Error('Master gain node was not created')
+
+    playback.stop()
+    playback.stop()
+    expect(onDone).not.toHaveBeenCalled()
+    expect(master.cancelScheduledValues).toHaveBeenCalled()
+    expect(master.linearRampToValueAtTime).toHaveBeenCalledWith(0, 0.09)
+
+    vi.advanceTimersByTime(109)
+    expect(onDone).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(FakeAudioElement.instances[0]!.pause).toHaveBeenCalled()
+  })
+
+  it('reports done immediately at the natural end of the clip', () => {
+    const onDone = vi.fn()
+    playRadioDjClip({
+      blobUrl: 'blob:voice',
+      volume: 0.8,
+      onDone,
+    })
+    FakeAudioElement.instances[0]!.onended?.()
+    expect(onDone).toHaveBeenCalledTimes(1)
+  })
+})

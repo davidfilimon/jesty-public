@@ -2089,6 +2089,9 @@ function LibraryScreen({
   const retiringDeckRef = useRef<HTMLAudioElement | null>(null)
   const crossfadeTriggeredRevisionRef = useRef(-1)
   const crossfadeTimerRef = useRef<number | null>(null)
+  // Seeking inside the crossfade window must not start and cancel the next
+  // track on every slider step; wait until the drag settles.
+  const crossfadeSeekGuardUntilRef = useRef(0)
   const playbackRevisionRef = useRef(0)
   const queueRef = useRef<Song[]>([])
   const queueIndexRef = useRef(-1)
@@ -2472,6 +2475,7 @@ function LibraryScreen({
   const manualSkipStreakRef = useRef(0)
   const lastManualSkipAtRef = useRef(0)
   const previousDjSongIdRef = useRef<string | null>(null)
+  const transitionHandledSongIdRef = useRef<string | null>(null)
   const djEligibleTransitionRef = useRef<string | null>(null)
   const djPrefetchKeyRef = useRef('')
   const djPrefetchRetryKeyRef = useRef('')
@@ -2557,6 +2561,7 @@ function LibraryScreen({
     durationMs: number,
     onDone?: () => void,
   ) => {
+    const previous = volumeFadeRef.current
     stopVolumeFade()
     const safeDuration = Math.max(0, durationMs)
     const apply = (progress: number) => {
@@ -2566,6 +2571,7 @@ function LibraryScreen({
     }
     if (safeDuration <= 0) {
       apply(1)
+      previous?.onDone?.()
       onDone?.()
       return
     }
@@ -2578,6 +2584,9 @@ function LibraryScreen({
       onDone,
     }
     volumeFadeRef.current = fade
+    // A superseded crossfade still owns the outgoing deck's cleanup; without
+    // running it the old deck could keep playing under the new one.
+    previous?.onDone?.()
     const tick = () => {
       if (volumeFadeRef.current !== fade) return
       const progress = Math.min(1, (performance.now() - fade.startedAt) / fade.durationMs)
@@ -2589,6 +2598,41 @@ function LibraryScreen({
       if (volumeFadeRef.current === fade) finalizeVolumeFade(fade, true)
     }, safeDuration + 60)
   }, [finalizeVolumeFade, stopVolumeFade])
+
+  // Retarget an in-flight fade for this deck instead of cancelling it. A
+  // crossfade fade also fades the outgoing deck out and stops it when done, so
+  // replacing it would leave two tracks audible at once.
+  const retargetActiveFade = (audio: HTMLAudioElement, target: number) => {
+    const fade = volumeFadeRef.current
+    if (!fade) return false
+    let matched = false
+    for (const step of fade.steps) {
+      if (step.audio === audio && step.to > 0) {
+        step.to = target
+        matched = true
+      }
+    }
+    return matched
+  }
+
+  const restoreDeckVolume = (deck: HTMLAudioElement, durationMs: number) => {
+    const target = djDuckingRef.current
+      ? clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
+      : targetVolumeRef.current
+    if (retargetActiveFade(deck, target)) return
+    if (Math.abs(deck.volume - target) < 0.01) {
+      deck.volume = target
+      return
+    }
+    if (!deck.paused) {
+      startVolumeFade(
+        [{ audio: deck, from: deck.volume, to: target, curve: 'sine' }],
+        durationMs,
+      )
+    } else {
+      deck.volume = target
+    }
+  }
 
   useEffect(() => {
     const settle = () => {
@@ -3620,14 +3664,18 @@ function LibraryScreen({
     if (crossfadeTriggeredRevisionRef.current === playbackRevisionRef.current) return
     if (!Number.isFinite(audio.duration) || audio.duration <= 0) return
     const delay = (audio.duration - audio.currentTime - seconds) * 1000
+    const guard = Math.max(0, crossfadeSeekGuardUntilRef.current - Date.now())
     crossfadeTimerRef.current = window.setTimeout(() => {
       crossfadeTimerRef.current = null
       maybeStartCrossfade()
-    }, Math.max(0, delay))
+    }, Math.max(0, delay, guard > 0 ? guard + 10 : 0))
   }
 
   function maybeStartCrossfade() {
     if (!crossfadeEnabledRef.current) return
+    // A manual seek may still be settling; scheduleCrossfadeCheck tries again
+    // once the guard expires instead of starting the next track mid-drag.
+    if (Date.now() < crossfadeSeekGuardUntilRef.current) return
     const seconds = crossfadeSecondsRef.current
     const audio = activeDeck()
     if (seconds <= 0 || !audio || audio.paused || audio.ended) return
@@ -3689,6 +3737,7 @@ function LibraryScreen({
     audioSongRef.current = prepared.song.id
     manualSkipStreakRef.current = 0
     songsSinceDjRef.current += 1
+    transitionHandledSongIdRef.current = prepared.song.id
     djEligibleTransitionRef.current = prepared.song.id
     const djReadyForIncoming = radioDjEnabledRef.current
       && preparedDjRef.current?.forSongId === prepared.song.id
@@ -3749,14 +3798,7 @@ function LibraryScreen({
     activePlayback?.stop()
     if (restoreVolume && wasDucking) {
       const deck = activeDeck()
-      if (deck && !deck.paused) {
-        startVolumeFade(
-          [{ audio: deck, from: deck.volume, to: targetVolumeRef.current, curve: 'sine' }],
-          500,
-        )
-      } else if (deck) {
-        deck.volume = targetVolumeRef.current
-      }
+      if (deck) restoreDeckVolume(deck, 500)
     }
   }
 
@@ -3766,8 +3808,12 @@ function LibraryScreen({
     durationSeconds: number,
   ) {
     if (!radioDjEnabledRef.current || isRadioRef.current || partyFollowing) return
-    // Do not burn TTS requests while the listener is skipping through tracks.
-    if (manualSkipStreakRef.current >= 3) return
+    // Do not burn TTS requests while the listener is skipping through tracks,
+    // but let the host come back once the listener settles on one track.
+    if (manualSkipStreakRef.current >= 3) {
+      if (Date.now() - lastManualSkipAtRef.current < 6_000) return
+      manualSkipStreakRef.current = 0
+    }
     const current = queueRef.current[queueIndexRef.current]
     const nextSong = queueRef.current[queueIndexRef.current + 1]
     if (!current || !nextSong) return
@@ -3859,12 +3905,12 @@ function LibraryScreen({
         djDuckingRef.current = false
         setDjBanner(null)
         const currentDeck = activeDeck()
-        if (currentDeck && !currentDeck.paused && audioSongRef.current === songId) {
-          startVolumeFade(
-            [{ audio: currentDeck, from: currentDeck.volume, to: targetVolumeRef.current, curve: 'sine' }],
-            900,
-          )
-        } else if (currentDeck) {
+        if (!currentDeck) return
+        if (audioSongRef.current === songId) {
+          // If the music is still fading in from a crossfade, just retarget
+          // that fade; replacing it would drop the outgoing deck's cleanup.
+          restoreDeckVolume(currentDeck, 900)
+        } else {
           currentDeck.volume = targetVolumeRef.current
         }
       },
@@ -3875,16 +3921,24 @@ function LibraryScreen({
   function seekActiveAudio(time: number) {
     const audio = activeDeck()
     if (!audio || !Number.isFinite(time)) return
-    // Seeking cancels a fade or crossfade in either direction and restores the
-    // active deck's level, so the track never keeps playing silent after a jump.
+    const wasDucking = djDuckingRef.current
+    const wasCrossfading = Boolean(crossfadePendingRef.current || retiringDeckRef.current)
+    // Seeking cancels a fade, DJ break, or crossfade in either direction. The
+    // active track is restored smoothly instead of jumping straight to full
+    // volume, which used to be audible as a click when scrubbing.
     stopActiveDj(false)
-    stopVolumeFade(true)
     clearCrossfadeTimer()
     cancelPendingCrossfade()
     releaseRetiredDeck()
+    if (wasDucking || wasCrossfading) {
+      stopVolumeFade()
+      restoreDeckVolume(audio, 160)
+    }
+    crossfadeSeekGuardUntilRef.current = Date.now() + 350
     crossfadeTriggeredRevisionRef.current = -1
-    audio.currentTime = Math.max(0, time)
-    updateTimeline(audio.currentTime)
+    const targetTime = Math.max(0, time)
+    audio.currentTime = targetTime
+    updateTimeline(targetTime)
     scheduleCrossfadeCheck()
     if (partyIsHost) setPartySeekRevision((value) => value + 1)
   }
@@ -3911,7 +3965,9 @@ function LibraryScreen({
     if (partySession.party && !partySession.isHost) return
     manualSkipStreakRef.current = 0
     songsSinceDjRef.current += 1
-    djEligibleTransitionRef.current = queueRef.current[queueIndexRef.current + 1]?.id ?? null
+    const nextId = queueRef.current[queueIndexRef.current + 1]?.id ?? null
+    transitionHandledSongIdRef.current = nextId
+    djEligibleTransitionRef.current = nextId
     onPlayNext()
   }
 
@@ -4020,9 +4076,10 @@ function LibraryScreen({
       // Jumping back before the fade window cancels an in-flight crossfade and
       // restores the active deck's volume instead of leaving the track silent.
       if (crossfadePendingRef.current || retiringDeckRef.current) {
-        stopVolumeFade(true)
+        stopVolumeFade()
         cancelPendingCrossfade()
         releaseRetiredDeck()
+        restoreDeckVolume(audio, 160)
       }
       crossfadeTriggeredRevisionRef.current = -1
     }
@@ -4514,14 +4571,28 @@ function LibraryScreen({
     const nextId = currentSong?.id ?? null
     const prevId = previousDjSongIdRef.current
     previousDjSongIdRef.current = nextId
-    if (prevId && nextId && prevId !== nextId && djEligibleTransitionRef.current !== nextId) {
+    const handledTransition = transitionHandledSongIdRef.current === nextId
+    transitionHandledSongIdRef.current = null
+    if (
+      prevId
+      && nextId
+      && prevId !== nextId
+      && !handledTransition
+      && djEligibleTransitionRef.current !== nextId
+    ) {
       const now = Date.now()
       manualSkipStreakRef.current = now - lastManualSkipAtRef.current <= 120_000
         ? manualSkipStreakRef.current + 1
         : 1
       lastManualSkipAtRef.current = now
+      // A manual skip still advances the Radio DJ cadence. If an intro was
+      // already prepared for the track the listener skipped to, play it now
+      // instead of silently discarding it.
+      songsSinceDjRef.current += 1
       if (manualSkipStreakRef.current >= 3) {
         clearPreparedDj()
+      } else if (preparedDjRef.current?.forSongId === nextId) {
+        djEligibleTransitionRef.current = nextId
       }
     }
     if (activeDjSongIdRef.current && nextId !== activeDjSongIdRef.current) {
@@ -6800,7 +6871,6 @@ function LibraryScreen({
               className="radio-dj-live"
               type="button"
               aria-label="Mute Radio DJ"
-              title={djBanner.script}
               onClick={() => stopActiveDj(true)}
             >
               <span className="radio-dj-live__dot" aria-hidden="true" />

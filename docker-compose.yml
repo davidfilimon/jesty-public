@@ -55,9 +55,10 @@ services:
       # (e.g. 172.18.0.1) when running behind Caddy or Nginx on the host so rate
       # limiting and request logs see real client IPs.
       ForwardedHeaders__KnownProxies__0: ${JESTY_TRUSTED_PROXY:-}
-      # Optional AI Radio DJ (Kokoro-FastAPI TTS + optional Ollama LLM).
-      # Leave blank to keep disabled or use docker-compose.radio-dj.yml.
+      # Optional AI Radio DJ (Gemini TTS API key can also be set in Admin -> Server).
       RadioDj__StationName: ${RADIO_DJ_STATION_NAME:-Jesty FM}
+      RadioDj__GeminiApiKey: ${RADIO_DJ_GEMINI_API_KEY:-}
+      RadioDj__GeminiModel: ${RADIO_DJ_GEMINI_MODEL:-gemini-2.5-flash-preview-tts}
       RadioDj__TtsUrl: ${RADIO_DJ_TTS_URL:-}
       RadioDj__TtsModel: ${RADIO_DJ_TTS_MODEL:-kokoro}
       RadioDj__TtsApiKey: ${RADIO_DJ_TTS_API_KEY:-}

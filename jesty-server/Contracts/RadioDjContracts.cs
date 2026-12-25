@@ -10,10 +10,29 @@ public sealed record RadioDjVoiceProfile(
 
 /// <summary>Server capabilities and available voices for the AI Radio DJ.</summary>
 public sealed record RadioDjStatusResponse(
+    bool Enabled,
+    string? Provider,
     bool TtsConfigured,
     bool LlmConfigured,
     string StationName,
     IReadOnlyList<RadioDjVoiceProfile> Voices);
+
+/// <summary>Admin-facing Radio DJ configuration (never returns the raw API key).</summary>
+public sealed record AdminRadioDjSettingsResponse(
+    bool Enabled,
+    bool GeminiConfigured,
+    string GeminiModel,
+    string StationName,
+    bool LocalTtsConfigured,
+    bool LlmConfigured);
+
+/// <summary>Admin update payload for server-wide Radio DJ settings.</summary>
+public sealed record AdminRadioDjSettingsUpdate(
+    bool? Enabled,
+    string? GeminiApiKey,
+    bool ClearGeminiApiKey,
+    string? GeminiModel,
+    string? StationName);
 
 /// <summary>Request to generate a spoken DJ transition into the next queued track.</summary>
 public sealed record RadioDjIntroRequest(

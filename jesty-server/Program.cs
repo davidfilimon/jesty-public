@@ -4165,6 +4165,24 @@ app.MapGet("/api/radio-dj/status", (RadioDjService radioDj) =>
     Results.Ok(radioDj.GetStatus()))
     .RequireAuthorization("UserAccess");
 
+app.MapGet("/api/admin/radio-dj", (RadioDjService radioDj) =>
+    Results.Ok(radioDj.GetAdminSettings()))
+    .RequireAuthorization("Admin");
+
+app.MapPut("/api/admin/radio-dj", (
+    AdminRadioDjSettingsUpdate request,
+    RadioDjService radioDj) =>
+{
+    try
+    {
+        return Results.Ok(radioDj.UpdateAdminSettings(request));
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+}).RequireAuthorization("Admin");
+
 app.MapPost("/api/radio-dj/intro", async (
     RadioDjIntroRequest request,
     ClaimsPrincipal user,

@@ -193,6 +193,134 @@ public sealed class RadioDjServiceTests
         Assert.NotEmpty(preview.Script);
     }
 
+    [Fact]
+    public async Task SynthesizesGeminiPcmToWavAndSilentlyPausesOnQuotaLimit()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "Billie Jean",
+            Artist = "Michael Jackson",
+            Album = "Thriller",
+            Year = 1982,
+            FilePath = "/music/Thriller/Billie Jean.m4a",
+            Format = "m4a",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Songs.Add(song);
+        await database.SaveChangesAsync();
+
+        var callCount = 0;
+        string? capturedApiKey = null;
+        string? capturedVoice = null;
+        var pcmBytes = new byte[480];
+
+        var handler = new StubHttpMessageHandler(async request =>
+        {
+            callCount++;
+            if (request.Headers.TryGetValues("x-goog-api-key", out var keys))
+            {
+                capturedApiKey = keys.FirstOrDefault();
+            }
+
+            if (callCount == 1)
+            {
+                var body = await request.Content!.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(body);
+                capturedVoice = doc.RootElement
+                    .GetProperty("generationConfig")
+                    .GetProperty("speechConfig")
+                    .GetProperty("voiceConfig")
+                    .GetProperty("prebuiltVoiceConfig")
+                    .GetProperty("voiceName")
+                    .GetString();
+
+                var payload = JsonSerializer.Serialize(new
+                {
+                    candidates = new[]
+                    {
+                        new
+                        {
+                            content = new
+                            {
+                                parts = new[]
+                                {
+                                    new
+                                    {
+                                        inlineData = new
+                                        {
+                                            mimeType = "audio/L16;codec=pcm;rate=24000",
+                                            data = Convert.ToBase64String(pcmBytes)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                Content = new StringContent("{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"PerDay quota exceeded\"}}", Encoding.UTF8, "application/json")
+            };
+        });
+
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:GeminiApiKey"] = "test-gemini-key"
+            },
+            handler);
+
+        var status = service.GetStatus();
+        Assert.Equal("gemini", status.Provider);
+        Assert.True(status.TtsConfigured);
+
+        var first = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, "classic", 20),
+            database,
+            CancellationToken.None);
+
+        Assert.NotNull(first);
+        Assert.True(first.HasAudio);
+        Assert.Equal("test-gemini-key", capturedApiKey);
+        Assert.Equal("Aoede", capturedVoice);
+        Assert.True(service.TryGetClip(userId, first.ClipId!.Value, out var wavBytes, out var contentType));
+        Assert.Equal("audio/wav", contentType);
+        Assert.Equal("RIFF", Encoding.ASCII.GetString(wavBytes, 0, 4));
+        Assert.Equal("WAVE", Encoding.ASCII.GetString(wavBytes, 8, 4));
+        Assert.Equal(44 + pcmBytes.Length, wavBytes.Length);
+
+        // Second call hits 429 and returns HasAudio = false silently.
+        var second = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, "classic", 20),
+            database,
+            CancellationToken.None);
+        Assert.NotNull(second);
+        Assert.False(second.HasAudio);
+        Assert.Equal(2, callCount);
+
+        // Third call during cooldown skips hitting Gemini altogether.
+        var third = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, "classic", 20),
+            database,
+            CancellationToken.None);
+        Assert.NotNull(third);
+        Assert.False(third.HasAudio);
+        Assert.Equal(2, callCount);
+    }
+
     private static RadioDjService CreateService(
         IDictionary<string, string?> values,
         HttpMessageHandler? handler = null)

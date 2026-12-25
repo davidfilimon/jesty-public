@@ -2213,10 +2213,29 @@ export interface RadioDjVoiceProfile {
 }
 
 export interface RadioDjStatus {
+  enabled: boolean
+  provider: string | null
   ttsConfigured: boolean
   llmConfigured: boolean
   stationName: string
   voices: RadioDjVoiceProfile[]
+}
+
+export interface AdminRadioDjSettings {
+  enabled: boolean
+  geminiConfigured: boolean
+  geminiModel: string
+  stationName: string
+  localTtsConfigured: boolean
+  llmConfigured: boolean
+}
+
+export interface AdminRadioDjSettingsUpdate {
+  enabled?: boolean
+  geminiApiKey?: string
+  clearGeminiApiKey?: boolean
+  geminiModel?: string
+  stationName?: string
 }
 
 export interface RadioDjIntroResponse {
@@ -2231,6 +2250,17 @@ export interface RadioDjIntroResponse {
 
 export function getRadioDjStatus(accessToken: string): Promise<RadioDjStatus> {
   return request('/api/radio-dj/status', authorizedRequest(accessToken))
+}
+
+export function getAdminRadioDjSettings(accessToken: string): Promise<AdminRadioDjSettings> {
+  return request('/api/admin/radio-dj', authorizedRequest(accessToken))
+}
+
+export function updateAdminRadioDjSettings(
+  accessToken: string,
+  input: AdminRadioDjSettingsUpdate,
+): Promise<AdminRadioDjSettings> {
+  return request('/api/admin/radio-dj', jsonRequest('PUT', input, accessToken))
 }
 
 export function generateRadioDjIntro(

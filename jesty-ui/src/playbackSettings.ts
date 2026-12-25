@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 
-export type RadioDjVoiceId = 'classic' | 'street' | 'midnight' | 'chaotic'
-
 export interface PlaybackSettings {
   /** Apply the ReplayGain-style gain from the analysed loudness. */
   normalizeLoudness: boolean
@@ -11,23 +9,16 @@ export interface PlaybackSettings {
   discordRichPresence: boolean
   /** Spoken FM radio host intros between queued songs. */
   radioDjEnabled: boolean
-  /** Selected DJ persona / voice profile. */
-  radioDjVoice: RadioDjVoiceId
-  /** Speak once every N natural song transitions (1 = every song, 6 = rare). */
-  radioDjEverySongs: number
 }
 
 const settingsKey = 'jesty-playback-settings'
 const settingsEvent = 'jesty-playback-settings'
-const validVoices: readonly RadioDjVoiceId[] = ['classic', 'street', 'midnight', 'chaotic']
 
 export const defaultPlaybackSettings: PlaybackSettings = {
   normalizeLoudness: true,
   crossfadeSeconds: 0,
   discordRichPresence: true,
   radioDjEnabled: false,
-  radioDjVoice: 'classic',
-  radioDjEverySongs: 3,
 }
 
 const normalize = (value: unknown): PlaybackSettings => {
@@ -36,12 +27,6 @@ const normalize = (value: unknown): PlaybackSettings => {
   const crossfade = typeof raw.crossfadeSeconds === 'number' && Number.isFinite(raw.crossfadeSeconds)
     ? Math.max(0, Math.min(12, raw.crossfadeSeconds))
     : defaultPlaybackSettings.crossfadeSeconds
-  const everySongs = typeof raw.radioDjEverySongs === 'number' && Number.isFinite(raw.radioDjEverySongs)
-    ? Math.max(1, Math.min(6, Math.round(raw.radioDjEverySongs)))
-    : defaultPlaybackSettings.radioDjEverySongs
-  const voice = typeof raw.radioDjVoice === 'string' && (validVoices as readonly string[]).includes(raw.radioDjVoice)
-    ? (raw.radioDjVoice as RadioDjVoiceId)
-    : defaultPlaybackSettings.radioDjVoice
   return {
     normalizeLoudness: typeof raw.normalizeLoudness === 'boolean'
       ? raw.normalizeLoudness
@@ -53,8 +38,6 @@ const normalize = (value: unknown): PlaybackSettings => {
     radioDjEnabled: typeof raw.radioDjEnabled === 'boolean'
       ? raw.radioDjEnabled
       : defaultPlaybackSettings.radioDjEnabled,
-    radioDjVoice: voice,
-    radioDjEverySongs: everySongs,
   }
 }
 

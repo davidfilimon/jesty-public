@@ -15,6 +15,7 @@ import { SessionsCard } from './SessionsCard'
 import { ScrobblingCard } from './ScrobblingCard'
 import { PlaybackSettingsCard } from './PlaybackSettingsCard'
 import { RadioDjSettingsCard } from './RadioDjSettingsCard'
+import { AdminRadioDjCard } from './AdminRadioDjCard'
 import { EqualizerCard } from './EqualizerCard'
 import { KeybindSettingsCard } from './KeybindSettingsCard'
 import { TasteProfileCard } from './TasteProfileCard'
@@ -458,6 +459,7 @@ export function ProfilePage({
                   withAccessToken={withAccessToken}
                   onUpdateRunning={onUpdateRunning}
                 />
+                <AdminRadioDjCard withAccessToken={withAccessToken} />
                 <ServerSyncCard withAccessToken={withAccessToken} />
                 <ConnectDeviceCard
                   withAccessToken={withAccessToken}

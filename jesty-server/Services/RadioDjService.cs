@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
@@ -14,16 +16,20 @@ namespace Jesty.Music.Api.Services;
 /// <summary>
 /// Generates short FM radio host transitions between queued tracks using
 /// library metadata, listening history, an optional OpenAI-compatible LLM, and
-/// an optional OpenAI-compatible TTS backend (such as Kokoro-FastAPI).
+/// either Google Gemini TTS (with acting style directions) or an
+/// OpenAI-compatible TTS backend (such as Kokoro-FastAPI).
 /// </summary>
 public sealed partial class RadioDjService
 {
     public const string TtsHttpClientName = "radio-dj-tts";
     public const string LlmHttpClientName = "radio-dj-llm";
+    public const string DefaultGeminiModel = "gemini-2.5-flash-preview-tts";
     private const int MaxCachedClips = 48;
-    private const int MaxTtsAudioBytes = 2 * 1024 * 1024;
-    private const int MaxScriptLength = 260;
+    private const int MaxTtsAudioBytes = 4 * 1024 * 1024;
+    private const int MaxScriptLength = 460;
     private static readonly TimeSpan ClipTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan TransientQuotaCooldown = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DailyQuotaCooldown = TimeSpan.FromMinutes(60);
 
     private static readonly IReadOnlyList<VoiceDefinition> VoiceDefinitions =
     [
@@ -35,6 +41,8 @@ public sealed partial class RadioDjService
             SampleLine: "Oh, turn this one right up! You're listening to Jesty FM, and we've got a huge tune coming up next!",
             DefaultKokoroVoice: "bf_emma",
             DefaultOpenAiVoice: "shimmer",
+            DefaultGeminiVoice: "Aoede",
+            GeminiStylePrompt: "Speak with bright, smiling, upbeat British pop FM radio presenter energy, playful and natural, talking over a song intro:",
             Speed: 1.07,
             SystemPrompt:
                 "You are a lively, bubbly, witty British female pop radio presenter on a hit FM station. " +
@@ -47,6 +55,8 @@ public sealed partial class RadioDjService
             SampleLine: "Don't touch that dial — we are keeping the energy high right here on Jesty FM!",
             DefaultKokoroVoice: "af_heart",
             DefaultOpenAiVoice: "nova",
+            DefaultGeminiVoice: "Zephyr",
+            GeminiStylePrompt: "Speak like an enthusiastic, vibrant hit-radio FM DJ with crisp pacing, warm smile, and natural conversational flow:",
             Speed: 1.06,
             SystemPrompt:
                 "You are a bright, super expressive, charismatic female FM radio host. " +
@@ -59,6 +69,8 @@ public sealed partial class RadioDjService
             SampleLine: "City lights flying by — settle in, this next track is pure gold on Jesty FM.",
             DefaultKokoroVoice: "af_bella",
             DefaultOpenAiVoice: "alloy",
+            DefaultGeminiVoice: "Leda",
+            GeminiStylePrompt: "Speak like a warm, stylish, charming late-night FM radio host — relaxed, expressive, and inviting:",
             Speed: 1.03,
             SystemPrompt:
                 "You are a warm, charming, stylish evening FM radio host with effortless charm and gentle energy. " +
@@ -71,6 +83,8 @@ public sealed partial class RadioDjService
             SampleLine: "Alright, hands on the wheel — your queue just threw a curveball and honestly, I'm here for it!",
             DefaultKokoroVoice: "am_puck",
             DefaultOpenAiVoice: "echo",
+            DefaultGeminiVoice: "Puck",
+            GeminiStylePrompt: "Speak like a quick-witted, energetic drive-time FM radio DJ with playful humor and punchy comedic timing:",
             Speed: 1.08,
             SystemPrompt:
                 "You are an upbeat, cheeky, quick-witted male drive-time FM radio DJ with playful humor and lively pacing. " +
@@ -83,24 +97,36 @@ public sealed partial class RadioDjService
     private readonly IConfiguration configuration;
     private readonly IHttpClientFactory httpClientFactory;
     private readonly ILogger<RadioDjService> logger;
+    private readonly SetupService? setupService;
     private readonly ConcurrentDictionary<Guid, CachedClip> clips = new();
+    private readonly ConcurrentDictionary<string, CachedPreview> previewCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<Guid, Queue<int>> recentTemplatesByUser = new();
+    private long geminiPausedUntilUtcTicks;
 
     public RadioDjService(
         IConfiguration configuration,
         IHttpClientFactory httpClientFactory,
-        ILogger<RadioDjService> logger)
+        ILogger<RadioDjService> logger,
+        SetupService? setupService = null)
     {
         this.configuration = configuration;
         this.httpClientFactory = httpClientFactory;
         this.logger = logger;
+        this.setupService = setupService;
     }
 
     public RadioDjStatusResponse GetStatus()
     {
         var settings = ReadConfig();
+        var provider = settings.GeminiApiKey is not null
+            ? "gemini"
+            : settings.TtsBaseUri is not null
+                ? "tts"
+                : null;
         return new RadioDjStatusResponse(
-            TtsConfigured: settings.TtsBaseUri is not null,
+            Enabled: settings.Enabled,
+            Provider: provider,
+            TtsConfigured: provider is not null,
             LlmConfigured: settings.LlmBaseUri is not null,
             StationName: settings.StationName,
             Voices: VoiceDefinitions
@@ -111,6 +137,81 @@ public sealed partial class RadioDjService
                     voice.Description,
                     voice.SampleLine.Replace("Jesty FM", settings.StationName, StringComparison.Ordinal)))
                 .ToArray());
+    }
+
+    public AdminRadioDjSettingsResponse GetAdminSettings()
+    {
+        var settings = ReadConfig();
+        return new AdminRadioDjSettingsResponse(
+            Enabled: settings.Enabled,
+            GeminiConfigured: settings.GeminiApiKey is not null,
+            GeminiModel: settings.GeminiModel,
+            StationName: settings.StationName,
+            LocalTtsConfigured: settings.TtsBaseUri is not null,
+            LlmConfigured: settings.LlmBaseUri is not null);
+    }
+
+    public AdminRadioDjSettingsResponse UpdateAdminSettings(AdminRadioDjSettingsUpdate request)
+    {
+        if (setupService is null)
+        {
+            throw new InvalidOperationException("Setup storage is not available.");
+        }
+
+        var document = setupService.Read();
+        if (request.Enabled is bool enabled)
+        {
+            document.RadioDjEnabled = enabled;
+        }
+
+        if (request.ClearGeminiApiKey)
+        {
+            document.RadioDjGeminiApiKey = null;
+            ClearGeminiCooldown();
+            previewCache.Clear();
+        }
+        else if (!string.IsNullOrWhiteSpace(request.GeminiApiKey))
+        {
+            var trimmedKey = request.GeminiApiKey.Trim();
+            if (trimmedKey.Length > 256)
+            {
+                throw new ArgumentException("API key is too long.");
+            }
+            document.RadioDjGeminiApiKey = trimmedKey;
+            ClearGeminiCooldown();
+            previewCache.Clear();
+        }
+
+        if (request.GeminiModel is not null)
+        {
+            var trimmedModel = request.GeminiModel.Trim();
+            if (trimmedModel.Length == 0)
+            {
+                document.RadioDjGeminiModel = null;
+            }
+            else if (!GeminiModelNamePattern().IsMatch(trimmedModel))
+            {
+                throw new ArgumentException("Gemini model name may only contain letters, digits, dots, underscores, and hyphens.");
+            }
+            else
+            {
+                document.RadioDjGeminiModel = trimmedModel;
+            }
+            ClearGeminiCooldown();
+            previewCache.Clear();
+        }
+
+        if (request.StationName is not null)
+        {
+            var trimmedStation = request.StationName.Trim();
+            document.RadioDjStationName = trimmedStation.Length == 0
+                ? null
+                : trimmedStation[..Math.Min(48, trimmedStation.Length)];
+            previewCache.Clear();
+        }
+
+        setupService.Save(document);
+        return GetAdminSettings();
     }
 
     public bool TryGetClip(Guid userId, Guid clipId, out byte[] audioBytes, out string contentType)
@@ -178,6 +279,32 @@ public sealed partial class RadioDjService
 
         var settings = ReadConfig();
         var voice = ResolveVoice(request.Voice);
+        if (!settings.Enabled)
+        {
+            return new RadioDjIntroResponse(
+                Script: string.Empty,
+                Voice: voice.Id,
+                VoiceLabel: voice.Label,
+                UsedLlm: false,
+                HasAudio: false,
+                ClipId: null,
+                AudioUrl: null);
+        }
+
+        // If Gemini is the active voice provider and is currently paused due to
+        // daily quota exhaustion, exit silently without touching the LLM or TTS.
+        if (settings.GeminiApiKey is not null && IsGeminiPaused())
+        {
+            return new RadioDjIntroResponse(
+                Script: string.Empty,
+                Voice: voice.Id,
+                VoiceLabel: voice.Label,
+                UsedLlm: false,
+                HasAudio: false,
+                ClipId: null,
+                AudioUrl: null);
+        }
+
         var context = BuildContext(
             nextSong,
             featuresBySong.GetValueOrDefault(nextSong.Id),
@@ -201,6 +328,31 @@ public sealed partial class RadioDjService
     {
         var settings = ReadConfig();
         var voice = ResolveVoice(request.Voice);
+        if (!settings.Enabled)
+        {
+            return new RadioDjIntroResponse(
+                Script: string.Empty,
+                Voice: voice.Id,
+                VoiceLabel: voice.Label,
+                UsedLlm: false,
+                HasAudio: false,
+                ClipId: null,
+                AudioUrl: null);
+        }
+
+        var cacheKey = $"{voice.Id}:{settings.StationName}:{settings.GeminiModel}:{(settings.GeminiApiKey is not null ? "g" : "l")}";
+        if (previewCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTimeOffset.UtcNow)
+        {
+            var clipId = StoreClip(userId, cached.AudioBytes, cached.ContentType);
+            return new RadioDjIntroResponse(
+                Script: cached.Script,
+                Voice: voice.Id,
+                VoiceLabel: voice.Label,
+                UsedLlm: cached.UsedLlm,
+                HasAudio: true,
+                ClipId: clipId,
+                AudioUrl: $"/api/radio-dj/clips/{clipId}");
+        }
 
         var sampleSong = await database.Songs
             .AsNoTracking()
@@ -230,7 +382,18 @@ public sealed partial class RadioDjService
             script = voice.SampleLine.Replace("Jesty FM", settings.StationName, StringComparison.Ordinal);
         }
 
-        return await SynthesizeAndRespondAsync(userId, voice, script, usedLlm, settings, cancellationToken);
+        var response = await SynthesizeAndRespondAsync(userId, voice, script, usedLlm, settings, cancellationToken);
+        if (response.HasAudio && response.ClipId is Guid id && clips.TryGetValue(id, out var storedClip))
+        {
+            previewCache[cacheKey] = new CachedPreview(
+                script,
+                usedLlm,
+                storedClip.AudioBytes,
+                storedClip.ContentType,
+                DateTimeOffset.UtcNow.Add(ClipTtl));
+        }
+
+        return response;
     }
 
     private async Task<RadioDjIntroResponse> SynthesizeAndRespondAsync(
@@ -241,21 +404,32 @@ public sealed partial class RadioDjService
         RadioDjConfig settings,
         CancellationToken cancellationToken)
     {
-        if (settings.TtsBaseUri is not null)
+        (byte[] Bytes, string ContentType)? synthesized = null;
+        if (settings.GeminiApiKey is not null)
         {
-            var synthesized = await TrySynthesizeAudioAsync(script, voice, settings, cancellationToken);
-            if (synthesized is not null)
+            // When Gemini is configured, stay quiet silently if credits/quota
+            // run out for the day rather than downgrading to a different voice.
+            if (!IsGeminiPaused())
             {
-                var clipId = StoreClip(userId, synthesized.Value.Bytes, synthesized.Value.ContentType);
-                return new RadioDjIntroResponse(
-                    Script: script,
-                    Voice: voice.Id,
-                    VoiceLabel: voice.Label,
-                    UsedLlm: usedLlm,
-                    HasAudio: true,
-                    ClipId: clipId,
-                    AudioUrl: $"/api/radio-dj/clips/{clipId}");
+                synthesized = await TrySynthesizeGeminiAudioAsync(script, voice, settings, cancellationToken);
             }
+        }
+        else if (settings.TtsBaseUri is not null)
+        {
+            synthesized = await TrySynthesizeAudioAsync(script, voice, settings, cancellationToken);
+        }
+
+        if (synthesized is not null)
+        {
+            var clipId = StoreClip(userId, synthesized.Value.Bytes, synthesized.Value.ContentType);
+            return new RadioDjIntroResponse(
+                Script: script,
+                Voice: voice.Id,
+                VoiceLabel: voice.Label,
+                UsedLlm: usedLlm,
+                HasAudio: true,
+                ClipId: clipId,
+                AudioUrl: $"/api/radio-dj/clips/{clipId}");
         }
 
         return new RadioDjIntroResponse(
@@ -311,7 +485,7 @@ public sealed partial class RadioDjService
             {
                 model = settings.LlmModel,
                 temperature = 0.9,
-                max_tokens = 80,
+                max_tokens = 140,
                 messages = new object[]
                 {
                     new
@@ -320,9 +494,9 @@ public sealed partial class RadioDjService
                         content =
                             $"{voice.SystemPrompt} " +
                             $"Station name: {context.StationName}. " +
-                            "Write ONE short, lively spoken radio intro (1 to 2 punchy sentences, maximum 26 words) introducing the next song. " +
-                            "Speak directly to the listener with natural energy and rhythm as if talking over the opening bars of the song. " +
-                            "Use natural punctuation like exclamation marks or commas for lively delivery. " +
+                            "Write a lively, warm FM radio break (2 to 3 punchy sentences, around 30 to 48 words) bridging from the previous track into the next song. " +
+                            "Speak directly to the listener with upbeat energy and natural rhythm, mentioning the mood, era, or story before handing over to the track. " +
+                            "Use natural punctuation like exclamation marks, commas, and dashes for lively delivery. " +
                             "Output ONLY the spoken words: no quotation marks, no stage directions, no brackets, no emojis, no hashtags."
                     },
                     new
@@ -366,6 +540,189 @@ public sealed partial class RadioDjService
             logger.LogWarning(exception, "Radio DJ LLM request failed; falling back to template script.");
             return null;
         }
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> TrySynthesizeGeminiAudioAsync(
+        string script,
+        VoiceDefinition voice,
+        RadioDjConfig settings,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var client = httpClientFactory.CreateClient(TtsHttpClientName);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(settings.Timeout);
+
+            var endpoint = new Uri(
+                $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(settings.GeminiModel)}:generateContent");
+            using var message = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            message.Headers.Add("x-goog-api-key", settings.GeminiApiKey!);
+
+            var voiceName = configuration[$"RadioDj:GeminiVoiceMap:{voice.Id}"]?.Trim();
+            if (string.IsNullOrWhiteSpace(voiceName))
+            {
+                voiceName = voice.DefaultGeminiVoice;
+            }
+
+            var payload = new
+            {
+                contents = new[]
+                {
+                    new
+                    {
+                        parts = new[]
+                        {
+                            new { text = $"{voice.GeminiStylePrompt}\n\n{script}" }
+                        }
+                    }
+                },
+                generationConfig = new
+                {
+                    responseModalities = new[] { "AUDIO" },
+                    speechConfig = new
+                    {
+                        voiceConfig = new
+                        {
+                            prebuiltVoiceConfig = new { voiceName }
+                        }
+                    }
+                }
+            };
+            message.Content = JsonContent.Create(payload);
+
+            using var response = await client.SendAsync(message, timeoutCts.Token);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests
+                || response.StatusCode == HttpStatusCode.PaymentRequired)
+            {
+                var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token);
+                var isDaily = errorBody.Contains("PerDay", StringComparison.OrdinalIgnoreCase)
+                    || errorBody.Contains("daily", StringComparison.OrdinalIgnoreCase)
+                    || errorBody.Contains("QUOTA", StringComparison.OrdinalIgnoreCase);
+                PauseGemini(isDaily ? DailyQuotaCooldown : TransientQuotaCooldown);
+                logger.LogInformation("Radio DJ Gemini quota reached (HTTP {StatusCode}); pausing silently.", (int)response.StatusCode);
+                return null;
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                logger.LogWarning("Radio DJ Gemini TTS returned HTTP {StatusCode}.", (int)response.StatusCode);
+                return null;
+            }
+
+            var body = await response.Content.ReadAsStringAsync(timeoutCts.Token);
+            using var document = JsonDocument.Parse(body);
+            if (!document.RootElement.TryGetProperty("candidates", out var candidates)
+                || candidates.ValueKind != JsonValueKind.Array
+                || candidates.GetArrayLength() == 0)
+            {
+                return null;
+            }
+
+            var parts = candidates[0].GetProperty("content").GetProperty("parts");
+            if (parts.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (!part.TryGetProperty("inlineData", out var inlineData)
+                    && !part.TryGetProperty("inline_data", out inlineData))
+                {
+                    continue;
+                }
+
+                var base64 = inlineData.TryGetProperty("data", out var dataProp) ? dataProp.GetString() : null;
+                if (string.IsNullOrWhiteSpace(base64))
+                {
+                    continue;
+                }
+
+                var rawBytes = Convert.FromBase64String(base64);
+                if (rawBytes.Length == 0 || rawBytes.Length > MaxTtsAudioBytes)
+                {
+                    return null;
+                }
+
+                var mimeType = inlineData.TryGetProperty("mimeType", out var mimeProp)
+                    ? mimeProp.GetString()
+                    : inlineData.TryGetProperty("mime_type", out var snakeMime)
+                        ? snakeMime.GetString()
+                        : null;
+
+                if (string.IsNullOrWhiteSpace(mimeType)
+                    || mimeType.Contains("pcm", StringComparison.OrdinalIgnoreCase)
+                    || mimeType.Contains("L16", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sampleRate = ParseSampleRate(mimeType);
+                    return (BuildWavFromPcm16(rawBytes, sampleRate), "audio/wav");
+                }
+
+                var cleanMime = mimeType.Split(';')[0].Trim();
+                return (rawBytes, cleanMime.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) ? cleanMime : "audio/wav");
+            }
+
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(exception, "Radio DJ Gemini TTS request failed.");
+            return null;
+        }
+    }
+
+    internal static byte[] BuildWavFromPcm16(byte[] pcmBytes, int sampleRate = 24000)
+    {
+        const short channels = 1;
+        const short bitsPerSample = 16;
+        var byteRate = sampleRate * channels * (bitsPerSample / 8);
+        var blockAlign = (short)(channels * (bitsPerSample / 8));
+        var wav = new byte[44 + pcmBytes.Length];
+        Encoding.ASCII.GetBytes("RIFF", wav.AsSpan(0, 4));
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(4, 4), 36 + pcmBytes.Length);
+        Encoding.ASCII.GetBytes("WAVE", wav.AsSpan(8, 4));
+        Encoding.ASCII.GetBytes("fmt ", wav.AsSpan(12, 4));
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(16, 4), 16);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(20, 2), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(22, 2), channels);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(24, 4), sampleRate);
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(28, 4), byteRate);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(32, 2), blockAlign);
+        BinaryPrimitives.WriteInt16LittleEndian(wav.AsSpan(34, 2), bitsPerSample);
+        Encoding.ASCII.GetBytes("data", wav.AsSpan(36, 4));
+        BinaryPrimitives.WriteInt32LittleEndian(wav.AsSpan(40, 4), pcmBytes.Length);
+        Buffer.BlockCopy(pcmBytes, 0, wav, 44, pcmBytes.Length);
+        return wav;
+    }
+
+    private static int ParseSampleRate(string? mimeType)
+    {
+        if (string.IsNullOrWhiteSpace(mimeType))
+        {
+            return 24000;
+        }
+        var match = SampleRatePattern().Match(mimeType);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var rate)
+            ? Math.Clamp(rate, 8000, 48000)
+            : 24000;
+    }
+
+    private bool IsGeminiPaused()
+    {
+        var untilTicks = Interlocked.Read(ref geminiPausedUntilUtcTicks);
+        return untilTicks > DateTimeOffset.UtcNow.UtcTicks;
+    }
+
+    private void PauseGemini(TimeSpan duration)
+    {
+        var until = DateTimeOffset.UtcNow.Add(duration).UtcTicks;
+        Interlocked.Exchange(ref geminiPausedUntilUtcTicks, until);
+    }
+
+    private void ClearGeminiCooldown()
+    {
+        Interlocked.Exchange(ref geminiPausedUntilUtcTicks, 0);
     }
 
     private async Task<(byte[] Bytes, string ContentType)?> TrySynthesizeAudioAsync(
@@ -573,65 +930,58 @@ public sealed partial class RadioDjService
 
     private static string[] TemplatesFor(string voiceId, string bucket) => (voiceId, bucket) switch
     {
-        // --- Voice 1: Pop FM (lively British pop host) ---
+        // --- Voice 1: Pop FM (lively British pop host, longer 2-3 sentence breaks) ---
         ("classic", "oldie") =>
         [
-            "Oh, here's an absolute classic from {year}! Turn it right up for {artist} with {title}!",
-            "Wait a second, we're taking it all the way back to {year} on {station}! You know every word to this one — {artist}, {title}!",
-            "Here's an oldie that still owns the dance floor! Straight from the {decade}, it's {artist} with {title}!",
-            "You can't beat a proper {decade} banger! Let's hear it for {artist} and {title}!"
+            "Wait a second, stop whatever you're doing because we're turning the clock all the way back to {year} on {station}! Some records never age a single day, and you already know every word to this one — turn it right up for {artist} with {title}!",
+            "Oh, here's an absolute classic that still owns the room! Leaving {prevArtist} behind and heading straight back to the {decade} — it's {artist} bringing {title} right back to your speakers!",
+            "You really can't beat a proper {decade} tune, can you? You're locked in to {station}, no ads and zero skips, and coming up right now from {year} it's {artist} with {title}!"
         ],
         ("classic", "era-jump") =>
         [
-            "Ooh, what a switch-up! Leaving {prevArtist} behind and jumping straight back to {year} with {artist}!",
-            "Love a good time jump on {station}! From {prevArtist} right into {artist} with {title}!",
-            "Hold on, we're switching decades right now — goodbye {prevArtist}, hello {artist}!"
+            "Ooh, now that is a proper time jump! We just wrapped up {prevArtist}, and now we're flying all the way back to {year} on {station}. Buckle up — here comes {artist} with {title}!",
+            "Only on {station} do we jump straight from {prevArtist} into a {decade} gem without missing a beat! Keep the volume right where it is — up next, it's {artist} and {title}!"
         ],
         ("classic", "throwback") =>
         [
-            "Yes! A proper {decade} throwback coming right up — {artist} with {title}!",
-            "Take me straight back to {year}! Here's {artist} bringing back {title} on {station}!",
-            "Pure {decade} magic right here — turn it up for {title} by {artist}!"
+            "Yes! Take me straight back to {year} right now! After {prevArtist}, we're throwing it back to the {decade} with one you definitely haven't forgotten — here's {artist} with {title} on {station}!",
+            "Pure {decade} magic coming right up on {station}! Remember the very first time you heard this one? Turn the speakers up for {title} by {artist}!"
         ],
         ("classic", "artist-streak") =>
         [
-            "Not done with {artist} yet, and honestly why would we be? Here comes {title}!",
-            "Back to back {artist} on {station}! Let's keep it going with {title}!",
-            "Double {artist} energy right now — rolling straight into {title}!"
+            "Look, we are clearly not done with {artist} just yet, and honestly, why would we be? You're listening to {station}, keeping the streak alive right now with {title}!",
+            "Back to back {artist} on {station}, because one track was never going to be enough! Stay right where you are — rolling straight into {title}!"
         ],
         ("classic", "rediscovery") =>
         [
-            "Oh! Where has this one been hiding? Welcome back {artist} with {title}!",
-            "Dusting off a total gem from your library — it's {title} by {artist}!",
-            "Long time no hear! So good to have {artist} back on {station}!"
+            "Oh, where has this one been hiding?! It's been ages since this track hit your speakers, so we're dusting off a proper gem from your library right here on {station} — welcome back {artist} with {title}!",
+            "Long time no hear! We just dug deep into your library and pulled out a favorite you haven't spun in a while. So good to have {artist} back with {title}!"
         ],
         ("classic", "favorite") =>
         [
-            "Oh, we both know this one's your favorite! Volume up for {artist} with {title}!",
-            "Zero chance you're skipping this — here comes {artist}, {title}!",
-            "Certified favorite in the mix! Let's sing along to {title} by {artist}!"
+            "Oh, we both know there is zero chance you're skipping this next one! One of your absolute all-time favorites is back in rotation on {station} — volume all the way up for {artist} with {title}!",
+            "Certified heavy hitter coming right up after {prevArtist}! You've played this one a ton and it still hits every single time — let's hear it for {title} by {artist}!"
         ],
         ("classic", "energy-up") =>
         [
-            "Alright, time to wake everybody up! Stepping up the tempo with {artist} and {title}!",
-            "Let's turn this party all the way up — here comes {artist} with {title}!"
+            "Alright, time to wake everybody up! We're shifting gears after {prevArtist} and cranking the energy right back up on {station} — here comes {artist} with {title}!",
+            "Hope you're ready, because we're turning the tempo all the way up right now! No slowing down on {station} — let's get into {artist} and {title}!"
         ],
         ("classic", "energy-down") =>
         [
-            "Catch your breath for a second — we're gliding right into {title} by {artist}.",
-            "Taking it nice and breezy on {station} with {artist}!"
+            "Take a deep breath and catch your stride for a minute — after {prevArtist}, we're smoothing things right out on {station}. Settle in for {title} by {artist}.",
+            "Bringing the pulse down just a notch so you can enjoy the ride. You're listening to {station}, gliding straight into {artist} with {title}."
         ],
         ("classic", "late-night") =>
         [
-            "Still awake? Good, because {station} isn't slowing down — here's {artist} with {title}!",
-            "Late-night vibes and great tunes — spinning {title} from {artist}!"
+            "Still awake out there? Good, because {station} isn't going anywhere tonight! Leaving {prevArtist} behind and keeping the late-night soundtrack rolling with {artist} and {title}!",
+            "Late-night hours, city lights, and zero commercials right here on {station}. Stay with me — up next we've got {title} from {artist}!"
         ],
         ("classic", _) =>
         [
-            "You're locked in to {station}, and oh, I love this next one — {artist} with {title}!",
-            "Keep the good times rolling! Up next, it's {title} by {artist}!",
-            "No ads, just nonstop bangers on {station} — here's {artist}, {title}!",
-            "Don't go anywhere! Coming right up, {artist} with {title}!"
+            "You're locked in to {station}, keeping your soundtrack rolling with zero interruptions! That was {prevArtist}, and oh, I love what's coming up next — turn it up for {artist} with {title}!",
+            "Hope you're having a brilliant one wherever you're listening! No ads, just great records back to back on {station} — coming right up, it's {title} by {artist}!",
+            "Don't touch that dial! Your queue is on fire right now, and sliding in straight after {prevArtist} we've got {artist} with {title}!"
         ],
 
         // --- Voice 2: Radio Street ---
@@ -969,6 +1319,25 @@ public sealed partial class RadioDjService
 
     private RadioDjConfig ReadConfig()
     {
+        var setup = setupService?.Read();
+        var enabled = setup?.RadioDjEnabled ?? true;
+
+        var geminiApiKey = !string.IsNullOrWhiteSpace(setup?.RadioDjGeminiApiKey)
+            ? setup.RadioDjGeminiApiKey.Trim()
+            : configuration["RadioDj:GeminiApiKey"]?.Trim();
+        if (string.IsNullOrWhiteSpace(geminiApiKey))
+        {
+            geminiApiKey = null;
+        }
+
+        var geminiModel = !string.IsNullOrWhiteSpace(setup?.RadioDjGeminiModel)
+            ? setup.RadioDjGeminiModel.Trim()
+            : configuration["RadioDj:GeminiModel"]?.Trim();
+        if (string.IsNullOrWhiteSpace(geminiModel))
+        {
+            geminiModel = DefaultGeminiModel;
+        }
+
         var ttsUrl = ParseConfiguredUri(configuration["RadioDj:TtsUrl"]);
         var llmUrl = ParseConfiguredUri(configuration["RadioDj:LlmUrl"]);
         var ttsModel = configuration["RadioDj:TtsModel"]?.Trim();
@@ -985,7 +1354,9 @@ public sealed partial class RadioDjService
             llmModel = "llama3.2:3b";
         }
 
-        var stationName = configuration["RadioDj:StationName"]?.Trim();
+        var stationName = !string.IsNullOrWhiteSpace(setup?.RadioDjStationName)
+            ? setup.RadioDjStationName.Trim()
+            : configuration["RadioDj:StationName"]?.Trim();
         if (string.IsNullOrWhiteSpace(stationName))
         {
             stationName = "Jesty FM";
@@ -995,6 +1366,9 @@ public sealed partial class RadioDjService
         timeoutSeconds = Math.Clamp(timeoutSeconds, 3, 60);
 
         return new RadioDjConfig(
+            Enabled: enabled,
+            GeminiApiKey: geminiApiKey,
+            GeminiModel: geminiModel,
             TtsBaseUri: ttsUrl,
             TtsApiKey: configuration["RadioDj:TtsApiKey"]?.Trim(),
             TtsModel: ttsModel,
@@ -1071,10 +1445,15 @@ public sealed partial class RadioDjService
         string SampleLine,
         string DefaultKokoroVoice,
         string DefaultOpenAiVoice,
+        string DefaultGeminiVoice,
+        string GeminiStylePrompt,
         double Speed,
         string SystemPrompt);
 
     private sealed record RadioDjConfig(
+        bool Enabled,
+        string? GeminiApiKey,
+        string GeminiModel,
         Uri? TtsBaseUri,
         string? TtsApiKey,
         string TtsModel,
@@ -1083,6 +1462,13 @@ public sealed partial class RadioDjService
         string LlmModel,
         string StationName,
         TimeSpan Timeout);
+
+    private sealed record CachedPreview(
+        string Script,
+        bool UsedLlm,
+        byte[] AudioBytes,
+        string ContentType,
+        DateTimeOffset ExpiresAt);
 
     private sealed record TransitionContext(
         string NextTitle,
@@ -1118,4 +1504,10 @@ public sealed partial class RadioDjService
 
     [GeneratedRegex(@"\s*[\(\[]\s*(feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]", RegexOptions.IgnoreCase)]
     private static partial Regex FeatParenPattern();
+
+    [GeneratedRegex(@"rate=(\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex SampleRatePattern();
+
+    [GeneratedRegex(@"^[A-Za-z0-9._-]{3,80}$")]
+    private static partial Regex GeminiModelNamePattern();
 }

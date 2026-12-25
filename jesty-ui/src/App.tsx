@@ -133,8 +133,8 @@ import { TastePickerDialog, type TasteSelection } from './TastePicker'
 import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
-import { usePlaybackSettings, type RadioDjVoiceId } from './playbackSettings'
-import { playRadioDjClip, type ActiveDjPlayback } from './radioDj'
+import { usePlaybackSettings } from './playbackSettings'
+import { nextRadioDjInterval, playRadioDjClip, type ActiveDjPlayback } from './radioDj'
 import { type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
 import { useEqualizerProfile } from './deviceEqualizer'
@@ -2466,19 +2466,15 @@ function LibraryScreen({
   crossfadeSecondsRef.current = playbackSettings.crossfadeSeconds
   const radioDjEnabledRef = useRef(playbackSettings.radioDjEnabled)
   radioDjEnabledRef.current = playbackSettings.radioDjEnabled
-  const radioDjVoiceRef = useRef<RadioDjVoiceId>(playbackSettings.radioDjVoice)
-  radioDjVoiceRef.current = playbackSettings.radioDjVoice
-  const radioDjEverySongsRef = useRef(playbackSettings.radioDjEverySongs)
-  radioDjEverySongsRef.current = playbackSettings.radioDjEverySongs
   const songsSinceDjRef = useRef(0)
+  const djTargetSongsRef = useRef(nextRadioDjInterval())
   const djEligibleTransitionRef = useRef<string | null>(null)
   const djPrefetchKeyRef = useRef('')
   const preparedDjRef = useRef<{
     forSongId: string
-    voice: RadioDjVoiceId
     script: string
     voiceLabel: string
-    blobUrl: string | null
+    blobUrl: string
   } | null>(null)
   const activeDjRef = useRef<ActiveDjPlayback | null>(null)
   const activeDjSongIdRef = useRef<string | null>(null)
@@ -3755,10 +3751,9 @@ function LibraryScreen({
     const current = queueRef.current[queueIndexRef.current]
     const nextSong = queueRef.current[queueIndexRef.current + 1]
     if (!current || !nextSong) return
-    if (songsSinceDjRef.current + 1 < radioDjEverySongsRef.current) return
-    if (remainingSeconds > 32 && durationSeconds > 35) return
-    const voice = radioDjVoiceRef.current
-    const key = `${current.id}:${nextSong.id}:${voice}`
+    if (songsSinceDjRef.current + 1 < djTargetSongsRef.current) return
+    if (remainingSeconds > 35 && durationSeconds > 40) return
+    const key = `${current.id}:${nextSong.id}`
     if (djPrefetchKeyRef.current === key) return
     djPrefetchKeyRef.current = key
 
@@ -3766,33 +3761,32 @@ function LibraryScreen({
       generateRadioDjIntro(accessToken, {
         nextSongId: nextSong.id,
         previousSongId: current.id,
-        voice,
+        voice: 'classic',
         localHour: new Date().getHours(),
       }),
     )
       .then(async (intro) => {
-        let blobUrl: string | null = null
-        if (intro.hasAudio && intro.audioUrl) {
-          blobUrl = await withAccessToken((accessToken) =>
-            fetchRadioDjClipUrl(accessToken, intro.audioUrl!),
-          )
-        }
+        // Stay completely silent if server has no audio (e.g. daily quota exhausted).
+        if (!intro.hasAudio || !intro.audioUrl) return
+        const blobUrl = await withAccessToken((accessToken) =>
+          fetchRadioDjClipUrl(accessToken, intro.audioUrl!),
+        )
+        if (!blobUrl) return
         const stillNext = queueRef.current[queueIndexRef.current + 1]
         if (!radioDjEnabledRef.current || !stillNext || stillNext.id !== nextSong.id) {
-          if (blobUrl) URL.revokeObjectURL(blobUrl)
+          URL.revokeObjectURL(blobUrl)
           return
         }
         clearPreparedDj()
         preparedDjRef.current = {
           forSongId: nextSong.id,
-          voice,
           script: intro.script,
           voiceLabel: intro.voiceLabel,
           blobUrl,
         }
       })
       .catch(() => {
-        // Non-fatal: music continues smoothly even if DJ synthesis fails.
+        // Non-fatal & silent: music continues normally without interruption.
       })
   }
 
@@ -3804,6 +3798,7 @@ function LibraryScreen({
     if (!prepared || prepared.forSongId !== songId) return
     preparedDjRef.current = null
     songsSinceDjRef.current = 0
+    djTargetSongsRef.current = nextRadioDjInterval()
 
     stopActiveDj(false)
     djDuckingRef.current = true
@@ -3816,11 +3811,9 @@ function LibraryScreen({
 
     const playback = playRadioDjClip({
       blobUrl: prepared.blobUrl,
-      script: prepared.script,
-      voice: prepared.voice,
       volume: Math.max(0.35, volumeRef.current),
       onDone: () => {
-        if (prepared.blobUrl) URL.revokeObjectURL(prepared.blobUrl)
+        URL.revokeObjectURL(prepared.blobUrl)
         if (activeDjRef.current !== playback) return
         activeDjRef.current = null
         activeDjSongIdRef.current = null

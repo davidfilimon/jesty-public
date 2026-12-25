@@ -1,26 +1,43 @@
 #!/usr/bin/env python3
-"""Idle-sleep HTTP proxy for devnen/Chatterbox-TTS-Server.
+"""Idle-sleep HTTP proxy for Chatterbox TTS servers.
 
-Keeps health checks (/health, /api/model-info, /v1/models) answering 200 OK
-without touching CUDA so laptop GPUs with NVIDIA Runtime D3 can power off to
-0 W (suspended) when idle. Wakes the Chatterbox worker on demand for real TTS
-requests and stops it again after IDLE_TIMEOUT_SECONDS of inactivity.
+Answers health checks (/health, /api/model-info, /v1/models) with 200 OK
+without importing PyTorch or touching CUDA so laptop GPUs with NVIDIA
+Runtime D3 can stay powered off at 0 W (suspended) while idle, and CPU-only
+installs do not hold gigabytes of RAM between breaks.
+
+On the first synthesis request, spawns the real Chatterbox server on a local
+port, waits for it to accept HTTP requests, forwards traffic, and terminates
+the worker after IDLE_TIMEOUT_SECONDS of inactivity (set 0 to keep it warm).
+
+Works with both the default ghcr.io/doguitar/chatterbox-tts-openai image
+(default worker: `python3 /app/server.py` with TTS_HOST=127.0.0.1 and
+TTS_PORT=WORKER_PORT) and devnen/Chatterbox-TTS-Server via WORKER_CMD
+(e.g. `uvicorn server:app --host 127.0.0.1 --port 8005`).
 """
 
 import http.client
 import http.server
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
 
-LISTEN_PORT = int(os.environ.get("PROXY_PORT", "8004"))
-WORKER_PORT = int(os.environ.get("WORKER_PORT", "8005"))
+LISTEN_PORT = int(os.environ.get("PROXY_PORT") or os.environ.get("TTS_PORT") or "8004")
+WORKER_PORT = int(os.environ.get("WORKER_PORT") or str(LISTEN_PORT + 1))
 IDLE_TIMEOUT = int(os.environ.get("IDLE_TIMEOUT_SECONDS", "300"))
-STARTUP_TIMEOUT = int(os.environ.get("WORKER_STARTUP_TIMEOUT", "180"))
+# Kept below Jesty's 90s default RadioDj__TimeoutSeconds so a stalled startup
+# surfaces cleanly instead of outliving the client request.
+STARTUP_TIMEOUT = int(os.environ.get("WORKER_STARTUP_TIMEOUT", "75"))
+REQUEST_TIMEOUT = int(os.environ.get("WORKER_REQUEST_TIMEOUT", "180"))
+WORKER_CMD = os.environ.get("WORKER_CMD", "").strip()
+WORKER_CWD = os.environ.get("WORKER_CWD", "/app")
+DEFAULT_MODEL = os.environ.get("TTS_MODEL_NAME") or os.environ.get("TTS_VARIANT") or "tts-1"
+DEFAULT_DEVICE = os.environ.get("TTS_DEVICE", "cpu")
 
 state_lock = threading.Lock()
 start_lock = threading.Lock()
@@ -36,6 +53,18 @@ HOP_BY_HOP = {
 
 def log(msg: str) -> None:
     print(f"[idle-proxy] {msg}", flush=True)
+
+
+def build_worker_launch() -> tuple[list[str], dict[str, str]]:
+    env = os.environ.copy()
+    env["TTS_HOST"] = "127.0.0.1"
+    env["TTS_PORT"] = str(WORKER_PORT)
+    env["PORT"] = str(WORKER_PORT)
+    if WORKER_CMD:
+        cmd = shlex.split(WORKER_CMD)
+    else:
+        cmd = ["python3", "/app/server.py"]
+    return cmd, env
 
 
 def stop_worker(reason: str) -> None:
@@ -54,19 +83,28 @@ def stop_worker(reason: str) -> None:
         proc.wait()
     except Exception:
         pass
-    log("Chatterbox worker stopped; GPU can enter suspended sleep.")
+    log("Chatterbox worker stopped; GPU/RAM released.")
 
 
 def worker_ready() -> bool:
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", WORKER_PORT, timeout=2)
-        conn.request("GET", "/api/model-info")
-        resp = conn.getresponse()
-        resp.read()
-        conn.close()
-        return resp.status == 200
-    except Exception:
-        return False
+    for path in ("/health", "/api/model-info", "/v1/models"):
+        conn = None
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", WORKER_PORT, timeout=2)
+            conn.request("GET", path)
+            resp = conn.getresponse()
+            resp.read()
+            if resp.status == 200:
+                return True
+        except Exception:
+            return False
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return False
 
 
 def ensure_worker() -> bool:
@@ -81,11 +119,9 @@ def ensure_worker() -> bool:
             if worker is not None and worker.poll() is None:
                 last_activity = time.monotonic()
                 return True
-            log("Waking Chatterbox worker on GPU...")
-            proc = subprocess.Popen(
-                ["uvicorn", "server:app", "--host", "127.0.0.1", "--port", str(WORKER_PORT)],
-                cwd="/app",
-            )
+            cmd, env = build_worker_launch()
+            log(f"Waking Chatterbox worker ({' '.join(cmd)})...")
+            proc = subprocess.Popen(cmd, cwd=WORKER_CWD, env=env)
             worker = proc
 
         deadline = time.monotonic() + STARTUP_TIMEOUT
@@ -103,7 +139,7 @@ def ensure_worker() -> bool:
                 return True
             time.sleep(0.5)
 
-        log("Timed out waiting for Chatterbox worker to start.")
+        log(f"Timed out waiting {STARTUP_TIMEOUT}s for Chatterbox worker to start.")
         stop_worker("startup timeout")
         return False
 
@@ -111,6 +147,8 @@ def ensure_worker() -> bool:
 def reaper_loop() -> None:
     while True:
         time.sleep(10)
+        if IDLE_TIMEOUT <= 0:
+            continue
         should_stop = False
         with state_lock:
             if (
@@ -166,12 +204,12 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             if path_only == "/health":
                 self.send_json(200, {"status": "ok", "awake": awake})
             elif path_only == "/v1/models":
-                self.send_json(200, {"object": "list", "data": [{"id": "chatterbox-turbo", "object": "model"}]})
+                self.send_json(200, {"object": "list", "data": [{"id": DEFAULT_MODEL, "object": "model"}]})
             else:
                 self.send_json(200, {
                     "loaded": True,
                     "type": "turbo",
-                    "device": "cuda",
+                    "device": DEFAULT_DEVICE,
                     "awake": awake,
                 })
             return
@@ -193,7 +231,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             fwd_headers["Content-Length"] = str(len(body))
             fwd_headers["Host"] = f"127.0.0.1:{WORKER_PORT}"
 
-            conn = http.client.HTTPConnection("127.0.0.1", WORKER_PORT, timeout=180)
+            conn = http.client.HTTPConnection("127.0.0.1", WORKER_PORT, timeout=REQUEST_TIMEOUT)
             try:
                 conn.request(self.command, self.path, body=body, headers=fwd_headers)
                 resp = conn.getresponse()
@@ -231,7 +269,8 @@ def main() -> None:
 
     threading.Thread(target=reaper_loop, daemon=True).start()
     server = http.server.ThreadingHTTPServer(("0.0.0.0", LISTEN_PORT), ProxyHandler)
-    log(f"Listening on :{LISTEN_PORT} (idle sleep after {IDLE_TIMEOUT}s; GPU starts asleep).")
+    sleep_note = f"idle sleep after {IDLE_TIMEOUT}s" if IDLE_TIMEOUT > 0 else "idle sleep disabled"
+    log(f"Listening on :{LISTEN_PORT} ({sleep_note}; worker starts on demand).")
     server.serve_forever()
 
 

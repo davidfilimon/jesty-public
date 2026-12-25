@@ -78,6 +78,22 @@ Without the script, uncomment the `deploy` blocks in
 and `RADIO_DJ_TTS_DEVICE=cuda:0` (or put them in `.env`). Docker needs
 `nvidia-container-toolkit` for either.
 
+### Idle GPU sleep
+
+By default, `docker-compose.radio-dj.yml` runs `radio-dj-voices/idle-proxy.py`
+in front of Chatterbox on port `8004`:
+
+- Health probes (`/health`, `/v1/models`, `/api/model-info`) answer `200 OK`
+  without touching CUDA, so laptops with NVIDIA Runtime D3 stay powered off at
+  0 W (`suspended`) when nobody is listening (and CPU-only servers release RAM).
+- Real synthesis requests wake the Chatterbox worker on demand and stop it again
+  after `RADIO_DJ_IDLE_TIMEOUT_SECONDS` (default `300` seconds; set `0` to keep
+  the worker loaded continuously).
+- For `devnen/Chatterbox-TTS-Server`, set
+  `RADIO_DJ_WORKER_CMD="uvicorn server:app --host 127.0.0.1 --port 8005"`.
+- Jesty's admin GPU monitor checks `/sys/bus/pci/devices/*/power/runtime_status`
+  before calling NVML so polling the dashboard does not wake a sleeping GPU.
+
 ## Voices and styles
 
 - **Voice rotation** — put several cloned voices in `radio-dj-voices/voices.json`

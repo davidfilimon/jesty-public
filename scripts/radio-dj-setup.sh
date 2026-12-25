@@ -221,10 +221,10 @@ if [ -f docker-compose.radio-dj.yml ]; then
 else
   echo "  Overlay: missing (will be downloaded)"
 fi
-if [ -f radio-dj-voices/jesty-dj.wav ] && [ -f radio-dj-voices/voices.json ]; then
-  echo "  Voice files: present"
+if [ -f radio-dj-voices/jesty-dj.wav ] && [ -f radio-dj-voices/voices.json ] && [ -f radio-dj-voices/idle-proxy.py ]; then
+  echo "  Voice & idle-sleep files: present"
 else
-  echo "  Voice files: missing (will be downloaded)"
+  echo "  Voice & idle-sleep files: missing (will be downloaded)"
 fi
 
 if [ "$FORCE_CHECK" -eq 1 ]; then
@@ -254,6 +254,12 @@ if [ ! -f radio-dj-voices/voices.json ]; then
   curl -fsSL "$BASE/radio-dj-voices/voices.json" -o radio-dj-voices/voices.json \
     || fail "Could not download radio-dj-voices/voices.json."
 fi
+if [ ! -f radio-dj-voices/idle-proxy.py ]; then
+  echo "  Downloading idle-sleep proxy (radio-dj-voices/idle-proxy.py)"
+  curl -fsSL "$BASE/radio-dj-voices/idle-proxy.py" -o radio-dj-voices/idle-proxy.py \
+    || fail "Could not download radio-dj-voices/idle-proxy.py."
+fi
+chmod +x radio-dj-voices/idle-proxy.py
 
 ENV_TTS_IMAGE="${RADIO_DJ_TTS_IMAGE:-$(env_value RADIO_DJ_TTS_IMAGE)}"
 ENV_TTS_DEVICE="${RADIO_DJ_TTS_DEVICE:-$(env_value RADIO_DJ_TTS_DEVICE)}"

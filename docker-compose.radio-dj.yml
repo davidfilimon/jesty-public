@@ -26,6 +26,9 @@ services:
   chatterbox:
     image: ${RADIO_DJ_TTS_IMAGE:-ghcr.io/doguitar/chatterbox-tts-openai:cpu}
     restart: unless-stopped
+    # Auto-sleep proxy: answers health checks without waking CUDA and stops the
+    # TTS worker after IDLE_TIMEOUT_SECONDS (set 0 to keep it loaded).
+    command: ["python3", "/config/idle-proxy.py"]
     environment:
       TTS_VARIANT: turbo
       TTS_HOST: 0.0.0.0
@@ -33,6 +36,9 @@ services:
       TTS_VOICES: /config/voices.json
       TTS_LOAD_POLICY: lazy
       TTS_DEVICE: ${RADIO_DJ_TTS_DEVICE:-cpu}
+      IDLE_TIMEOUT_SECONDS: ${RADIO_DJ_IDLE_TIMEOUT_SECONDS:-300}
+      WORKER_STARTUP_TIMEOUT: ${RADIO_DJ_WORKER_STARTUP_TIMEOUT:-75}
+      WORKER_CMD: ${RADIO_DJ_WORKER_CMD:-}
       HF_HOME: /hf
     volumes:
       - ./radio-dj-voices:/config

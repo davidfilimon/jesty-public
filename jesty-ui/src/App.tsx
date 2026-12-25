@@ -2469,6 +2469,9 @@ function LibraryScreen({
   const radioDjEverySongsRef = useRef(playbackSettings.radioDjEverySongs)
   radioDjEverySongsRef.current = playbackSettings.radioDjEverySongs
   const songsSinceDjRef = useRef(0)
+  const manualSkipStreakRef = useRef(0)
+  const lastManualSkipAtRef = useRef(0)
+  const previousDjSongIdRef = useRef<string | null>(null)
   const djEligibleTransitionRef = useRef<string | null>(null)
   const djPrefetchKeyRef = useRef('')
   const preparedDjRef = useRef<{
@@ -3682,6 +3685,7 @@ function LibraryScreen({
     crossfadeTriggeredRevisionRef.current = -1
     const target = targetVolumeForGain(prepared.gainDb)
     audioSongRef.current = prepared.song.id
+    manualSkipStreakRef.current = 0
     songsSinceDjRef.current += 1
     djEligibleTransitionRef.current = prepared.song.id
     const djReadyForIncoming = radioDjEnabledRef.current
@@ -3747,13 +3751,20 @@ function LibraryScreen({
     }
   }
 
-  function maybePrefetchRadioDj(remainingSeconds: number, durationSeconds: number) {
+  function maybePrefetchRadioDj(
+    positionSeconds: number,
+    remainingSeconds: number,
+    durationSeconds: number,
+  ) {
     if (!radioDjEnabledRef.current || isRadioRef.current || partyFollowing) return
+    // Do not burn TTS requests while the listener is skipping through tracks.
+    if (manualSkipStreakRef.current >= 3) return
     const current = queueRef.current[queueIndexRef.current]
     const nextSong = queueRef.current[queueIndexRef.current + 1]
     if (!current || !nextSong) return
     if (songsSinceDjRef.current + 1 < radioDjEverySongsRef.current) return
-    if (remainingSeconds > 35 && durationSeconds > 40) return
+    if (positionSeconds < 20 && durationSeconds > 35) return
+    if (remainingSeconds > 22 && durationSeconds > 35) return
     const key = `${current.id}:${nextSong.id}`
     if (djPrefetchKeyRef.current === key) return
     djPrefetchKeyRef.current = key
@@ -3870,6 +3881,7 @@ function LibraryScreen({
     // A guest waits for the host's next track; advancing locally would race
     // the host and snap back on the next poll.
     if (partySession.party && !partySession.isHost) return
+    manualSkipStreakRef.current = 0
     songsSinceDjRef.current += 1
     djEligibleTransitionRef.current = queueRef.current[queueIndexRef.current + 1]?.id ?? null
     onPlayNext()
@@ -3967,7 +3979,7 @@ function LibraryScreen({
     onPlaybackTime(position)
     updateTimeline(position)
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
-      maybePrefetchRadioDj(Math.max(0, audio.duration - position), audio.duration)
+      maybePrefetchRadioDj(position, Math.max(0, audio.duration - position), audio.duration)
     }
     maybeStartCrossfade()
   }
@@ -4469,7 +4481,20 @@ function LibraryScreen({
   }, [playbackSettings.radioDjEnabled])
 
   useEffect(() => {
-    if (activeDjSongIdRef.current && currentSong?.id !== activeDjSongIdRef.current) {
+    const nextId = currentSong?.id ?? null
+    const prevId = previousDjSongIdRef.current
+    previousDjSongIdRef.current = nextId
+    if (prevId && nextId && prevId !== nextId && djEligibleTransitionRef.current !== nextId) {
+      const now = Date.now()
+      manualSkipStreakRef.current = now - lastManualSkipAtRef.current <= 120_000
+        ? manualSkipStreakRef.current + 1
+        : 1
+      lastManualSkipAtRef.current = now
+      if (manualSkipStreakRef.current >= 3) {
+        clearPreparedDj()
+      }
+    }
+    if (activeDjSongIdRef.current && nextId !== activeDjSongIdRef.current) {
       stopActiveDj(true)
     }
   }, [currentSong?.id])
@@ -6742,14 +6767,13 @@ function LibraryScreen({
         <div className="player-options">
           {djBanner ? (
             <button
-              className="radio-dj-onair"
+              className="radio-dj-live"
               type="button"
-              title={`${djBanner.voiceLabel}: ${djBanner.script} (click to mute DJ)`}
+              aria-label="Mute Radio DJ"
               onClick={() => stopActiveDj(true)}
             >
-              <span className="radio-dj-onair__dot" aria-hidden="true" />
-              <span className="radio-dj-onair__tag">ON AIR</span>
-              <span className="radio-dj-onair__line">{djBanner.script}</span>
+              <span className="radio-dj-live__dot" aria-hidden="true" />
+              <span className="radio-dj-live__label">LIVE</span>
             </button>
           ) : (
             <span className="player-message" role="status">{playbackError || playerNotice}</span>

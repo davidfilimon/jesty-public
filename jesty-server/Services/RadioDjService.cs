@@ -42,11 +42,14 @@ public sealed partial class RadioDjService
             DefaultKokoroVoice: "bf_emma",
             DefaultOpenAiVoice: "shimmer",
             DefaultGeminiVoice: "Aoede",
-            GeminiStylePrompt: "Speak with bright, smiling, upbeat British pop FM radio presenter energy, playful and natural, talking over a song intro:",
+            GeminiStylePrompt:
+                "Perform this live on air like an electric, high-energy, laughing British pop FM radio presenter! " +
+                "Speak briskly and naturally with a huge smile in your voice, playful pitch swings, genuine excitement, " +
+                "warm conversational rhythm, and punchy hype on the artist and song names — never monotone, never robotic, never formal:",
             Speed: 1.07,
             SystemPrompt:
-                "You are a lively, bubbly, witty British female pop radio presenter on a hit FM station. " +
-                "Sound genuinely excited, playful, warm, and natural — like a real London FM DJ chatting between tracks."),
+                "You are an electric, bubbly, witty British female pop FM radio presenter live on air. " +
+                "Sound genuinely thrilled, playful, spontaneous, and fun — like a real London hit-radio DJ riffing with a friend, never scripted or corporate."),
         new(
             Id: "street",
             Label: "Voice 2 · Hit Radio",
@@ -573,9 +576,9 @@ public sealed partial class RadioDjService
                         content =
                             $"{voice.SystemPrompt} " +
                             $"Station name: {context.StationName}. " +
-                            "Write a lively, warm FM radio break (2 to 3 punchy sentences, around 30 to 48 words) bridging from the previous track into the next song. " +
-                            "Speak directly to the listener with upbeat energy and natural rhythm, mentioning the mood, era, or story before handing over to the track. " +
-                            "Use natural punctuation like exclamation marks, commas, and dashes for lively delivery. " +
+                            "Write an electric, playful, spontaneous live FM radio break (2 to 3 lively sentences, around 30 to 46 words) bridging from the last track into the next song. " +
+                            "Start with a fun natural reaction (like 'Oh wait!', 'Yes!', 'Hold everything!', or 'Okay, hear me out!'), tease the mood, era, or listening habit, and hype up the next artist and track with huge energy. " +
+                            "Avoid generic corporate filler like 'hope you are having a great day'. Use exclamation marks, dashes, and short punchy phrases so it sounds super alive when spoken. " +
                             "Output ONLY the spoken words: no quotation marks, no stage directions, no brackets, no emojis, no hashtags."
                     },
                     new
@@ -1036,58 +1039,58 @@ public sealed partial class RadioDjService
 
     private static string[] TemplatesFor(string voiceId, string bucket) => (voiceId, bucket) switch
     {
-        // --- Voice 1: Pop FM (lively British pop host, longer 2-3 sentence breaks) ---
+        // --- Voice 1: Pop FM (electric British pop host, lively 2-3 sentence breaks) ---
         ("classic", "oldie") =>
         [
-            "Wait a second, stop whatever you're doing because we're turning the clock all the way back to {year} on {station}! Some records never age a single day, and you already know every word to this one — turn it right up for {artist} with {title}!",
-            "Oh, here's an absolute classic that still owns the room! Leaving {prevArtist} behind and heading straight back to the {decade} — it's {artist} bringing {title} right back to your speakers!",
-            "You really can't beat a proper {decade} tune, can you? You're locked in to {station}, no ads and zero skips, and coming up right now from {year} it's {artist} with {title}!"
+            "Oh, stop everything right now! We're spinning the dial all the way back to {year} on {station}! Honestly, this record hasn't aged a single second — turn those speakers all the way up for {artist} with {title}!",
+            "Wait a second — YES! Leaving {prevArtist} behind and throwing it straight back to the {decade}! You already know every single word to this one, don't even pretend you don't — here's {artist} with {title}!",
+            "Okay, tell me you don't immediately smile when this one comes on! Straight out of {year}, zero skips on {station} — let's turn it up loud for {artist} and {title}!"
         ],
         ("classic", "era-jump") =>
         [
-            "Ooh, now that is a proper time jump! We just wrapped up {prevArtist}, and now we're flying all the way back to {year} on {station}. Buckle up — here comes {artist} with {title}!",
-            "Only on {station} do we jump straight from {prevArtist} into a {decade} gem without missing a beat! Keep the volume right where it is — up next, it's {artist} and {title}!"
+            "Whoa, talk about a plot twist! We literally just jumped off {prevArtist} and launched straight back into {year} on {station}! Love the chaos — crank it up for {artist} with {title}!",
+            "Hold everything! Only on {station} do we fly straight from {prevArtist} into a {decade} anthem without even blinking! Hands up — here comes {artist} and {title}!"
         ],
         ("classic", "throwback") =>
         [
-            "Yes! Take me straight back to {year} right now! After {prevArtist}, we're throwing it back to the {decade} with one you definitely haven't forgotten — here's {artist} with {title} on {station}!",
-            "Pure {decade} magic coming right up on {station}! Remember the very first time you heard this one? Turn the speakers up for {title} by {artist}!"
+            "Oh yes!! Take me straight back to {year} right this second! After {prevArtist}, we're unlocking a massive {decade} throwback on {station} — sing it loud, it's {artist} with {title}!",
+            "No way — this one! Pure {decade} gold coming right up on {station}! Remember how hard this hit in {year}? Turn it up for {title} by {artist}!"
         ],
         ("classic", "artist-streak") =>
         [
-            "Look, we are clearly not done with {artist} just yet, and honestly, why would we be? You're listening to {station}, keeping the streak alive right now with {title}!",
-            "Back to back {artist} on {station}, because one track was never going to be enough! Stay right where you are — rolling straight into {title}!"
+            "Haha, okay, clearly we are NOT done with {artist} yet — and honestly, why would we be?! You're locked in to {station}, keeping the streak red hot with {title}!",
+            "Back to back {artist} on {station}! One track was never going to be enough, so don't touch a thing — we're diving straight into {title}!"
         ],
         ("classic", "rediscovery") =>
         [
-            "Oh, where has this one been hiding?! It's been ages since this track hit your speakers, so we're dusting off a proper gem from your library right here on {station} — welcome back {artist} with {title}!",
-            "Long time no hear! We just dug deep into your library and pulled out a favorite you haven't spun in a while. So good to have {artist} back with {title}!"
+            "Oh!! Where on earth has this tune been hiding?! It's been ages since you last spun this gem, so we're bringing it straight back to life on {station} — welcome back {artist} with {title}!",
+            "Wait, remember this one?! We just raided the back of your library and pulled out an absolute banger you haven't heard in forever — here's {artist} with {title}!"
         ],
         ("classic", "favorite") =>
         [
-            "Oh, we both know there is zero chance you're skipping this next one! One of your absolute all-time favorites is back in rotation on {station} — volume all the way up for {artist} with {title}!",
-            "Certified heavy hitter coming right up after {prevArtist}! You've played this one a ton and it still hits every single time — let's hear it for {title} by {artist}!"
+            "Aha! We both know there is zero chance you're skipping this next one! One of your absolute all-time favorites just jumped back onto {station} — volume all the way up for {artist} with {title}!",
+            "Oh, here comes the anthem! Right after {prevArtist}, we're dropping a certified heavy hitter you clearly love — let's go! It's {title} by {artist}!"
         ],
         ("classic", "energy-up") =>
         [
-            "Alright, time to wake everybody up! We're shifting gears after {prevArtist} and cranking the energy right back up on {station} — here comes {artist} with {title}!",
-            "Hope you're ready, because we're turning the tempo all the way up right now! No slowing down on {station} — let's get into {artist} and {title}!"
+            "Alright, wake up everybody! Leaving {prevArtist} in the rearview and slamming the gas pedal right down on {station} — turn it up loud for {artist} with {title}!",
+            "Yes! Time to crank the energy straight through the roof! No slowing down on {station} — here comes {artist} with {title}!"
         ],
         ("classic", "energy-down") =>
         [
-            "Take a deep breath and catch your stride for a minute — after {prevArtist}, we're smoothing things right out on {station}. Settle in for {title} by {artist}.",
-            "Bringing the pulse down just a notch so you can enjoy the ride. You're listening to {station}, gliding straight into {artist} with {title}."
+            "Okay, catch your breath for two seconds! After {prevArtist}, we're switching gears and gliding into something super smooth on {station} — vibe out to {title} by {artist}.",
+            "Ooh, nice little breather right here! Dropping the tempo just a touch on {station} — let {artist} take it from here with {title}."
         ],
         ("classic", "late-night") =>
         [
-            "Still awake out there? Good, because {station} isn't going anywhere tonight! Leaving {prevArtist} behind and keeping the late-night soundtrack rolling with {artist} and {title}!",
-            "Late-night hours, city lights, and zero commercials right here on {station}. Stay with me — up next we've got {title} from {artist}!"
+            "Still awake out there?! Love that for us — {station} is wide awake with you! Sliding right out of {prevArtist} and keeping the night alive with {artist} and {title}!",
+            "Midnight club, hands up! City lights, zero commercials, and pure bangers right here on {station} — coming up next, it's {title} by {artist}!"
         ],
         ("classic", _) =>
         [
-            "You're locked in to {station}, keeping your soundtrack rolling with zero interruptions! That was {prevArtist}, and oh, I love what's coming up next — turn it up for {artist} with {title}!",
-            "Hope you're having a brilliant one wherever you're listening! No ads, just great records back to back on {station} — coming right up, it's {title} by {artist}!",
-            "Don't touch that dial! Your queue is on fire right now, and sliding in straight after {prevArtist} we've got {artist} with {title}!"
+            "Oh, I love this next pick! That was {prevArtist}, and your queue is honestly showing off right now on {station} — turn it right up for {artist} with {title}!",
+            "Yes! Don't touch that dial — zero ads, nonstop tunes right here on {station}, and dropping in hot right now it's {title} by {artist}!",
+            "Okay, hear me out — this transition is immaculate! Straight after {prevArtist}, we're rolling straight into {artist} with {title}!"
         ],
 
         // --- Voice 2: Radio Street ---

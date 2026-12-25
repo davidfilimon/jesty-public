@@ -617,7 +617,7 @@ export function EqualizerCard() {
                 <path className="equalizer-graph__curve" d={curvePath} />
               </svg>
 
-              {graphPoints.map(({ band, gain, x, y }) => {
+              {graphPoints.map(({ band, x, y }) => {
                 const isActive = activeBandIndex === band.index
                 const leftPct = (x / GRAPH_WIDTH) * 100
                 const topPct = (y / GRAPH_HEIGHT) * 100
@@ -627,11 +627,6 @@ export function EqualizerCard() {
                     key={band.frequency}
                     style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                   >
-                    {isActive && !controlsDisabled && (
-                      <span className="equalizer-graph__tooltip" aria-hidden="true">
-                        {formatEqualizerGain(gain)}
-                      </span>
-                    )}
                     <span className="equalizer-graph__dot" aria-hidden="true" />
                   </div>
                 )

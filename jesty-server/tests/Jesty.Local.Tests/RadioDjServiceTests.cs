@@ -31,8 +31,21 @@ public sealed class RadioDjServiceTests
         {
             Assert.Equal(HttpMethod.Get, request.Method);
             var path = request.RequestUri!.AbsolutePath;
-            var ok = path is "/health" or "/api/tags";
-            return Task.FromResult(new HttpResponseMessage(ok ? HttpStatusCode.OK : HttpStatusCode.NotFound));
+            if (path == "/health")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            }
+            if (path == "/api/tags")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"models\":[{\"name\":\"llama3.2:3b\"}]}",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         });
         var configured = CreateService(
             new Dictionary<string, string?>
@@ -49,6 +62,45 @@ public sealed class RadioDjServiceTests
         Assert.True(statusOn.LlmReachable);
         Assert.True(statusOn.Ready);
         Assert.Equal("Pulse FM", statusOn.StationName);
+    }
+
+    [Fact]
+    public async Task StatusProbeRequiresConfiguredLlmModelToBePresent()
+    {
+        var handler = new StubHttpMessageHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/health")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+            }
+            if (path == "/api/tags")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"models\":[{\"name\":\"some-other-model:latest\"}]}",
+                        Encoding.UTF8,
+                        "application/json")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:LlmUrl"] = "http://ollama:11434",
+                ["RadioDj:LlmModel"] = "llama3.2:3b"
+            },
+            handler);
+
+        var status = await service.GetStatusAsync();
+
+        Assert.True(status.TtsReachable);
+        Assert.True(status.Ready);
+        Assert.True(status.LlmConfigured);
+        Assert.False(status.LlmReachable);
     }
 
     [Fact]

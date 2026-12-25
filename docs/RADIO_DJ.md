@@ -22,9 +22,12 @@ server and an `ollama` container:
    helper after creating `.env`. The helper checks RAM, free disk, the NVIDIA
    GPU/VRAM and Docker's GPU runtime, picks CPU or CUDA automatically, starts
    the overlay and pulls the Ollama model only when the machine can handle it
-   (`--no-llm` skips it and keeps built-in scripts; `--llm-model=llama3.2:1b`
-   uses a smaller model). It downloads the overlay and `radio-dj-voices/` when
-   they are missing.
+   (`--no-llm` skips it, clears `RadioDj__LlmUrl` for the app and keeps built-in
+   scripts without Ollama retries; `--llm-model=llama3.2:1b` uses a smaller
+   model). It downloads the overlay and `radio-dj-voices/` when they are missing,
+   and persists the chosen image/device/GPU/LLM settings in
+   `radio-dj-gpu-override.yml` (a custom `RADIO_DJ_TTS_IMAGE` already in `.env`
+   is kept).
 
 2. Or start the overlay manually (the bundled `radio-dj-voices/jesty-dj.wav` is
    a usable default; replace it with your own 10–30 s dry recording and update
@@ -61,18 +64,19 @@ The default image is CPU-only. `scripts/radio-dj-setup.sh` chooses:
   patched image can be forced with `--gpu --force` (and setting its image via
   `RADIO_DJ_TTS_IMAGE`).
 
-For a manual CUDA start use the CUDA image, the device and the generated GPU
-override (or uncomment the `deploy` blocks in `docker-compose.radio-dj.yml`):
+The script stores the CUDA image, device and GPU reservation in
+`radio-dj-gpu-override.yml`; include it when running Compose manually so the
+CUDA settings persist:
 
 ```bash
-RADIO_DJ_TTS_IMAGE=ghcr.io/doguitar/chatterbox-tts-openai:cuda \
-RADIO_DJ_TTS_DEVICE=cuda:0 \
-docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml \
+  -f radio-dj-gpu-override.yml up -d
 ```
 
-Uncomment the `deploy` blocks in `docker-compose.radio-dj.yml` to reserve the
-GPU for `chatterbox` and/or `ollama`. Docker needs `nvidia-container-toolkit`
-for either.
+Without the script, uncomment the `deploy` blocks in
+`docker-compose.radio-dj.yml`, pass `RADIO_DJ_TTS_IMAGE=ghcr.io/doguitar/chatterbox-tts-openai:cuda`
+and `RADIO_DJ_TTS_DEVICE=cuda:0` (or put them in `.env`). Docker needs
+`nvidia-container-toolkit` for either.
 
 ## Voices and styles
 

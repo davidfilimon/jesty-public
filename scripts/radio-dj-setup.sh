@@ -58,6 +58,17 @@ ok() { printf '  [ok] %s\n' "$1"; }
 warn() { printf '  [warn] %s\n' "$1"; }
 fail() { printf '  [fail] %s\n' "$1" >&2; exit 1; }
 
+# Read a key from .env without sourcing the file. Used so a custom low-VRAM
+# RADIO_DJ_TTS_IMAGE already configured by the admin is never overwritten.
+env_value() {
+  KEY="$1"
+  [ -f .env ] || return 0
+  LINE=$(grep -E "^[[:space:]]*${KEY}=" .env 2>/dev/null | tail -n 1 || true)
+  [ -n "$LINE" ] || return 0
+  VALUE=${LINE#*=}
+  printf '%s' "$VALUE" | tr -d "\"'\r" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
 SCRIPT_DIR=""
 if [ -f "$0" ]; then
   SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || true)
@@ -237,15 +248,53 @@ if [ ! -f radio-dj-voices/voices.json ]; then
     || fail "Could not download radio-dj-voices/voices.json."
 fi
 
-GPU_OVERRIDE=""
+ENV_TTS_IMAGE=$(env_value RADIO_DJ_TTS_IMAGE)
+ENV_TTS_DEVICE=$(env_value RADIO_DJ_TTS_DEVICE)
+ENV_LLM_URL=$(env_value RADIO_DJ_LLM_URL)
+DEFAULT_CPU_IMAGE="ghcr.io/doguitar/chatterbox-tts-openai:cpu"
+DEFAULT_GPU_IMAGE="ghcr.io/doguitar/chatterbox-tts-openai:cuda"
+
+TTS_IMAGE=""
+TTS_DEVICE=""
 if [ "$GPU_MODE" != "none" ]; then
-  section "Writing GPU override"
-  cat > radio-dj-gpu-override.yml <<'YAML'
+  if [ -n "$ENV_TTS_IMAGE" ] && [ "$ENV_TTS_IMAGE" != "$DEFAULT_CPU_IMAGE" ]; then
+    TTS_IMAGE="$ENV_TTS_IMAGE"
+    echo "  Using RADIO_DJ_TTS_IMAGE from .env: $TTS_IMAGE"
+  else
+    TTS_IMAGE="$DEFAULT_GPU_IMAGE"
+  fi
+  if [ -n "$ENV_TTS_DEVICE" ] && [ "$ENV_TTS_DEVICE" != "cpu" ]; then
+    TTS_DEVICE="$ENV_TTS_DEVICE"
+  else
+    TTS_DEVICE="cuda:0"
+  fi
+fi
+
+CLEAR_LLM_URL=0
+if [ "$INSTALL_LLM" -ne 1 ] && [ -z "$ENV_LLM_URL" ]; then
+  CLEAR_LLM_URL=1
+fi
+
+OVERRIDE_FILE="radio-dj-gpu-override.yml"
+GPU_OVERRIDE=""
+if [ "$GPU_MODE" != "none" ] || [ "$CLEAR_LLM_URL" -eq 1 ]; then
+  section "Writing local override"
+  cat > "$OVERRIDE_FILE" <<'YAML'
 services:
 YAML
-  if [ "$GPU_MODE" = "both" ]; then
-    cat >> radio-dj-gpu-override.yml <<'YAML'
+  if [ "$CLEAR_LLM_URL" -eq 1 ]; then
+    cat >> "$OVERRIDE_FILE" <<'YAML'
+  app:
+    environment:
+      RadioDj__LlmUrl: ""
+YAML
+  fi
+  if [ "$GPU_MODE" != "none" ]; then
+    cat >> "$OVERRIDE_FILE" <<YAML
   chatterbox:
+    image: ${TTS_IMAGE}
+    environment:
+      TTS_DEVICE: ${TTS_DEVICE}
     deploy:
       resources:
         reservations:
@@ -253,6 +302,9 @@ YAML
             - driver: nvidia
               count: all
               capabilities: [gpu]
+YAML
+    if [ "$GPU_MODE" = "both" ]; then
+      cat >> "$OVERRIDE_FILE" <<'YAML'
   ollama:
     deploy:
       resources:
@@ -262,29 +314,17 @@ YAML
               count: all
               capabilities: [gpu]
 YAML
-  else
-    cat >> radio-dj-gpu-override.yml <<'YAML'
-  chatterbox:
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-YAML
+    fi
+    echo "  TTS image persisted: $TTS_IMAGE"
+    echo "  TTS device persisted: $TTS_DEVICE"
   fi
-  GPU_OVERRIDE="radio-dj-gpu-override.yml"
+  if [ "$CLEAR_LLM_URL" -eq 1 ]; then
+    echo "  LLM disabled for app (built-in scripts only)"
+  fi
+  GPU_OVERRIDE="$OVERRIDE_FILE"
   echo "  Wrote $GPU_OVERRIDE"
 else
-  rm -f radio-dj-gpu-override.yml
-fi
-
-export RADIO_DJ_TTS_IMAGE="ghcr.io/doguitar/chatterbox-tts-openai:cpu"
-export RADIO_DJ_TTS_DEVICE="cpu"
-if [ "$TTS_MODE" = "gpu" ]; then
-  export RADIO_DJ_TTS_IMAGE="ghcr.io/doguitar/chatterbox-tts-openai:cuda"
-  export RADIO_DJ_TTS_DEVICE="cuda:0"
+  rm -f "$OVERRIDE_FILE"
 fi
 
 COMPOSE_BASE="$COMPOSE -f docker-compose.yml -f docker-compose.radio-dj.yml"
@@ -346,6 +386,9 @@ fi
 printf '\nRadio DJ setup finished.\n'
 printf '  - Open Admin -> Setup -> Radio DJ and press Preview voice.\n'
 printf '  - The first synthesis downloads the Chatterbox weights into jesty-chatterbox-hf.\n'
+if [ -n "$GPU_OVERRIDE" ]; then
+  printf '  - Local settings are stored in %s; include -f %s when running compose manually.\n' "$GPU_OVERRIDE" "$GPU_OVERRIDE"
+fi
 if [ "$TTS_MODE" = "cpu" ]; then
   printf '  - CPU mode: generation is slower; the overlay raises the Voice/LLM timeout to 90 s.\n'
 fi

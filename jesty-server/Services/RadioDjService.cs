@@ -226,7 +226,7 @@ public sealed partial class RadioDjService
 
         var reachable = await RunStatusProbeAsync(
             "LLM",
-            token => ProbeLlmEndpointAsync(baseUri, settings.LlmApiKey, token),
+            token => ProbeLlmEndpointAsync(baseUri, settings.LlmApiKey, settings.LlmModel, token),
             cancellationToken);
         if (reachable is bool value)
         {
@@ -299,15 +299,142 @@ public sealed partial class RadioDjService
     private async Task<bool> ProbeLlmEndpointAsync(
         Uri baseUri,
         string? apiKey,
+        string model,
         CancellationToken cancellationToken)
     {
         var client = httpClientFactory.CreateClient(LlmHttpClientName);
-        Uri[] endpoints =
-        [
+        // Ollama answers /api/tags even when no model has been pulled, so the
+        // configured model has to be present before scripts are considered ready.
+        var tags = await ProbeModelListAsync(
+            client,
             BuildRootEndpoint(baseUri, "api/tags"),
+            apiKey,
+            model,
+            listProperty: "models",
+            idProperty: "name",
+            altIdProperty: "model",
+            cancellationToken);
+        if (tags is bool tagsResult)
+        {
+            return tagsResult;
+        }
+
+        var models = await ProbeModelListAsync(
+            client,
             BuildEndpoint(baseUri, "v1/models"),
-        ];
-        return await AnyProbeSucceedsAsync(client, endpoints, apiKey, cancellationToken);
+            apiKey,
+            model,
+            listProperty: "data",
+            idProperty: "id",
+            altIdProperty: null,
+            cancellationToken);
+        return models ?? false;
+    }
+
+    private static async Task<bool?> ProbeModelListAsync(
+        HttpClient client,
+        Uri endpoint,
+        string? apiKey,
+        string model,
+        string listProperty,
+        string idProperty,
+        string? altIdProperty,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        }
+
+        try
+        {
+            using var response = await client.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            if (response.Content is null)
+            {
+                return true;
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (body.Length > 256 * 1024)
+            {
+                return true;
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                if (!document.RootElement.TryGetProperty(listProperty, out var list)
+                    || list.ValueKind != JsonValueKind.Array)
+                {
+                    return true;
+                }
+
+                foreach (var item in list.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    if (item.TryGetProperty(idProperty, out var id)
+                        && ModelNameMatches(id.GetString(), model))
+                    {
+                        return true;
+                    }
+                    if (altIdProperty is not null
+                        && item.TryGetProperty(altIdProperty, out var altId)
+                        && ModelNameMatches(altId.GetString(), model))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+            catch (JsonException)
+            {
+                return true;
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (HttpRequestException)
+        {
+            return false;
+        }
+    }
+
+    private static bool ModelNameMatches(string? listed, string configured)
+    {
+        var name = listed?.Trim();
+        var wanted = configured.Trim();
+        if (string.IsNullOrEmpty(name) || wanted.Length == 0)
+        {
+            return false;
+        }
+
+        if (string.Equals(name, wanted, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        // Ollama stores an untagged model as ":latest".
+        if (!wanted.Contains(':')
+            && string.Equals(name, wanted + ":latest", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return !name.Contains(':')
+            && string.Equals(name + ":latest", wanted, StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<bool> AnyProbeSucceedsAsync(

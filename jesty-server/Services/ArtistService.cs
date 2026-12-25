@@ -42,11 +42,7 @@ public sealed class ArtistService(
             return cached;
         }
 
-        var delay = TimeSpan.FromMilliseconds(Math.Clamp(
-            configuration.GetValue("Artists:RequestDelayMilliseconds", 120),
-            0,
-            5_000));
-
+        var delay = RequestDelay();
         try
         {
             var client = httpClientFactory.CreateClient(HttpClientName);
@@ -54,26 +50,30 @@ public sealed class ArtistService(
             if (found is null)
             {
                 cache.Set(key, (ArtistProfile?)null, FailureCache);
+                cache.Set(PictureCacheKey(artist), (string?)null, FailureCache);
                 return null;
             }
 
             await DelayAsync(delay, cancellationToken);
             var details = await client.GetFromJsonAsync<DeezerArtist>(
-                $"/artist/{found.Value.Id}",
+                $"/artist/{found.Id}",
                 cancellationToken);
 
             await DelayAsync(delay, cancellationToken);
             var albums = await client.GetFromJsonAsync<DeezerArtistAlbums>(
-                $"/artist/{found.Value.Id}/albums?limit=100",
+                $"/artist/{found.Id}/albums?limit=100",
                 cancellationToken);
 
+            var picture = details?.PictureXl ?? details?.PictureBig
+                ?? found.PictureXl ?? found.PictureBig;
             var profile = new ArtistProfile(
-                details?.Name?.Trim() ?? found.Value.Name,
-                details?.PictureXl ?? details?.PictureBig,
-                details?.Link,
-                details?.NbFan,
+                details?.Name?.Trim() ?? found.Name?.Trim() ?? artist,
+                picture,
+                details?.Link ?? found.Link,
+                details?.NbFan ?? found.NbFan,
                 MapAlbums(albums?.Data));
             cache.Set(key, profile, ProfileCache);
+            cache.Set(PictureCacheKey(artist), picture, ProfileCache);
             return profile;
         }
         catch (Exception exception) when (
@@ -81,11 +81,70 @@ public sealed class ArtistService(
         {
             logger.LogInformation(exception, "Could not look up the artist {Artist}.", artist);
             cache.Set(key, (ArtistProfile?)null, FailureCache);
+            cache.Set(PictureCacheKey(artist), (string?)null, FailureCache);
             return null;
         }
     }
 
-    private static async Task<(long Id, string Name)?> FindArtistAsync(
+    /// <summary>
+    /// Just the artist photo for search suggestions. The full profile would also
+    /// fetch every release, which is unnecessary to render a row of results.
+    /// </summary>
+    public async Task<string?> GetPictureAsync(
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        var artist = name?.Trim();
+        if (string.IsNullOrWhiteSpace(artist) || artist.Length > 300)
+        {
+            return null;
+        }
+
+        var profileKey = CacheKey(artist);
+        if (cache.TryGetValue<ArtistProfile?>(profileKey, out var cachedProfile))
+        {
+            return cachedProfile?.PictureUrl;
+        }
+
+        var pictureKey = PictureCacheKey(artist);
+        if (cache.TryGetValue<string?>(pictureKey, out var cachedPicture))
+        {
+            return cachedPicture;
+        }
+
+        var delay = RequestDelay();
+        try
+        {
+            var client = httpClientFactory.CreateClient(HttpClientName);
+            var found = await FindArtistAsync(client, artist, delay, cancellationToken);
+            var picture = found?.PictureXl ?? found?.PictureBig;
+            if (found is not null && string.IsNullOrWhiteSpace(picture))
+            {
+                await DelayAsync(delay, cancellationToken);
+                var details = await client.GetFromJsonAsync<DeezerArtist>(
+                    $"/artist/{found.Id}",
+                    cancellationToken);
+                picture = details?.PictureXl ?? details?.PictureBig;
+            }
+
+            cache.Set(pictureKey, picture, string.IsNullOrWhiteSpace(picture) ? FailureCache : ProfileCache);
+            return picture;
+        }
+        catch (Exception exception) when (
+            exception is HttpRequestException or JsonException or TaskCanceledException)
+        {
+            logger.LogInformation(exception, "Could not look up the photo for {Artist}.", artist);
+            cache.Set(pictureKey, (string?)null, FailureCache);
+            return null;
+        }
+    }
+
+    private TimeSpan RequestDelay() => TimeSpan.FromMilliseconds(Math.Clamp(
+        configuration.GetValue("Artists:RequestDelayMilliseconds", 120),
+        0,
+        5_000));
+
+    private static async Task<DeezerArtist?> FindArtistAsync(
         HttpClient client,
         string artist,
         TimeSpan delay,
@@ -96,10 +155,9 @@ public sealed class ArtistService(
             $"/search/artist?q={Uri.EscapeDataString(artist)}&limit=5",
             cancellationToken);
         var candidates = search?.Data ?? [];
-        var match = candidates.FirstOrDefault(candidate => NameMatches(candidate.Name, artist))
+        return candidates.FirstOrDefault(candidate => NameMatches(candidate.Name, artist))
             ?? candidates.FirstOrDefault(candidate =>
                 Normalize(candidate.Name).Contains(Normalize(artist), StringComparison.Ordinal));
-        return match is null ? null : (match.Id, match.Name?.Trim() ?? artist);
     }
 
     private static IReadOnlyList<ArtistAlbum> MapAlbums(IEnumerable<DeezerRelease>? releases)
@@ -155,6 +213,9 @@ public sealed class ArtistService(
 
     private static string CacheKey(string artist) =>
         $"artist:profile:{Normalize(artist)}";
+
+    private static string PictureCacheKey(string artist) =>
+        $"artist:picture:{Normalize(artist)}";
 
     private static string Normalize(string? value)
     {

@@ -2139,6 +2139,7 @@ label {
 .search-artist__art {
   width: 28px;
   height: 28px;
+  overflow: hidden;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -2146,6 +2147,12 @@ label {
   flex: none;
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.search-artist__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .search-accounts__title {

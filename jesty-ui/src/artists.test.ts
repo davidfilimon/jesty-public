@@ -15,6 +15,8 @@ describe('artist credits', () => {
   it('opens the first collaborator of a plain comma list', () => {
     expect(primaryArtist('T.I., Young Thug')).toBe('T.I.')
     expect(primaryArtist('City Lights, Soft Circuits, Neon Drift')).toBe('City Lights')
+    expect(primaryArtist('Travis Scott, The Weeknd, Future')).toBe('Travis Scott')
+    expect(primaryArtist('Drake, The Weeknd')).toBe('Drake')
   })
 
   it('opens the lead artist of a feature and leaves the guest out', () => {

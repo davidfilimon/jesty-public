@@ -22,7 +22,8 @@ public sealed record PagedSongs(
 public sealed record ArtistSearchResult(
     string Name,
     int SongCount,
-    Guid? CoverSongId);
+    Guid? CoverSongId,
+    string? PictureUrl = null);
 
 public sealed record LibrarySongsQuery(
     string? Search = null,
@@ -64,9 +65,16 @@ public sealed class LibraryQueryService
     private static readonly Regex CollaboratorSplit = new(
         @"\s*[,;]\s*",
         RegexOptions.Compiled);
-    private static readonly Regex TheSegment = new(
-        @"^the\s",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex Whitespace = new(
+        @"\s+",
+        RegexOptions.Compiled);
+    // A comma is normally a co-credit separator, but these stage names really
+    // contain one. Keeping the list tiny avoids showing combined credits like
+    // "Travis Scott, The Weeknd, Future" as an artist profile.
+    private static readonly HashSet<string> CommaBandNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Tyler, The Creator",
+    };
 
     public static string PrimaryArtist(string? credit)
     {
@@ -92,7 +100,7 @@ public sealed class LibraryQueryService
             .Select(part => part.Trim())
             .Where(part => part.Length > 0)
             .ToArray();
-        if (segments.Length > 1 && segments.Skip(1).Any(segment => TheSegment.IsMatch(segment)))
+        if (segments.Length > 1 && CommaBandNames.Contains(Whitespace.Replace(lead, " ").Trim()))
         {
             return lead;
         }

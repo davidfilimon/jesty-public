@@ -136,7 +136,10 @@ public sealed class LibraryQueryServiceTests
             Song("Track 3", "Smiley, Connect-R", "Album 3", 3),
             Song("Track 4", "Smiley Band", "Album 4", 4),
             Song("Track 5", "Other feat. Smiley", "Album 5", 5),
-            Song("Track 6", "Ștefan Bănică", "Album 6", 6));
+            Song("Track 6", "Ștefan Bănică", "Album 6", 6),
+            Song("Track 7", "Travis Scott, The Weeknd, Future", "Album 7", 7),
+            Song("Track 8", "Travis Scott", "Album 8", 8),
+            Song("Track 9", "Tyler, The Creator", "Album 9", 9));
         await database.SaveChangesAsync();
 
         var service = new LibraryQueryService(database);
@@ -148,6 +151,13 @@ public sealed class LibraryQueryServiceTests
 
         var diacritics = await service.SearchArtistsAsync("stefan");
         Assert.Equal(["Ștefan Bănică"], diacritics.Select(artist => artist.Name).ToArray());
+        // Combined credits open the lead act only, never the whole guest list.
+        var travis = await service.SearchArtistsAsync("travis");
+        Assert.Equal(["Travis Scott"], travis.Select(artist => artist.Name).ToArray());
+        Assert.Equal(2, travis[0].SongCount);
+        // A real stage name that contains a comma is still one artist.
+        var tyler = await service.SearchArtistsAsync("tyler");
+        Assert.Equal(["Tyler, The Creator"], tyler.Select(artist => artist.Name).ToArray());
         Assert.Empty(await service.SearchArtistsAsync("s"));
     }
 

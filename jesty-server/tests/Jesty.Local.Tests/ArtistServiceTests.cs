@@ -49,6 +49,32 @@ public sealed class ArtistServiceTests
     }
 
     [Fact]
+    public async Task ReturnsJustThePhotoForSearchSuggestionsAndCachesIt()
+    {
+        using var handler = new DeezerHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.deezer.com") };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Artists:RequestDelayMilliseconds"] = "0"
+            })
+            .Build();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new ArtistService(
+            new StubFactory(http),
+            configuration,
+            cache,
+            NullLogger<ArtistService>.Instance);
+
+        var picture = await service.GetPictureAsync("Deftones");
+
+        Assert.Equal("https://cdn-images.dzcdn.net/artist.jpg", picture);
+        var calls = handler.Paths.Count;
+        Assert.Equal(picture, await service.GetPictureAsync("Deftones"));
+        Assert.Equal(calls, handler.Paths.Count);
+    }
+
+    [Fact]
     public async Task ReturnsNullWhenDeezerKnowsNoSuchArtist()
     {
         using var handler = new DeezerHandler { ArtistFound = false };
@@ -95,7 +121,7 @@ public sealed class ArtistServiceTests
             {
                 var body = ArtistFound
                     ? """
-                        {"data":[{"id":42,"name":"Deftones"}]}
+                        {"data":[{"id":42,"name":"Deftones","picture_xl":"https://cdn-images.dzcdn.net/artist.jpg"}]}
                         """
                     : """{"data":[]}""";
                 return Task.FromResult(Json(body));

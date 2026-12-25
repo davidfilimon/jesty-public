@@ -819,10 +819,19 @@ app.MapGet("/api/artists/search", async (
     string? q,
     int? limit,
     LibraryQueryService libraryQuery,
+    ArtistService artists,
     CancellationToken cancellationToken) =>
 {
     var results = await libraryQuery.SearchArtistsAsync(q, limit ?? 8, cancellationToken);
-    return Results.Ok(results);
+    if (results.Length == 0)
+    {
+        return Results.Ok(results);
+    }
+
+    // Enrich the suggestion rows with the same Deezer photo the artist page uses.
+    var enriched = await Task.WhenAll(results.Select(async result =>
+        result with { PictureUrl = await artists.GetPictureAsync(result.Name, cancellationToken) }));
+    return Results.Ok(enriched);
 }).RequireAuthorization("UserAccess");
 
 app.MapPut("/api/server/library-location", (

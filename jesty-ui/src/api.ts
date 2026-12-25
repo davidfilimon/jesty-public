@@ -1020,6 +1020,7 @@ export interface ArtistSearchResult {
   name: string
   songCount: number
   coverSongId: string | null
+  pictureUrl?: string | null
 }
 
 export function searchArtists(

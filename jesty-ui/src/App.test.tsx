@@ -6031,6 +6031,7 @@ describe('Jesty UI', () => {
         name: 'City Lights',
         songCount: 4,
         coverSongId: songs[0].id,
+        pictureUrl: 'https://cdn-images.dzcdn.net/city-lights.jpg',
       },
     ])
     render(<App />)
@@ -6043,8 +6044,11 @@ describe('Jesty UI', () => {
     const listbox = await screen.findByRole('listbox', { name: 'Accounts and artists' })
     const options = within(listbox).getAllByRole('option')
     expect(options).toHaveLength(2)
+    expect(options.length).toBe(2)
     expect(options[0].textContent).toContain('Account')
     expect(options[1].textContent).toContain('Artist · 4 songs')
+    expect(options[1].querySelector('img')?.getAttribute('src'))
+      .toBe('https://cdn-images.dzcdn.net/city-lights.jpg')
 
     fireEvent.click(options[1])
     expect(await screen.findByRole('dialog', { name: 'City Lights' })).toBeTruthy()

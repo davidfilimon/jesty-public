@@ -5448,7 +5448,9 @@ function LibraryScreen({
                         onClick={() => openSearchArtist(artist)}
                       >
                         <span className="search-artist__art" aria-hidden="true">
-                          <Icon name="music" size={14} />
+                          {artist.pictureUrl && /^https?:\/\//i.test(artist.pictureUrl)
+                            ? <img src={artist.pictureUrl} alt="" loading="lazy" />
+                            : <Icon name="music" size={14} />}
                         </span>
                         <span className="search-account__text">
                           <span className="search-account__name">{artist.name}</span>
@@ -5825,7 +5827,9 @@ function LibraryScreen({
                             onClick={() => openSearchArtist(artist)}
                           >
                             <span className="search-artist__art" aria-hidden="true">
-                              <Icon name="music" size={14} />
+                              {artist.pictureUrl && /^https?:\/\//i.test(artist.pictureUrl)
+                                ? <img src={artist.pictureUrl} alt="" loading="lazy" />
+                                : <Icon name="music" size={14} />}
                             </span>
                             <span className="search-account__text">
                               <span className="search-account__name">{artist.name}</span>

@@ -4240,8 +4240,8 @@ app.MapPost("/api/radio-dj/voice", async (
 .RequireAuthorization("UserAccess")
 .RequireRateLimiting("upload")
 .WithMetadata(
-    new RequestSizeLimitAttribute(15_000_000),
-    new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 15_000_000 });
+    new RequestSizeLimitAttribute(16_500_000),
+    new RequestFormLimitsAttribute { MultipartBodyLengthLimit = 16_500_000 });
 
 app.MapPut("/api/radio-dj/voice", async (
     UpdateRadioDjVoicePreferenceRequest request,

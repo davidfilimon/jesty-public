@@ -64,7 +64,11 @@ GPU for `chatterbox` and/or `ollama`.
   ```
 
   Years (`1985` → “nineteen eighty five”), `&`, `%`, `feat.`, `DJ`, `FM`, `TV`,
-  and similar tokens are expanded automatically.
+  common initialisms (`EDM`, `BPM`, `USA`, `UK`, `NYC`, `MTV`, `FYI`, `aka`, `etc.`)
+  and stylised artist/title spellings (`In Da Club` → “In duh Club”,
+  `Juice WRLD` → “Juice World”, `The Weeknd`, `P!nk`, `SZA`) are expanded
+  automatically. Your `RADIO_DJ_PRONUNCIATIONS` entries still run first and can
+  override any built-in hint.
 - **Script variety** — recent introductions are remembered per listener and
   passed back to the LLM so it does not reuse the same opening every break.
 - **Audio mastering** — when FFmpeg is available the server trims silence,
@@ -75,8 +79,10 @@ GPU for `chatterbox` and/or `ollama`.
   clean speech plus its exact transcript in Profile → Radio DJ, then switch
   between the server's default voice and their own. The server trims and
   converts the upload to mono WAV with FFmpeg, keeps it private to that account,
-  and sends it to Chatterbox as a one-shot clone. If the custom voice fails, the
-  break falls back to the server's default voice.
+  and sends it to Chatterbox as a one-shot clone. Both the bundled
+  `chatterbox-tts-openai` image and `devnen/Chatterbox-TTS-Server` are supported
+  (the latter via `/upload_reference` + JSON `/tts`). If the custom voice fails,
+  the break falls back to the server's default voice.
 - **Mixing** — the music ducks to 22% with a short ramp while the host speaks;
   the browser adds a gentle safety EQ/compressor on top of the mastered clip.
 - **Preview** — Profile → Radio DJ and Admin → Setup → Radio DJ both have a

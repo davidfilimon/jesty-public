@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -31,6 +32,96 @@ public sealed partial class RadioDjService
     private const int MaxTtsAudioBytes = 4 * 1024 * 1024;
     private const int MaxScriptLength = 460;
     private static readonly TimeSpan ClipTtl = TimeSpan.FromMinutes(5);
+
+    // Spoken replacements applied after admin overrides and before symbol
+    // normalisation. Initialisms are matched case-sensitively so ordinary
+    // lowercase words ("us", "am", "ep") keep their normal pronunciation.
+    private static readonly (Regex Pattern, string Replacement)[] BuiltInPronunciations =
+    [
+        // Slang and stylised song/artist spellings.
+        (new Regex(@"\bIn Da\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "In duh"),
+        (new Regex(@"\bDa Club\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "duh Club"),
+        (new Regex(@"\bWRLD\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "World"),
+        (new Regex(@"\bWeeknd\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Weekend"),
+        (new Regex(@"\bP!nk\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Pink"),
+        (new Regex(@"\bSZA\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Sizza"),
+        (new Regex(@"\bPlayboi\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Playboy"),
+        (new Regex(@"\b2pac\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Tupac"),
+        (new Regex(@"\*?NSYNC\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "in sync"),
+        (new Regex(@"\b6ix9ine\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Six Nine"),
+        (new Regex(@"\bPnB Rock\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "P and B Rock"),
+        (new Regex(@"\bXXXTentacion\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "X X X Tentacion"),
+        (new Regex(@"\bB\.I\.G\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Big"),
+        (new Regex(@"\bH\.E\.R\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "her"),
+        (new Regex(@"\bM\.I\.A\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "M I A"),
+        (new Regex(@"\bT\.I\.", RegexOptions.CultureInvariant), "T I"),
+        (new Regex(@"\bR\.I\.P\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "rest in peace"),
+        (new Regex(@"\bDJs\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Dee Jays"),
+
+        // Music, media and everyday initialisms (uppercase only).
+        (new Regex(@"\bEDM\b", RegexOptions.CultureInvariant), "ee dee emm"),
+        (new Regex(@"\bBPM\b", RegexOptions.CultureInvariant), "bee pee emm"),
+        (new Regex(@"\bLP\b", RegexOptions.CultureInvariant), "el pee"),
+        (new Regex(@"\bEP\b", RegexOptions.CultureInvariant), "ee pee"),
+        (new Regex(@"\bCD\b", RegexOptions.CultureInvariant), "see dee"),
+        (new Regex(@"\bDVD\b", RegexOptions.CultureInvariant), "dee vee dee"),
+        (new Regex(@"\bVHS\b", RegexOptions.CultureInvariant), "vee aitch ess"),
+        (new Regex(@"\bVIP\b", RegexOptions.CultureInvariant), "vee eye pee"),
+        (new Regex(@"\bMC\b", RegexOptions.CultureInvariant), "em cee"),
+        (new Regex(@"\bMTV\b", RegexOptions.CultureInvariant), "em tee vee"),
+        (new Regex(@"\bNYC\b", RegexOptions.CultureInvariant), "en why see"),
+        (new Regex(@"\bN\.Y\.C\.?", RegexOptions.CultureInvariant), "en why see"),
+        (new Regex(@"\bLA\b", RegexOptions.CultureInvariant), "el ay"),
+        (new Regex(@"\bL\.A\.?", RegexOptions.CultureInvariant), "el ay"),
+        (new Regex(@"\bDC\b", RegexOptions.CultureInvariant), "dee see"),
+        (new Regex(@"\bD\.C\.?", RegexOptions.CultureInvariant), "dee see"),
+        (new Regex(@"\bLPs\b", RegexOptions.CultureInvariant), "el pees"),
+        (new Regex(@"\bEPs\b", RegexOptions.CultureInvariant), "ee pees"),
+        (new Regex(@"\bCDs\b", RegexOptions.CultureInvariant), "see dees"),
+        (new Regex(@"\bUSA\b", RegexOptions.CultureInvariant), "you ess ay"),
+        (new Regex(@"\bU\.S\.A\.?", RegexOptions.CultureInvariant), "you ess ay"),
+        (new Regex(@"\bUS\b", RegexOptions.CultureInvariant), "you ess"),
+        (new Regex(@"\bU\.S\.?", RegexOptions.CultureInvariant), "you ess"),
+        (new Regex(@"\bUK\b", RegexOptions.CultureInvariant), "you kay"),
+        (new Regex(@"\bU\.K\.?", RegexOptions.CultureInvariant), "you kay"),
+        (new Regex(@"\bAI\b", RegexOptions.CultureInvariant), "ay eye"),
+        (new Regex(@"\bVR\b", RegexOptions.CultureInvariant), "vee are"),
+        (new Regex(@"\bAR\b", RegexOptions.CultureInvariant), "ay are"),
+        (new Regex(@"\bHD\b", RegexOptions.CultureInvariant), "aitch dee"),
+        (new Regex(@"\bUSB\b", RegexOptions.CultureInvariant), "you ess bee"),
+        (new Regex(@"\bEQ\b", RegexOptions.CultureInvariant), "ee cue"),
+        (new Regex(@"\bCEO\b", RegexOptions.CultureInvariant), "see ee oh"),
+        (new Regex(@"\bFBI\b", RegexOptions.CultureInvariant), "eff bee eye"),
+        (new Regex(@"\bCIA\b", RegexOptions.CultureInvariant), "see eye ay"),
+        (new Regex(@"\bNBA\b", RegexOptions.CultureInvariant), "en bee ay"),
+        (new Regex(@"\bNFL\b", RegexOptions.CultureInvariant), "en eff el"),
+        (new Regex(@"\bTLC\b", RegexOptions.CultureInvariant), "tee el see"),
+        (new Regex(@"\bBTS\b", RegexOptions.CultureInvariant), "bee tee ess"),
+        (new Regex(@"\bMP3\b", RegexOptions.CultureInvariant), "em pee three"),
+        (new Regex(@"\bRIP\b", RegexOptions.CultureInvariant), "rest in peace"),
+        (new Regex(@"\bOMG\b", RegexOptions.CultureInvariant), "oh em gee"),
+        (new Regex(@"\bFYI\b", RegexOptions.CultureInvariant), "for your information"),
+        (new Regex(@"\bBTW\b", RegexOptions.CultureInvariant), "by the way"),
+        (new Regex(@"\bIMO\b", RegexOptions.CultureInvariant), "in my opinion"),
+        (new Regex(@"\bIDK\b", RegexOptions.CultureInvariant), "I don't know"),
+        (new Regex(@"\bTBH\b", RegexOptions.CultureInvariant), "to be honest"),
+        (new Regex(@"\ba\.m\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "ay emm"),
+        (new Regex(@"\bp\.m\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "pee emm"),
+        (new Regex(@"(?<=\d)\s?AM\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), " ay emm"),
+        (new Regex(@"(?<=\d)\s?PM\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), " pee emm"),
+
+        // Common written abbreviations.
+        (new Regex(@"\ba\.k\.a\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "also known as"),
+        (new Regex(@"\baka\b\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "also known as"),
+        (new Regex(@"\be\.g\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "for example"),
+        (new Regex(@"\bi\.e\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "that is"),
+        (new Regex(@"\betc\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "et cetera"),
+        (new Regex(@"\bapprox\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "approximately"),
+        (new Regex(@"\bw/o\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "without"),
+        (new Regex(@"\bw/", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "with "),
+        (new Regex(@"\bb/c\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "because"),
+        (new Regex(@"\bprod\b\.?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "produced"),
+    ];
 
     private const string HostSystemPrompt =
         "You are an electric, bubbly, witty British female pop FM radio presenter live on air. " +
@@ -469,100 +560,45 @@ public sealed partial class RadioDjService
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(settings.Timeout);
 
-            var endpoint = BuildEndpoint(settings.TtsBaseUri!, "v1/audio/speech");
-            using var message = new HttpRequestMessage(HttpMethod.Post, endpoint);
-            if (!string.IsNullOrWhiteSpace(settings.TtsApiKey))
-            {
-                message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.TtsApiKey);
-            }
-
             var input = PrepareTtsInput(script, settings.Pronunciations);
+            (byte[] Bytes, string ContentType)? synthesized;
             if (customVoice is not null)
             {
-                // Chatterbox's one-shot clone endpoint takes the reference WAV
-                // and its transcript as multipart fields; nothing is written to
-                // the shared voices.json or served from disk.
-                var form = new MultipartFormDataContent
-                {
-                    { new StringContent(settings.TtsModel), "model" },
-                    { new StringContent(input), "input" },
-                    { new StringContent("clone"), "voice" },
-                    { new StringContent("wav"), "response_format" },
-                    { new StringContent(customVoice.RefText), "ref_text" },
-                };
-                var audioContent = new ByteArrayContent(customVoice.AudioData);
-                audioContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-                form.Add(audioContent, "ref_audio", "reference.wav");
-                message.Content = form;
+                synthesized = await TrySynthesizeOneShotCloneAsync(
+                    client,
+                    settings,
+                    input,
+                    customVoice,
+                    timeoutCts.Token);
+                synthesized ??= await TrySynthesizeReferenceCloneAsync(
+                    client,
+                    settings,
+                    input,
+                    customVoice,
+                    timeoutCts.Token);
             }
             else
             {
-                var payload = new Dictionary<string, object?>
+                using var message = CreateSpeechRequest(settings, voice, input);
+                using var response = await client.SendAsync(
+                    message,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    timeoutCts.Token);
+                if (!response.IsSuccessStatusCode)
                 {
-                    ["model"] = settings.TtsModel,
-                    ["input"] = input,
-                    ["voice"] = voice,
-                    ["response_format"] = "wav",
-                };
-                if (settings.TtsTemperature is { } temperature)
-                {
-                    payload["temperature"] = temperature;
-                }
-                if (settings.TtsExaggeration is { } exaggeration)
-                {
-                    payload["exaggeration"] = exaggeration;
-                }
-                if (settings.TtsCfgWeight is { } cfgWeight)
-                {
-                    payload["cfg_weight"] = cfgWeight;
-                }
-                if (settings.TtsSpeed is { } speed)
-                {
-                    payload["speed"] = speed;
-                }
-                message.Content = JsonContent.Create(payload);
-            }
-
-            using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
-            if (!response.IsSuccessStatusCode)
-            {
-                logger.LogWarning("Radio DJ TTS returned HTTP {StatusCode}.", (int)response.StatusCode);
-                return null;
-            }
-
-            var contentLength = response.Content.Headers.ContentLength;
-            if (contentLength is > MaxTtsAudioBytes)
-            {
-                logger.LogWarning("Radio DJ TTS response exceeded {Limit} bytes.", MaxTtsAudioBytes);
-                return null;
-            }
-
-            await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token);
-            using var buffer = new MemoryStream();
-            var chunk = new byte[16 * 1024];
-            int read;
-            while ((read = await stream.ReadAsync(chunk, timeoutCts.Token)) > 0)
-            {
-                if (buffer.Length + read > MaxTtsAudioBytes)
-                {
-                    logger.LogWarning("Radio DJ TTS audio stream exceeded {Limit} bytes.", MaxTtsAudioBytes);
+                    logger.LogWarning("Radio DJ TTS returned HTTP {StatusCode}.", (int)response.StatusCode);
                     return null;
                 }
-                buffer.Write(chunk, 0, read);
+
+                synthesized = await ReadAudioResponseAsync(response, timeoutCts.Token);
             }
 
-            if (buffer.Length == 0)
+            if (synthesized is null)
             {
                 return null;
             }
 
-            var contentType = response.Content.Headers.ContentType?.MediaType;
-            if (string.IsNullOrWhiteSpace(contentType) || !contentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
-            {
-                contentType = "audio/wav";
-            }
-
-            var audioBytes = buffer.ToArray();
+            var (audioBytes, contentType) = synthesized.Value;
             if (settings.MasterAudio)
             {
                 var mastered = await RadioDjAudioMaster.TryMasterAsync(
@@ -584,6 +620,214 @@ public sealed partial class RadioDjService
             logger.LogWarning(exception, "Radio DJ TTS synthesis failed.");
             return null;
         }
+    }
+
+    private static HttpRequestMessage CreateSpeechRequest(RadioDjConfig settings, string voice, string input)
+    {
+        var message = new HttpRequestMessage(
+            HttpMethod.Post,
+            BuildEndpoint(settings.TtsBaseUri!, "v1/audio/speech"));
+        ApplyTtsAuth(message, settings);
+
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = settings.TtsModel,
+            ["input"] = input,
+            ["voice"] = voice,
+            ["response_format"] = "wav",
+        };
+        if (settings.TtsTemperature is { } temperature)
+        {
+            payload["temperature"] = temperature;
+        }
+        if (settings.TtsExaggeration is { } exaggeration)
+        {
+            payload["exaggeration"] = exaggeration;
+        }
+        if (settings.TtsCfgWeight is { } cfgWeight)
+        {
+            payload["cfg_weight"] = cfgWeight;
+        }
+        if (settings.TtsSpeed is { } speed)
+        {
+            payload["speed"] = speed;
+        }
+
+        message.Content = JsonContent.Create(payload);
+        return message;
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> TrySynthesizeOneShotCloneAsync(
+        HttpClient client,
+        RadioDjConfig settings,
+        string input,
+        CustomVoiceReference customVoice,
+        CancellationToken cancellationToken)
+    {
+        // Chatterbox's one-shot clone endpoint takes the reference WAV
+        // and its transcript as multipart fields; nothing is written to
+        // the shared voices.json or served from disk.
+        using var message = new HttpRequestMessage(
+            HttpMethod.Post,
+            BuildEndpoint(settings.TtsBaseUri!, "v1/audio/speech"));
+        ApplyTtsAuth(message, settings);
+
+        var form = new MultipartFormDataContent
+        {
+            { new StringContent(settings.TtsModel), "model" },
+            { new StringContent(input), "input" },
+            { new StringContent("clone"), "voice" },
+            { new StringContent("wav"), "response_format" },
+            { new StringContent(customVoice.RefText), "ref_text" },
+        };
+        var audioContent = new ByteArrayContent(customVoice.AudioData);
+        audioContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+        form.Add(audioContent, "ref_audio", "reference.wav");
+        message.Content = form;
+
+        using var response = await client.SendAsync(
+            message,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogDebug(
+                "Radio DJ one-shot clone returned HTTP {StatusCode}; trying reference upload clone.",
+                (int)response.StatusCode);
+            return null;
+        }
+
+        return await ReadAudioResponseAsync(response, cancellationToken);
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> TrySynthesizeReferenceCloneAsync(
+        HttpClient client,
+        RadioDjConfig settings,
+        string input,
+        CustomVoiceReference customVoice,
+        CancellationToken cancellationToken)
+    {
+        // devnen/Chatterbox-TTS-Server exposes /upload_reference + a JSON /tts
+        // clone route instead of a multipart /v1/audio/speech clone. Uploading
+        // under a content-addressed name lets the server skip repeat uploads
+        // while keeping each listener's reference private behind an opaque id.
+        var referenceName = BuildReferenceFilename(customVoice.AudioData);
+        using (var upload = new HttpRequestMessage(
+            HttpMethod.Post,
+            BuildRootEndpoint(settings.TtsBaseUri!, "upload_reference")))
+        {
+            ApplyTtsAuth(upload, settings);
+            var form = new MultipartFormDataContent();
+            var audioContent = new ByteArrayContent(customVoice.AudioData);
+            audioContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+            form.Add(audioContent, "files", referenceName);
+            upload.Content = form;
+
+            using var uploadResponse = await client.SendAsync(upload, cancellationToken);
+            if (!uploadResponse.IsSuccessStatusCode)
+            {
+                logger.LogDebug(
+                    "Radio DJ reference voice upload returned HTTP {StatusCode}.",
+                    (int)uploadResponse.StatusCode);
+                return null;
+            }
+        }
+
+        using var message = new HttpRequestMessage(
+            HttpMethod.Post,
+            BuildRootEndpoint(settings.TtsBaseUri!, "tts"));
+        ApplyTtsAuth(message, settings);
+        var payload = new Dictionary<string, object?>
+        {
+            ["text"] = input,
+            ["voice_mode"] = "clone",
+            ["reference_audio_filename"] = referenceName,
+            ["output_format"] = "wav",
+        };
+        if (settings.TtsTemperature is { } temperature)
+        {
+            payload["temperature"] = Math.Clamp(temperature, 0.0, 1.5);
+        }
+        if (settings.TtsExaggeration is { } exaggeration)
+        {
+            payload["exaggeration"] = exaggeration;
+        }
+        if (settings.TtsCfgWeight is { } cfgWeight)
+        {
+            payload["cfg_weight"] = Math.Clamp(cfgWeight, 0.2, 1.0);
+        }
+        if (settings.TtsSpeed is { } speed)
+        {
+            payload["speed_factor"] = speed;
+        }
+        message.Content = JsonContent.Create(payload);
+
+        using var response = await client.SendAsync(
+            message,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            logger.LogDebug(
+                "Radio DJ reference clone TTS returned HTTP {StatusCode}.",
+                (int)response.StatusCode);
+            return null;
+        }
+
+        return await ReadAudioResponseAsync(response, cancellationToken);
+    }
+
+    private async Task<(byte[] Bytes, string ContentType)?> ReadAudioResponseAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var contentLength = response.Content.Headers.ContentLength;
+        if (contentLength is > MaxTtsAudioBytes)
+        {
+            logger.LogWarning("Radio DJ TTS response exceeded {Limit} bytes.", MaxTtsAudioBytes);
+            return null;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > MaxTtsAudioBytes)
+            {
+                logger.LogWarning("Radio DJ TTS audio stream exceeded {Limit} bytes.", MaxTtsAudioBytes);
+                return null;
+            }
+            buffer.Write(chunk, 0, read);
+        }
+
+        if (buffer.Length == 0)
+        {
+            return null;
+        }
+
+        var contentType = response.Content.Headers.ContentType?.MediaType;
+        if (string.IsNullOrWhiteSpace(contentType) || !contentType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase))
+        {
+            contentType = "audio/wav";
+        }
+
+        return (buffer.ToArray(), contentType);
+    }
+
+    private static void ApplyTtsAuth(HttpRequestMessage message, RadioDjConfig settings)
+    {
+        if (!string.IsNullOrWhiteSpace(settings.TtsApiKey))
+        {
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.TtsApiKey);
+        }
+    }
+
+    private static string BuildReferenceFilename(byte[] audioData)
+    {
+        var hash = SHA256.HashData(audioData);
+        return $"jesty-voice-{Convert.ToHexString(hash.AsSpan(0, 8)).ToLowerInvariant()}.wav";
     }
 
     internal static string? SanitizeScript(string? raw)
@@ -735,6 +979,11 @@ public sealed partial class RadioDjService
                     _ => to,
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             }
+        }
+
+        foreach (var (pattern, replacement) in BuiltInPronunciations)
+        {
+            text = pattern.Replace(text, replacement);
         }
 
         text = text.Replace("&", " and ", StringComparison.Ordinal);
@@ -1278,6 +1527,16 @@ public sealed partial class RadioDjService
             && relativePath.StartsWith("v1/", StringComparison.OrdinalIgnoreCase))
         {
             relativePath = relativePath[3..];
+        }
+        return new Uri($"{normalized}/{relativePath.TrimStart('/')}");
+    }
+
+    private static Uri BuildRootEndpoint(Uri baseUri, string relativePath)
+    {
+        var normalized = baseUri.AbsoluteUri.TrimEnd('/');
+        if (normalized.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = normalized[..^3];
         }
         return new Uri($"{normalized}/{relativePath.TrimStart('/')}");
     }

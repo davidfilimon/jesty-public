@@ -251,7 +251,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
         <span>Enable Radio DJ</span>
       </label>
 
-      {available && (
+      {available && settings.radioDjEnabled && (
         <div className="radio-dj-settings__preview">
           <button
             className="text-button"
@@ -267,7 +267,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
         </div>
       )}
 
-      {available && (
+      {available && settings.radioDjEnabled && (
         <div className="playback-settings__field radio-dj-voice">
           <div className="playback-settings__label-row">
             <span className="playback-settings__label">Voice</span>

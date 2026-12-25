@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Jesty.Music.Api.Contracts;
 using Jesty.Music.Api.Domain;
 using Jesty.Music.Api.Infrastructure;
@@ -43,6 +44,42 @@ public sealed class RadioDjServiceTests
         Assert.Equal(
             "ASAP Rocky and Kesha spent 100 dollars on Sign albums",
             RadioDjService.PrepareTtsInput("A$AP Rocky and Ke$ha spent $100 on $ign albums"));
+    }
+
+    [Fact]
+    public void TtsInputReadsSlangTitlesAndStylisedNames()
+    {
+        Assert.Equal(
+            "In duh Club by Juice World",
+            RadioDjService.PrepareTtsInput("In Da Club by Juice WRLD"));
+        Assert.Equal(
+            "The Weekend, Sizza, Pink and Playboy",
+            RadioDjService.PrepareTtsInput("The Weeknd, SZA, P!nk and Playboi"));
+        // Similar-looking names must not be rewritten.
+        Assert.Equal(
+            "Da Vinci and DaBaby",
+            RadioDjService.PrepareTtsInput("Da Vinci and DaBaby"));
+    }
+
+    [Fact]
+    public void TtsInputExpandsCommonAbbreviations()
+    {
+        Assert.Equal(
+            "Juice World, also known as The Weekend, et cetera on em tee vee in the you ess ay",
+            RadioDjService.PrepareTtsInput("Juice WRLD, AKA The Weeknd, etc. on MTV in the USA"));
+        Assert.Equal(
+            "rest in peace tee el see and bee tee ess at 9 pee emm",
+            RadioDjService.PrepareTtsInput("RIP TLC and BTS at 9PM"));
+        Assert.Equal(
+            "ee dee emm with bee pee emm",
+            RadioDjService.PrepareTtsInput("EDM w/ BPM"));
+        Assert.Equal(
+            "el ay at 9 pee emm with Dee Jays",
+            RadioDjService.PrepareTtsInput("L.A. at 9 p.m. with DJs"));
+        // Lowercase English words that look like initialisms stay intact.
+        Assert.Equal(
+            "tell us a story",
+            RadioDjService.PrepareTtsInput("tell us a story"));
     }
 
     [Fact]
@@ -546,6 +583,106 @@ public sealed class RadioDjServiceTests
         Assert.True(response.HasAudio);
         Assert.Equal("jesty-dj.wav", response.Voice);
         Assert.Equal(["jesty-dj.wav"], voices);
+    }
+
+    [Fact]
+    public async Task FallsBackToReferenceUploadCloneForDevnenStyleServer()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "Quiet Orbit",
+            Artist = "City Lights",
+            FilePath = "/music/Quiet Orbit.m4a",
+            Format = "m4a",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Songs.Add(song);
+        database.UserRadioVoices.Add(new UserRadioVoice
+        {
+            UserId = userId,
+            RefText = "Hello from my custom voice",
+            AudioData = [0x52, 0x49, 0x46, 0x46, 0x24, 0x00],
+            DurationSeconds = 5,
+            UseCustom = true,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+
+        string? uploadContentType = null;
+        string? referenceName = null;
+        string? ttsVoiceMode = null;
+        string? ttsReferenceName = null;
+        string? ttsInput = null;
+        var wavBytes = new byte[] { 0x52, 0x49, 0x46, 0x46, 0x24, 0x00 };
+        var handler = new StubHttpMessageHandler(async request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/audio/speech", StringComparison.Ordinal))
+            {
+                // devnen's OpenAI route is JSON-only and rejects multipart.
+                return new HttpResponseMessage(HttpStatusCode.UnprocessableEntity);
+            }
+
+            if (path == "/upload_reference")
+            {
+                uploadContentType = request.Content?.Headers.ContentType?.MediaType;
+                var raw = Encoding.UTF8.GetString(await request.Content!.ReadAsByteArrayAsync());
+                var match = Regex.Match(raw, @"filename=""?([^""\r\n;]+)");
+                referenceName = match.Success ? match.Groups[1].Value.Trim() : null;
+                var json = JsonSerializer.Serialize(new
+                {
+                    message = "Processed 1 file(s).",
+                    uploaded_files = referenceName is null ? Array.Empty<string>() : new[] { referenceName }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (path == "/tts")
+            {
+                var body = await request.Content!.ReadAsStringAsync();
+                using var document = JsonDocument.Parse(body);
+                ttsVoiceMode = document.RootElement.GetProperty("voice_mode").GetString();
+                ttsReferenceName = document.RootElement.GetProperty("reference_audio_filename").GetString();
+                ttsInput = document.RootElement.GetProperty("text").GetString();
+                var content = new ByteArrayContent(wavBytes);
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                // A trailing /v1 must still resolve devnen's root routes.
+                ["RadioDj:TtsUrl"] = "http://homeserver:8004/v1",
+                ["RadioDj:TtsVoice"] = "jesty-dj.wav"
+            },
+            handler);
+
+        var response = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, null, 20),
+            database,
+            CancellationToken.None);
+
+        Assert.NotNull(response);
+        Assert.True(response.HasAudio);
+        Assert.Equal("custom", response.Voice);
+        Assert.Equal("multipart/form-data", uploadContentType);
+        Assert.NotNull(referenceName);
+        Assert.StartsWith("jesty-voice-", referenceName);
+        Assert.EndsWith(".wav", referenceName);
+        Assert.Equal("clone", ttsVoiceMode);
+        Assert.Equal(referenceName, ttsReferenceName);
+        Assert.False(string.IsNullOrWhiteSpace(ttsInput));
     }
 
     [Fact]

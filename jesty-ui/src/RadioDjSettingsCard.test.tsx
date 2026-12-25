@@ -96,6 +96,11 @@ describe('RadioDjSettingsCard', () => {
 
     render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
 
+    const toggle = screen.getByLabelText('Enable Radio DJ') as HTMLInputElement
+    await waitFor(() => expect(toggle.disabled).toBe(false))
+    expect(screen.queryByRole('button', { name: 'Preview voice' })).toBeNull()
+    fireEvent.click(toggle)
+
     const button = await screen.findByRole('button', { name: 'Preview voice' })
     fireEvent.click(button)
 
@@ -163,6 +168,10 @@ describe('RadioDjSettingsCard', () => {
     })
 
     render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
+
+    const toggle = screen.getByLabelText('Enable Radio DJ') as HTMLInputElement
+    await waitFor(() => expect(toggle.disabled).toBe(false))
+    fireEvent.click(toggle)
 
     const fileInput = await screen.findByLabelText('Audio file') as HTMLInputElement
     const transcript = screen.getByLabelText('Transcript') as HTMLTextAreaElement

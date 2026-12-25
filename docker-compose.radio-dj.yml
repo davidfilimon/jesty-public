@@ -1,4 +1,4 @@
-# Optional GTA-style AI Radio DJ add-on for Jesty (Kokoro TTS + Ollama LLM).
+# Optional AI Radio DJ add-on for Jesty (Kokoro TTS + Ollama LLM).
 #
 # Start alongside the main stack (CPU mode):
 #   docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d

@@ -34,31 +34,31 @@ describe('RadioDjSettingsCard', () => {
       voices: [
         {
           id: 'classic',
-          label: 'Voice 1 · Classic FM',
-          stationTag: 'Classic FM',
-          description: 'Warm FM radio host.',
-          sampleLine: 'Welcome to Jesty FM.',
+          label: 'Voice 1 · Pop FM',
+          stationTag: 'Pop FM',
+          description: 'Lively British pop radio host.',
+          sampleLine: 'Welcome to Jesty FM!',
         },
         {
           id: 'street',
-          label: 'Voice 2 · Radio Street',
-          stationTag: 'Radio Street',
-          description: 'Hip-hop selector.',
-          sampleLine: 'Windows down.',
+          label: 'Voice 2 · Hit Radio',
+          stationTag: 'Hit Radio',
+          description: 'Bright expressive host.',
+          sampleLine: 'Keeping the energy high!',
         },
         {
           id: 'midnight',
-          label: 'Voice 3 · Late Night FM',
-          stationTag: 'Late Night FM',
-          description: 'After-hours host.',
-          sampleLine: 'City lights.',
+          label: 'Voice 3 · Night Drive',
+          stationTag: 'Night Drive',
+          description: 'Warm evening host.',
+          sampleLine: 'City lights flying by.',
         },
         {
           id: 'chaotic',
-          label: 'Voice 4 · Unhinged FM',
-          stationTag: 'Unhinged FM',
-          description: 'Dry sarcastic host.',
-          sampleLine: 'Brace yourself.',
+          label: 'Voice 4 · Drive Time',
+          stationTag: 'Drive Time',
+          description: 'Upbeat quick-witted host.',
+          sampleLine: 'Hands on the wheel!',
         },
       ],
     })
@@ -82,7 +82,7 @@ describe('RadioDjSettingsCard', () => {
       expect(screen.getByText('Studio voice (Kokoro) + Local AI')).toBeTruthy()
     })
 
-    const voice2 = screen.getByRole('button', { name: /Voice 2 · Radio Street/ })
+    const voice2 = screen.getByRole('button', { name: /Voice 2 · Hit Radio/ })
     fireEvent.click(voice2)
     expect(voice2.getAttribute('aria-pressed')).toBe('true')
     expect(readPlaybackSettings().radioDjVoice).toBe('street')
@@ -102,7 +102,7 @@ describe('RadioDjSettingsCard', () => {
     vi.mocked(previewRadioDjVoice).mockResolvedValue({
       script: 'Here is an oldie from 1982 — Michael Jackson.',
       voice: 'chaotic',
-      voiceLabel: 'Voice 4 · Unhinged FM',
+      voiceLabel: 'Voice 4 · Drive Time',
       usedLlm: false,
       hasAudio: false,
       clipId: null,

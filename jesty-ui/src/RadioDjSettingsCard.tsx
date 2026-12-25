@@ -21,7 +21,7 @@ interface RadioDjSettingsCardProps {
 }
 
 /**
- * GTA-style AI Radio DJ preferences. Everything stays hidden behind the master
+ * Optional AI Radio DJ preferences. Everything stays hidden behind the master
  * toggle until the listener opts in.
  */
 export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProps) {
@@ -85,6 +85,8 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
       if (response.hasAudio && response.audioUrl) {
         blobUrl = await withAccessToken((token) => fetchRadioDjClipUrl(token, response.audioUrl!))
         previewBlobUrlRef.current = blobUrl
+      } else if (status?.ttsConfigured) {
+        setPreviewError('Kokoro voice engine did not return audio yet — playing browser fallback.')
       }
       activePreviewRef.current = playRadioDjClip({
         blobUrl,
@@ -129,7 +131,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
           )}
         </div>
         <p>
-          Optional GTA-style radio host that talks briefly over the start of upcoming
+          Optional radio host that talks briefly over the start of upcoming
           tracks using your library, eras, and listening history.
         </p>
       </div>
@@ -150,7 +152,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
             <div className="playback-settings__label-row">
               <span>DJ Voice</span>
               <span className="playback-settings__value">
-                {voices.find((voice) => voice.id === settings.radioDjVoice)?.stationTag ?? 'Classic FM'}
+                {voices.find((voice) => voice.id === settings.radioDjVoice)?.stationTag ?? 'Pop FM'}
               </span>
             </div>
             <div className="radio-dj-voices" role="group" aria-label="Radio DJ voice">

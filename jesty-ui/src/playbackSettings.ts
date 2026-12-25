@@ -9,7 +9,7 @@ export interface PlaybackSettings {
   crossfadeSeconds: number
   /** Publish the currently playing track to Discord Rich Presence on desktop. */
   discordRichPresence: boolean
-  /** Spoken GTA-style radio host intros between queued songs. */
+  /** Spoken FM radio host intros between queued songs. */
   radioDjEnabled: boolean
   /** Selected DJ persona / voice profile. */
   radioDjVoice: RadioDjVoiceId

@@ -155,7 +155,7 @@ public sealed class RadioDjServiceTests
         Assert.NotNull(response.ClipId);
         Assert.Equal($"/api/radio-dj/clips/{response.ClipId}", response.AudioUrl);
         Assert.Equal("Keep the windows down — Travis Scott is up next with SICKO MODE!", response.Script);
-        Assert.Equal("am_fenrir", capturedTtsVoice);
+        Assert.Equal("af_heart", capturedTtsVoice);
         Assert.Equal(response.Script, capturedTtsInput);
 
         // Owner can fetch the clip; another user cannot.

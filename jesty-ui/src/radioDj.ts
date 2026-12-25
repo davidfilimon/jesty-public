@@ -5,31 +5,31 @@ import type { RadioDjVoiceId } from './playbackSettings'
 export const DEFAULT_RADIO_DJ_VOICES: readonly RadioDjVoiceProfile[] = [
   {
     id: 'classic',
-    label: 'Voice 1 · Classic FM',
-    stationTag: 'Classic FM',
-    description: 'Warm FM radio host for classics, throwbacks, and timeless cuts.',
-    sampleLine: "You're locked in to Jesty FM — turning the dial back for a timeless classic up next.",
+    label: 'Voice 1 · Pop FM',
+    stationTag: 'Pop FM',
+    description: 'Lively, upbeat British radio host with playful energy and pop flair.',
+    sampleLine: "Oh, turn this one right up! You're listening to Jesty FM, and we've got a huge tune coming up next!",
   },
   {
     id: 'street',
-    label: 'Voice 2 · Radio Street',
-    stationTag: 'Radio Street',
-    description: 'Laid-back West Coast hip-hop and R&B selector.',
-    sampleLine: 'Keep the windows down — we got heavy bass and zero skips coming right up.',
+    label: 'Voice 2 · Hit Radio',
+    stationTag: 'Hit Radio',
+    description: 'Bright, expressive host with high energy and natural flow.',
+    sampleLine: "Don't touch that dial — we are keeping the energy high right here on Jesty FM!",
   },
   {
     id: 'midnight',
-    label: 'Voice 3 · Late Night FM',
-    stationTag: 'Late Night FM',
-    description: 'Velvety after-hours host for moody grooves and night drives.',
-    sampleLine: "City lights rolling by — let's ease right into the next record on Late Night FM.",
+    label: 'Voice 3 · Night Drive',
+    stationTag: 'Night Drive',
+    description: 'Warm, charismatic evening host for smooth vibes and late drives.',
+    sampleLine: 'City lights flying by — settle in, this next track is pure gold on Jesty FM.',
   },
   {
     id: 'chaotic',
-    label: 'Voice 4 · Unhinged FM',
-    stationTag: 'Unhinged FM',
-    description: 'Dry, sarcastic GTA talk-radio host with sharp one-liners.',
-    sampleLine: "Look, I don't make the rules, your queue does. Brace yourself, this next one's coming in hot.",
+    label: 'Voice 4 · Drive Time',
+    stationTag: 'Drive Time',
+    description: 'Upbeat, quick-witted host with cheeky banter and fast pacing.',
+    sampleLine: "Alright, hands on the wheel — your queue just threw a curveball and honestly, I'm here for it!",
   },
 ]
 
@@ -90,7 +90,7 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     element.volume = safeVolume
     audio = element
 
-    // Add a subtle FM radio broadcast EQ + compressor when AudioContext exists.
+    // Add a clean studio FM announcer EQ + gentle compressor (full bandwidth, never boxy).
     try {
       const Ctx = window.AudioContext
         ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -99,28 +99,29 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
         const source = ctx.createMediaElementSource(element)
         const highPass = ctx.createBiquadFilter()
         highPass.type = 'highpass'
-        highPass.frequency.value = 150
+        highPass.frequency.value = 75
+
+        const warmth = ctx.createBiquadFilter()
+        warmth.type = 'lowshelf'
+        warmth.frequency.value = 170
+        warmth.gain.value = 1.5
 
         const presence = ctx.createBiquadFilter()
         presence.type = 'peaking'
-        presence.frequency.value = 2400
-        presence.Q.value = 1.1
-        presence.gain.value = 3.0
-
-        const lowPass = ctx.createBiquadFilter()
-        lowPass.type = 'lowpass'
-        lowPass.frequency.value = 7800
+        presence.frequency.value = 3200
+        presence.Q.value = 0.9
+        presence.gain.value = 1.8
 
         const compressor = ctx.createDynamicsCompressor()
-        compressor.threshold.value = -18
-        compressor.ratio.value = 4
-        compressor.attack.value = 0.006
-        compressor.release.value = 0.14
+        compressor.threshold.value = -16
+        compressor.ratio.value = 3
+        compressor.attack.value = 0.008
+        compressor.release.value = 0.16
 
         source.connect(highPass)
-        highPass.connect(presence)
-        presence.connect(lowPass)
-        lowPass.connect(compressor)
+        highPass.connect(warmth)
+        warmth.connect(presence)
+        presence.connect(compressor)
         compressor.connect(ctx.destination)
         audioCtx = ctx
         if (ctx.state === 'suspended') {
@@ -139,13 +140,13 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   }
 
   // No server TTS clip: try browser SpeechSynthesis so the listener can still
-  // test the GTA DJ timing and ducking before connecting Kokoro on the server.
+  // test the DJ timing and ducking before connecting Kokoro on the server.
   const synth = typeof window !== 'undefined' ? window.speechSynthesis : undefined
   if (synth && typeof SpeechSynthesisUtterance !== 'undefined' && options.script.trim()) {
     try {
       synth.cancel()
       const utterance = new SpeechSynthesisUtterance(options.script)
-      utterance.lang = 'en-US'
+      utterance.lang = options.voice === 'classic' ? 'en-GB' : 'en-US'
       utterance.volume = safeVolume
       const tuning = browserVoiceTuning(options.voice)
       utterance.rate = tuning.rate
@@ -179,14 +180,14 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
 function browserVoiceTuning(voice: RadioDjVoiceId): { rate: number; pitch: number } {
   switch (voice) {
     case 'street':
-      return { rate: 1.04, pitch: 0.9 }
+      return { rate: 1.08, pitch: 1.06 }
     case 'midnight':
-      return { rate: 0.94, pitch: 1.04 }
+      return { rate: 1.0, pitch: 1.02 }
     case 'chaotic':
-      return { rate: 1.07, pitch: 0.96 }
+      return { rate: 1.1, pitch: 1.0 }
     case 'classic':
     default:
-      return { rate: 1.01, pitch: 0.94 }
+      return { rate: 1.08, pitch: 1.08 }
   }
 }
 
@@ -197,10 +198,10 @@ function pickBrowserEnglishVoice(
   const english = voices.filter((v) => v.lang.toLowerCase().startsWith('en'))
   if (english.length === 0) return null
   const preferredNames: Record<RadioDjVoiceId, string[]> = {
-    classic: ['daniel', 'alex', 'aaron', 'david', 'google us english'],
-    street: ['fred', 'mark', 'guy', 'alex', 'google us english'],
-    midnight: ['samantha', 'karen', 'victoria', 'serena', 'zira'],
-    chaotic: ['daniel', 'oliver', 'arthur', 'george', 'google uk english male'],
+    classic: ['serena', 'kate', 'martha', 'stephanie', 'google uk english female', 'samantha'],
+    street: ['samantha', 'ava', 'allison', 'google us english', 'zira'],
+    midnight: ['victoria', 'karen', 'moira', 'samantha'],
+    chaotic: ['daniel', 'oliver', 'alex', 'aaron', 'google uk english male'],
   }
   for (const needle of preferredNames[persona]) {
     const found = english.find((v) => v.name.toLowerCase().includes(needle))

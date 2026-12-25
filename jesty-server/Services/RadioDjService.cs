@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Jesty.Music.Api.Services;
 
 /// <summary>
-/// Generates short GTA-style radio host transitions between queued tracks using
+/// Generates short FM radio host transitions between queued tracks using
 /// library metadata, listening history, an optional OpenAI-compatible LLM, and
 /// an optional OpenAI-compatible TTS backend (such as Kokoro-FastAPI).
 /// </summary>
@@ -29,52 +29,52 @@ public sealed partial class RadioDjService
     [
         new(
             Id: "classic",
-            Label: "Voice 1 · Classic FM",
-            StationTag: "Classic FM",
-            Description: "Warm FM radio host for classics, throwbacks, and timeless cuts.",
-            SampleLine: "You're locked in to Jesty FM — turning the dial back for a timeless classic up next.",
-            DefaultKokoroVoice: "am_michael",
-            DefaultOpenAiVoice: "onyx",
-            Speed: 1.02,
+            Label: "Voice 1 · Pop FM",
+            StationTag: "Pop FM",
+            Description: "Lively, upbeat British radio host with playful energy and pop flair.",
+            SampleLine: "Oh, turn this one right up! You're listening to Jesty FM, and we've got a huge tune coming up next!",
+            DefaultKokoroVoice: "bf_emma",
+            DefaultOpenAiVoice: "shimmer",
+            Speed: 1.07,
             SystemPrompt:
-                "You are a warm, charismatic classic FM radio DJ (think GTA Vice City / Los Santos Rock Radio). " +
-                "Keep it smooth, upbeat, and nostalgic."),
+                "You are a lively, bubbly, witty British female pop radio presenter on a hit FM station. " +
+                "Sound genuinely excited, playful, warm, and natural — like a real London FM DJ chatting between tracks."),
         new(
             Id: "street",
-            Label: "Voice 2 · Radio Street",
-            StationTag: "Radio Street",
-            Description: "Laid-back West Coast hip-hop and R&B selector.",
-            SampleLine: "Keep the windows down — we got heavy bass and zero skips coming right up.",
-            DefaultKokoroVoice: "am_fenrir",
-            DefaultOpenAiVoice: "echo",
-            Speed: 1.03,
+            Label: "Voice 2 · Hit Radio",
+            StationTag: "Hit Radio",
+            Description: "Bright, expressive host with high energy and natural flow.",
+            SampleLine: "Don't touch that dial — we are keeping the energy high right here on Jesty FM!",
+            DefaultKokoroVoice: "af_heart",
+            DefaultOpenAiVoice: "nova",
+            Speed: 1.06,
             SystemPrompt:
-                "You are a cool, laid-back West Coast hip-hop and R&B radio DJ (think GTA Radio Los Santos). " +
-                "Keep it effortless, confident, and streetwise without forcing slang."),
+                "You are a bright, super expressive, charismatic female FM radio host. " +
+                "Sound upbeat, natural, conversational, and energetic — never stiff or robotic."),
         new(
             Id: "midnight",
-            Label: "Voice 3 · Late Night FM",
-            StationTag: "Late Night FM",
-            Description: "Velvety after-hours host for moody grooves and night drives.",
-            SampleLine: "City lights rolling by — let's ease right into the next record on Late Night FM.",
+            Label: "Voice 3 · Night Drive",
+            StationTag: "Night Drive",
+            Description: "Warm, charismatic evening host for smooth vibes and late drives.",
+            SampleLine: "City lights flying by — settle in, this next track is pure gold on Jesty FM.",
             DefaultKokoroVoice: "af_bella",
-            DefaultOpenAiVoice: "nova",
-            Speed: 0.97,
+            DefaultOpenAiVoice: "alloy",
+            Speed: 1.03,
             SystemPrompt:
-                "You are a smooth, velvety late-night FM radio host (think GTA Non-Stop-Pop / Mirror Park after midnight). " +
-                "Keep it intimate, relaxed, and stylish."),
+                "You are a warm, charming, stylish evening FM radio host with effortless charm and gentle energy. " +
+                "Keep it intimate, lively, and human."),
         new(
             Id: "chaotic",
-            Label: "Voice 4 · Unhinged FM",
-            StationTag: "Unhinged FM",
-            Description: "Dry, sarcastic GTA talk-radio host with sharp one-liners.",
-            SampleLine: "Look, I don't make the rules, your queue does. Brace yourself, this next one's coming in hot.",
-            DefaultKokoroVoice: "bm_george",
-            DefaultOpenAiVoice: "fable",
-            Speed: 1.04,
+            Label: "Voice 4 · Drive Time",
+            StationTag: "Drive Time",
+            Description: "Upbeat, quick-witted host with cheeky banter and fast pacing.",
+            SampleLine: "Alright, hands on the wheel — your queue just threw a curveball and honestly, I'm here for it!",
+            DefaultKokoroVoice: "am_puck",
+            DefaultOpenAiVoice: "echo",
+            Speed: 1.08,
             SystemPrompt:
-                "You are a dry, witty, deadpan GTA-style radio DJ with light sarcasm and sharp comedic timing. " +
-                "Tease the listener's taste playfully, never mean or profane.")
+                "You are an upbeat, cheeky, quick-witted male drive-time FM radio DJ with playful humor and lively pacing. " +
+                "Tease the listener's queue warmly and keep the energy moving, never mean or profane.")
     ];
 
     private static readonly IReadOnlyDictionary<string, VoiceDefinition> VoiceById =
@@ -320,8 +320,9 @@ public sealed partial class RadioDjService
                         content =
                             $"{voice.SystemPrompt} " +
                             $"Station name: {context.StationName}. " +
-                            "Write ONE short spoken radio intro (1 to 2 punchy sentences, maximum 26 words) introducing the next song. " +
-                            "Speak directly to the listener as if talking over the opening bars of the song. " +
+                            "Write ONE short, lively spoken radio intro (1 to 2 punchy sentences, maximum 26 words) introducing the next song. " +
+                            "Speak directly to the listener with natural energy and rhythm as if talking over the opening bars of the song. " +
+                            "Use natural punctuation like exclamation marks or commas for lively delivery. " +
                             "Output ONLY the spoken words: no quotation marks, no stage directions, no brackets, no emojis, no hashtags."
                     },
                     new
@@ -572,65 +573,65 @@ public sealed partial class RadioDjService
 
     private static string[] TemplatesFor(string voiceId, string bucket) => (voiceId, bucket) switch
     {
-        // --- Voice 1: Classic FM ---
+        // --- Voice 1: Pop FM (lively British pop host) ---
         ("classic", "oldie") =>
         [
-            "Here's an oldie that never loses its magic — {artist} with {title}, straight from {year}.",
-            "Turning the clock back to {year} on {station}. You already know this one: {artist}, {title}.",
-            "Some records age like gold. Here's a timeless {decade} classic from {artist}.",
-            "Taking it all the way back to {year} — turn it up for {artist} and {title}."
+            "Oh, here's an absolute classic from {year}! Turn it right up for {artist} with {title}!",
+            "Wait a second, we're taking it all the way back to {year} on {station}! You know every word to this one — {artist}, {title}!",
+            "Here's an oldie that still owns the dance floor! Straight from the {decade}, it's {artist} with {title}!",
+            "You can't beat a proper {decade} banger! Let's hear it for {artist} and {title}!"
         ],
         ("classic", "era-jump") =>
         [
-            "Now that's a time jump — leaving {prevArtist} behind and heading back to {year} with {artist}.",
-            "Switching eras right here on {station}. From {prevArtist} straight into {artist} with {title}.",
-            "Only on {station} do we jump straight from {prevArtist} into a {decade} cut from {artist}."
+            "Ooh, what a switch-up! Leaving {prevArtist} behind and jumping straight back to {year} with {artist}!",
+            "Love a good time jump on {station}! From {prevArtist} right into {artist} with {title}!",
+            "Hold on, we're switching decades right now — goodbye {prevArtist}, hello {artist}!"
         ],
         ("classic", "throwback") =>
         [
-            "A proper {decade} throwback coming up next — {artist} with {title}.",
-            "Remember where you were in {year}? Here's {artist} bringing back {title}.",
-            "Classic {decade} energy on {station}: here's {title} by {artist}."
+            "Yes! A proper {decade} throwback coming right up — {artist} with {title}!",
+            "Take me straight back to {year}! Here's {artist} bringing back {title} on {station}!",
+            "Pure {decade} magic right here — turn it up for {title} by {artist}!"
         ],
         ("classic", "artist-streak") =>
         [
-            "Not done with {artist} just yet — keeping the streak alive with {title}.",
-            "Back to back {artist} on {station}. Here comes {title}.",
-            "Double dose of {artist} — rolling straight into {title}."
+            "Not done with {artist} yet, and honestly why would we be? Here comes {title}!",
+            "Back to back {artist} on {station}! Let's keep it going with {title}!",
+            "Double {artist} energy right now — rolling straight into {title}!"
         ],
         ("classic", "rediscovery") =>
         [
-            "Been a while since this one hit the speakers — welcome back {artist} with {title}.",
-            "Dusting off a gem from your library: {title} by {artist}.",
-            "Long time no hear — bringing back {artist} right here on {station}."
+            "Oh! Where has this one been hiding? Welcome back {artist} with {title}!",
+            "Dusting off a total gem from your library — it's {title} by {artist}!",
+            "Long time no hear! So good to have {artist} back on {station}!"
         ],
         ("classic", "favorite") =>
         [
-            "One of your all-time heavy hitters coming up next — {artist} with {title}.",
-            "You never skip this one, and neither do we. Here's {artist}, {title}.",
-            "Certified favorite in the rotation — turn up {title} by {artist}."
+            "Oh, we both know this one's your favorite! Volume up for {artist} with {title}!",
+            "Zero chance you're skipping this — here comes {artist}, {title}!",
+            "Certified favorite in the mix! Let's sing along to {title} by {artist}!"
         ],
         ("classic", "energy-up") =>
         [
-            "Time to wake the room up — stepping up the tempo with {artist} and {title}.",
-            "Shifting gears into high energy next: here's {artist} with {title}."
+            "Alright, time to wake everybody up! Stepping up the tempo with {artist} and {title}!",
+            "Let's turn this party all the way up — here comes {artist} with {title}!"
         ],
         ("classic", "energy-down") =>
         [
-            "Let's bring the pulse down a notch — easing into {title} by {artist}.",
-            "Taking a breather right here on {station} with {artist}."
+            "Catch your breath for a second — we're gliding right into {title} by {artist}.",
+            "Taking it nice and breezy on {station} with {artist}!"
         ],
         ("classic", "late-night") =>
         [
-            "Late-night hours on {station}. Keeping you company with {artist} and {title}.",
-            "Past midnight and still spinning — here's {title} from {artist}."
+            "Still awake? Good, because {station} isn't slowing down — here's {artist} with {title}!",
+            "Late-night vibes and great tunes — spinning {title} from {artist}!"
         ],
         ("classic", _) =>
         [
-            "You're locked in to {station}. Up next, {artist} with {title}.",
-            "Keeping the music rolling — here comes {title} by {artist}.",
-            "Next up in the mix on {station}: {artist}, {title}.",
-            "No commercials, just good records. Here's {artist} with {title}."
+            "You're locked in to {station}, and oh, I love this next one — {artist} with {title}!",
+            "Keep the good times rolling! Up next, it's {title} by {artist}!",
+            "No ads, just nonstop bangers on {station} — here's {artist}, {title}!",
+            "Don't go anywhere! Coming right up, {artist} with {title}!"
         ],
 
         // --- Voice 2: Radio Street ---

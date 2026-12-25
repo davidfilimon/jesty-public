@@ -31,6 +31,7 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   let outputGain: GainNode | null = null
   let safetyTimer: number | null = null
   let stopTimer: number | null = null
+  let endTimer: number | null = null
 
   const finish = () => {
     if (finished) return
@@ -42,6 +43,10 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     if (stopTimer !== null) {
       window.clearTimeout(stopTimer)
       stopTimer = null
+    }
+    if (endTimer !== null) {
+      window.clearTimeout(endTimer)
+      endTimer = null
     }
     if (audio) {
       audio.onended = null
@@ -127,7 +132,16 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     // Plain HTMLAudioElement playback is a clean fallback.
   }
 
-  element.onended = finish
+  // The media element reaches its end before the Web Audio graph has finished
+  // playing its buffered tail. Closing the context on the same tick truncated
+  // the final word and produced a hard cut/click, so let the tail drain first.
+  element.onended = () => {
+    if (finished || endTimer !== null) return
+    endTimer = window.setTimeout(() => {
+      endTimer = null
+      finish()
+    }, 180)
+  }
   element.onerror = finish
   void element.play().catch(finish)
 

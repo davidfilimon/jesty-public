@@ -14,8 +14,10 @@ internal static class RadioDjAudioMaster
     private static readonly TimeSpan MasteringTimeout = TimeSpan.FromSeconds(15);
 
     // Trim leading/trailing silence, clean rumble and low-mids, lift presence,
-    // level the voice, normalise to -16 LUFS, then add a short pre/post roll so
-    // the clip never starts or ends on a click.
+    // level the voice, normalise to -16 LUFS, then fade the last syllable into a
+    // short natural post-roll. The fade prevents the sentence ending on a hard
+    // cutoff/click, and the silence gives the browser time to drain its Web Audio
+    // buffer before the context is closed.
     private const string FilterChain =
         "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB," +
         "areverse,silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB,areverse," +
@@ -25,8 +27,9 @@ internal static class RadioDjAudioMaster
         "treble=g=0.8:f=8000," +
         "acompressor=threshold=-18dB:ratio=4:attack=5:release=120:makeup=2," +
         "loudnorm=I=-16:TP=-1.5:LRA=11," +
+        "areverse,afade=t=in:st=0:d=0.08,areverse," +
         "adelay=120:all=1," +
-        "apad=pad_dur=0.12";
+        "apad=pad_dur=0.28";
 
     public static async Task<byte[]?> TryMasterAsync(
         byte[] input,

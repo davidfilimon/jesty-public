@@ -2625,8 +2625,10 @@ function LibraryScreen({
       return
     }
     if (!deck.paused) {
+      // A linear ramp brings the music back gently instead of surging up right
+      // as the host finishes the last syllable.
       startVolumeFade(
-        [{ audio: deck, from: deck.volume, to: target, curve: 'sine' }],
+        [{ audio: deck, from: deck.volume, to: target, curve: 'linear' }],
         durationMs,
       )
     } else {
@@ -3909,7 +3911,7 @@ function LibraryScreen({
         if (audioSongRef.current === songId) {
           // If the music is still fading in from a crossfade, just retarget
           // that fade; replacing it would drop the outgoing deck's cleanup.
-          restoreDeckVolume(currentDeck, 900)
+          restoreDeckVolume(currentDeck, 1100)
         } else {
           currentDeck.volume = targetVolumeRef.current
         }

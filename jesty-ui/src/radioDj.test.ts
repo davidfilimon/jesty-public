@@ -111,7 +111,8 @@ describe('playRadioDjClip', () => {
     expect(FakeAudioElement.instances[0]!.pause).toHaveBeenCalled()
   })
 
-  it('reports done immediately at the natural end of the clip', () => {
+  it('lets the audio tail drain before closing the context at the natural end', () => {
+    vi.useFakeTimers()
     const onDone = vi.fn()
     playRadioDjClip({
       blobUrl: 'blob:voice',
@@ -119,6 +120,11 @@ describe('playRadioDjClip', () => {
       onDone,
     })
     FakeAudioElement.instances[0]!.onended?.()
+    expect(onDone).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(179)
+    expect(onDone).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
     expect(onDone).toHaveBeenCalledTimes(1)
+    expect(FakeAudioElement.instances[0]!.pause).toHaveBeenCalled()
   })
 })

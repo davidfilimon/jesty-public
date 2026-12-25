@@ -829,9 +829,24 @@ app.MapGet("/api/artists/search", async (
         return Results.Ok(results);
     }
 
-    // Enrich the suggestion rows with the same Deezer photo the artist page uses.
+    // Enrich the suggestion rows with the same Deezer photo the artist page uses,
+    // but never let a slow or unreachable Deezer hold up typing in the search bar.
+    using var photoCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    photoCts.CancelAfter(TimeSpan.FromMilliseconds(800));
     var enriched = await Task.WhenAll(results.Select(async result =>
-        result with { PictureUrl = await artists.GetPictureAsync(result.Name, cancellationToken) }));
+    {
+        try
+        {
+            return result with
+            {
+                PictureUrl = await artists.GetPictureAsync(result.Name, photoCts.Token),
+            };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return result;
+        }
+    }));
     return Results.Ok(enriched);
 }).RequireAuthorization("UserAccess");
 

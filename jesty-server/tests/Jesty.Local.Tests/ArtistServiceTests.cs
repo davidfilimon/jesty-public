@@ -75,6 +75,34 @@ public sealed class ArtistServiceTests
     }
 
     [Fact]
+    public async Task CancelledPhotoLookupIsNotCachedAsMissing()
+    {
+        using var handler = new DeezerHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://api.deezer.com") };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Artists:RequestDelayMilliseconds"] = "50"
+            })
+            .Build();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new ArtistService(
+            new StubFactory(http),
+            configuration,
+            cache,
+            NullLogger<ArtistService>.Instance);
+
+        using var expired = new CancellationTokenSource();
+        expired.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.GetPictureAsync("Deftones", expired.Token));
+
+        Assert.Equal(
+            "https://cdn-images.dzcdn.net/artist.jpg",
+            await service.GetPictureAsync("Deftones"));
+    }
+
+    [Fact]
     public async Task ReturnsNullWhenDeezerKnowsNoSuchArtist()
     {
         using var handler = new DeezerHandler { ArtistFound = false };

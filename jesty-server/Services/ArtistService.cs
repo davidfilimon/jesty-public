@@ -130,6 +130,13 @@ public sealed class ArtistService(
             cache.Set(pictureKey, picture, string.IsNullOrWhiteSpace(picture) ? FailureCache : ProfileCache);
             return picture;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // A caller timeout (for example the quick search-photo budget) is
+            // not a missing artist: leave the cache untouched so the next lookup
+            // can still resolve and cache the real picture.
+            throw;
+        }
         catch (Exception exception) when (
             exception is HttpRequestException or JsonException or TaskCanceledException)
         {

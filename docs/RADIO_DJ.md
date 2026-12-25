@@ -88,9 +88,16 @@ in front of Chatterbox on port `8004`:
   0 W (`suspended`) when nobody is listening (and CPU-only servers release RAM).
 - Real synthesis requests wake the Chatterbox worker on demand and stop it again
   after `RADIO_DJ_IDLE_TIMEOUT_SECONDS` (default `300` seconds; set `0` to keep
-  the worker loaded continuously).
-- For `devnen/Chatterbox-TTS-Server`, set
+  the worker loaded continuously). The first request after a stop includes the
+  worker startup time, so keep `RADIO_DJ_WORKER_STARTUP_TIMEOUT` (default `75`
+  seconds) below `RADIO_DJ_TIMEOUT_SECONDS` (default `90` seconds).
+- The worker is launched with `python3 /app/server.py`, with `TTS_HOST=127.0.0.1`
+  and `TTS_PORT` pointing at an internal port (`8005` by default). For
+  `devnen/Chatterbox-TTS-Server`, set
   `RADIO_DJ_WORKER_CMD="uvicorn server:app --host 127.0.0.1 --port 8005"`.
+- `scripts/radio-dj-setup.sh` downloads or updates
+  `radio-dj-voices/idle-proxy.py` alongside the voice files before starting the
+  overlay; manual Compose installs get it from the repository checkout.
 - Jesty's admin GPU monitor checks `/sys/bus/pci/devices/*/power/runtime_status`
   before calling NVML so polling the dashboard does not wake a sleeping GPU.
 
@@ -131,7 +138,9 @@ in front of Chatterbox on port `8004`:
   (the latter via `/upload_reference` + JSON `/tts`). If the custom voice fails,
   the break falls back to the server's default voice.
 - **Mixing** — the music ducks to 22% with a short ramp while the host speaks;
-  the browser adds a gentle safety EQ/compressor on top of the mastered clip.
+  quiet tracks also lower the host clip proportionally to their unapplied
+  ReplayGain so the voice does not jump out over a quiet master. The browser
+  adds a gentle safety EQ/compressor on top of the mastered clip.
 - **Preview** — Profile → Radio DJ and Admin → Setup → Radio DJ both have a
   preview button that uses the same voice/style pipeline as real breaks.
 
@@ -151,7 +160,10 @@ The compose overlay maps these optional variables:
 | `RADIO_DJ_STATION_NAME` | `Jesty FM` | Name spoken in the scripts |
 | `RADIO_DJ_STYLE` | `balanced` | `balanced`, `energetic`, or `smooth` |
 | `RADIO_DJ_PRONUNCIATIONS` | *(empty)* | `from=to` pairs separated by `;` |
-| `RADIO_DJ_TIMEOUT_SECONDS` | `90` (overlay) | Per-request LLM/TTS timeout; CPU mode needs a longer window |
+| `RADIO_DJ_TIMEOUT_SECONDS` | `90` (overlay) | Per-request LLM/TTS timeout (app accepts 5–180); CPU mode needs a longer window |
+| `RADIO_DJ_IDLE_TIMEOUT_SECONDS` | `300` | Stop the idle Chatterbox worker after this many seconds; `0` keeps it loaded |
+| `RADIO_DJ_WORKER_STARTUP_TIMEOUT` | `75` | How long the idle proxy waits for the Chatterbox worker to answer |
+| `RADIO_DJ_WORKER_CMD` | *(auto)* | Override the worker command, e.g. `"uvicorn server:app --host 127.0.0.1 --port 8005"` |
 
 Additional appsettings keys (also usable as environment variables, e.g.
 `RadioDj__TtsTemperature=0.9`):
@@ -164,7 +176,7 @@ Additional appsettings keys (also usable as environment variables, e.g.
 | `RadioDj:TtsExaggeration` | *(unset)* | Forwarded to TTS (0.25–2.0) |
 | `RadioDj:TtsCfgWeight` | *(unset)* | Forwarded to TTS (0–1) |
 | `RadioDj:TtsSpeed` | *(unset)* | Forwarded to TTS (0.5–2) |
-| `RadioDj:TimeoutSeconds` | `30` | Per-request LLM/TTS timeout (5–90) |
+| `RadioDj:TimeoutSeconds` | `30` | Per-request LLM/TTS timeout (5–180; overlay sets `90`) |
 
 Only enable the extra `Tts*` parameters for your voice server if it documents
 them; unknown fields may be ignored or rejected. The bundled Chatterbox image

@@ -13,5 +13,11 @@ from `docker-compose.radio-dj.yml`.
    comma-separated, in the admin panel under **Default voice file(s)**, for
    example `jesty-dj.wav, jesty-night.wav`.
 
-The `*.wav` recordings are ignored by git; `voices.json` and this README stay
-tracked so the setup is reproducible.
+`idle-proxy.py` is the small auto-sleep HTTP proxy that
+`docker-compose.radio-dj.yml` runs in front of Chatterbox (mounted at
+`/config`). It answers health checks without starting the worker and wakes the
+worker only for real synthesis requests, then stops it after the idle timeout.
+
+Keep `idle-proxy.py` here so the `/config` mount can find it; the setup helper
+downloads it when missing. The `*.wav` recordings are ignored by git; `voices.json`,
+`idle-proxy.py` and this README stay tracked so the setup is reproducible.

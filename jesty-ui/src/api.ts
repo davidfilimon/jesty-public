@@ -2242,7 +2242,7 @@ export function generateRadioDjIntro(
 
 export function previewRadioDjVoice(
   accessToken: string,
-  input: { voice: string; localHour?: number },
+  input: { voice?: string; localHour?: number } = {},
 ): Promise<RadioDjIntroResponse> {
   return request(
     '/api/radio-dj/preview',

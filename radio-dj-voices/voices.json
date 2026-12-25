@@ -1,0 +1,17 @@
+{
+  "generation": {
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "top_k": 1000,
+    "repetition_penalty": 1.2,
+    "max_gen_len": 1000,
+    "norm_loudness": true
+  },
+  "voices": {
+    "jesty-dj.wav": {
+      "kind": "voice_clone",
+      "ref_audio": "jesty-dj.wav",
+      "ref_text": "Replace this with the exact transcript of jesty-dj.wav for the best clone."
+    }
+  }
+}

@@ -58,8 +58,11 @@ public sealed class SetupDocument
     /// <summary>Station name spoken by the Radio DJ (for example Jesty FM).</summary>
     public string? RadioDjStationName { get; set; }
 
-    /// <summary>Optional voice filename/id override sent to the local TTS engine (e.g. jesty-dj.wav).</summary>
+    /// <summary>Optional voice filename(s) sent to the local TTS engine; comma-separated values rotate.</summary>
     public string? RadioDjVoice { get; set; }
+
+    /// <summary>Radio DJ personality: balanced, energetic or smooth.</summary>
+    public string? RadioDjStyle { get; set; }
 
     public DateTimeOffset? UpdatedAt { get; set; }
 }

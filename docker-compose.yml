@@ -64,6 +64,8 @@ services:
       RadioDj__LlmUrl: ${RADIO_DJ_LLM_URL:-}
       RadioDj__LlmModel: ${RADIO_DJ_LLM_MODEL:-llama3.2:3b}
       RadioDj__LlmApiKey: ${RADIO_DJ_LLM_API_KEY:-}
+      RadioDj__Style: ${RADIO_DJ_STYLE:-balanced}
+      RadioDj__Pronunciations: ${RADIO_DJ_PRONUNCIATIONS:-}
       # The admin Update button asks the internal Watchtower service to pull
       # the same image tag and recreate this container. No Docker socket is
       # mounted into the app container.

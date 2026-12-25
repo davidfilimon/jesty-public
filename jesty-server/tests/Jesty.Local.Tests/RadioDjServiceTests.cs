@@ -202,6 +202,286 @@ public sealed class RadioDjServiceTests
         Assert.NotEmpty(preview.Script);
     }
 
+    [Fact]
+    public async Task SendsConfiguredStyleParamsAndSpokenTextToTts()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "SICKO MODE (feat. Drake)",
+            Artist = "Travis Scott, Drake",
+            Album = "ASTROWORLD",
+            Genre = "Hip-Hop",
+            Year = 1985,
+            FilePath = "/music/ASTROWORLD/SICKO MODE.m4a",
+            Format = "m4a",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Songs.Add(song);
+        await database.SaveChangesAsync();
+
+        var ttsPayload = new Dictionary<string, JsonElement>();
+        var handler = new StubHttpMessageHandler(async request =>
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/chat/completions", StringComparison.Ordinal))
+            {
+                var llmPayload = JsonSerializer.Serialize(new
+                {
+                    choices = new[]
+                    {
+                        new
+                        {
+                            message = new
+                            {
+                                content = "Back in 1985 on Jesty FM & ready for SICKO MODE!"
+                            }
+                        }
+                    }
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(llmPayload, Encoding.UTF8, "application/json")
+                };
+            }
+
+            var body = await request.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            foreach (var property in doc.RootElement.EnumerateObject())
+            {
+                ttsPayload[property.Name] = property.Value.Clone();
+            }
+            var content = new ByteArrayContent([0x52, 0x49, 0x46, 0x46, 0x24, 0x00]);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:LlmUrl"] = "http://ollama:11434",
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:TtsTemperature"] = "0.9",
+                ["RadioDj:TtsExaggeration"] = "0.8",
+                ["RadioDj:TtsCfgWeight"] = "0.4",
+                ["RadioDj:TtsSpeed"] = "1.05",
+                ["RadioDj:Pronunciations"] = "Jesty=Jestee",
+            },
+            handler);
+
+        var preview = await service.GeneratePreviewAsync(
+            userId,
+            new RadioDjPreviewRequest(null, 21),
+            database,
+            CancellationToken.None);
+
+        Assert.True(preview.HasAudio);
+        Assert.Equal(0.9, ttsPayload["temperature"].GetDouble());
+        Assert.Equal(0.8, ttsPayload["exaggeration"].GetDouble());
+        Assert.Equal(0.4, ttsPayload["cfg_weight"].GetDouble());
+        Assert.Equal(1.05, ttsPayload["speed"].GetDouble());
+        var spoken = ttsPayload["input"].GetString() ?? string.Empty;
+        Assert.Contains("nineteen eighty five", spoken);
+        Assert.Contains("Jestee eff emm", spoken);
+        Assert.Contains("and ready", spoken);
+        Assert.DoesNotContain("1985", spoken);
+    }
+
+    [Fact]
+    public async Task RotatesConfiguredVoicesBetweenIntroRequests()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var song = new Song
+        {
+            Id = Guid.NewGuid(),
+            Title = "Morning",
+            Artist = "Artist A",
+            Genre = "Pop",
+            Year = 2020,
+            FilePath = "/music/Morning.mp3",
+            Format = "mp3",
+            IndexedAt = DateTimeOffset.UtcNow,
+            ModifiedAt = DateTimeOffset.UtcNow
+        };
+        database.Songs.Add(song);
+        await database.SaveChangesAsync();
+
+        var voices = new List<string>();
+        var handler = new StubHttpMessageHandler(async request =>
+        {
+            var body = await request.Content!.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(body);
+            voices.Add(doc.RootElement.GetProperty("voice").GetString() ?? string.Empty);
+            var content = new ByteArrayContent([0x52, 0x49, 0x46, 0x46, 0x24, 0x00]);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:TtsVoice"] = "jesty-dj.wav, jesty-night.wav",
+            },
+            handler);
+
+        var first = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, null, 20),
+            database,
+            CancellationToken.None);
+        var second = await service.GenerateIntroAsync(
+            userId,
+            new RadioDjIntroRequest(song.Id, null, null, 20),
+            database,
+            CancellationToken.None);
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal(2, voices.Count);
+        Assert.Contains("jesty-dj.wav", voices);
+        Assert.Contains("jesty-night.wav", voices);
+        Assert.NotEqual(first!.Voice, second!.Voice);
+    }
+
+    [Fact]
+    public void AdminSettingsNormalizeVoiceRotationAndStyle()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"jesty-radio-dj-{Guid.NewGuid():N}");
+        var setupPath = Path.Combine(directory, "setup.json");
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Setup:FilePath"] = setupPath,
+                    ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                })
+                .Build();
+            var setup = new SetupService(config, NullLogger<SetupService>.Instance);
+            var service = new RadioDjService(
+                config,
+                new StubHttpClientFactory(new StubHttpMessageHandler(_ =>
+                    Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)))),
+                NullLogger<RadioDjService>.Instance,
+                setup);
+
+            var updated = service.UpdateAdminSettings(new AdminRadioDjSettingsUpdate(
+                Enabled: true,
+                StationName: "Pulse FM",
+                Voice: "jesty-dj.wav, jesty-night.wav",
+                Style: "energetic"));
+
+            Assert.Equal("jesty-dj.wav, jesty-night.wav", updated.Voice);
+            Assert.Equal("energetic", updated.Style);
+            Assert.Equal("Pulse FM", updated.StationName);
+            Assert.Throws<ArgumentException>(() => service.UpdateAdminSettings(
+                new AdminRadioDjSettingsUpdate(null, null, "bad/voice", null)));
+            Assert.Throws<ArgumentException>(() => service.UpdateAdminSettings(
+                new AdminRadioDjSettingsUpdate(null, null, null, "shouty")));
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task MastersWavThroughFfmpegWhenAvailable()
+    {
+        var ffmpeg = FindFfmpeg();
+        if (ffmpeg is null)
+        {
+            return;
+        }
+
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var inputWav = BuildWav(24000, 1, 0.4);
+        var handler = new StubHttpMessageHandler(_ =>
+        {
+            var content = new ByteArrayContent(inputWav);
+            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        var service = CreateService(
+            new Dictionary<string, string?>
+            {
+                ["RadioDj:TtsUrl"] = "http://chatterbox:8004",
+                ["RadioDj:FfmpegPath"] = ffmpeg,
+            },
+            handler);
+
+        var preview = await service.GeneratePreviewAsync(
+            userId,
+            new RadioDjPreviewRequest(null, 20),
+            database,
+            CancellationToken.None);
+
+        Assert.True(preview.HasAudio);
+        Assert.NotNull(preview.ClipId);
+        Assert.True(service.TryGetClip(
+            userId,
+            preview.ClipId!.Value,
+            out var mastered,
+            out var contentType));
+        Assert.Equal("audio/wav", contentType);
+        Assert.Equal(48000, BitConverter.ToInt32(mastered, 24));
+    }
+
+    private static string? FindFfmpeg()
+    {
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        foreach (var directory in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var candidate = Path.Combine(directory, OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static byte[] BuildWav(int sampleRate, short channels, double seconds)
+    {
+        var sampleCount = (int)(sampleRate * seconds);
+        var dataSize = sampleCount * channels * 2;
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream, Encoding.ASCII, leaveOpen: true);
+        writer.Write(Encoding.ASCII.GetBytes("RIFF"));
+        writer.Write(36 + dataSize);
+        writer.Write(Encoding.ASCII.GetBytes("WAVE"));
+        writer.Write(Encoding.ASCII.GetBytes("fmt "));
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write(channels);
+        writer.Write(sampleRate);
+        writer.Write(sampleRate * channels * 2);
+        writer.Write((short)(channels * 2));
+        writer.Write((short)16);
+        writer.Write(Encoding.ASCII.GetBytes("data"));
+        writer.Write(dataSize);
+        for (var index = 0; index < sampleCount; index++)
+        {
+            var sample = (short)(Math.Sin(2 * Math.PI * 220 * index / sampleRate) * 8000);
+            for (var channel = 0; channel < channels; channel++)
+            {
+                writer.Write(sample);
+            }
+        }
+
+        writer.Flush();
+        return stream.ToArray();
+    }
+
     private static RadioDjService CreateService(
         IDictionary<string, string?> values,
         HttpMessageHandler? handler = null)

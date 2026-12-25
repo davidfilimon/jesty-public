@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
@@ -23,7 +24,10 @@ public sealed partial class RadioDjService
     public const string LlmHttpClientName = "radio-dj-llm";
     public const string DefaultTtsModel = "chatterbox-turbo";
     public const string DefaultTtsVoice = "jesty-dj.wav";
-    private const int MaxCachedClips = 48;
+    public const string DefaultTtsStyle = "balanced";
+    public static readonly string[] TtsStyles = ["balanced", "energetic", "smooth"];
+    private const int MaxCachedClips = 96;
+    private const int MaxClipsPerUser = 16;
     private const int MaxTtsAudioBytes = 4 * 1024 * 1024;
     private const int MaxScriptLength = 460;
     private static readonly TimeSpan ClipTtl = TimeSpan.FromMinutes(5);
@@ -41,6 +45,8 @@ public sealed partial class RadioDjService
     private readonly SetupService? setupService;
     private readonly ConcurrentDictionary<Guid, CachedClip> clips = new();
     private readonly ConcurrentDictionary<Guid, Queue<int>> recentTemplatesByUser = new();
+    private readonly ConcurrentDictionary<Guid, Queue<string>> recentScriptsByUser = new();
+    private int voiceSelection;
 
     public RadioDjService(
         IConfiguration configuration,
@@ -70,7 +76,8 @@ public sealed partial class RadioDjService
         return new AdminRadioDjSettingsResponse(
             Enabled: settings.Enabled,
             StationName: settings.StationName,
-            Voice: settings.TtsVoice,
+            Voice: string.Join(", ", settings.TtsVoices),
+            Style: settings.Style,
             TtsConfigured: settings.TtsBaseUri is not null,
             LlmConfigured: settings.LlmBaseUri is not null);
     }
@@ -98,19 +105,22 @@ public sealed partial class RadioDjService
 
         if (request.Voice is not null)
         {
-            var trimmedVoice = request.Voice.Trim();
-            if (trimmedVoice.Length == 0)
+            var voices = ParseVoiceList(request.Voice);
+            document.RadioDjVoice = voices.Length == 0 ? null : string.Join(", ", voices);
+        }
+
+        if (request.Style is not null)
+        {
+            var style = request.Style.Trim().ToLowerInvariant();
+            if (style.Length == 0)
             {
-                document.RadioDjVoice = null;
+                style = DefaultTtsStyle;
             }
-            else if (!SafeVoiceNamePattern().IsMatch(trimmedVoice))
+            if (!TtsStyles.Contains(style, StringComparer.Ordinal))
             {
-                throw new ArgumentException("Voice filename may only contain letters, digits, dots, underscores, and hyphens.");
+                throw new ArgumentException("Voice style must be balanced, energetic, or smooth.");
             }
-            else
-            {
-                document.RadioDjVoice = trimmedVoice;
-            }
+            document.RadioDjStyle = style;
         }
 
         setupService.Save(document);
@@ -153,7 +163,7 @@ public sealed partial class RadioDjService
         {
             return new RadioDjIntroResponse(
                 Script: string.Empty,
-                Voice: settings.TtsVoice,
+                Voice: DefaultVoice(settings),
                 VoiceLabel: settings.StationName,
                 UsedLlm: false,
                 HasAudio: false,
@@ -205,7 +215,14 @@ public sealed partial class RadioDjService
             settings.StationName);
 
         var (script, usedLlm) = await CreateScriptAsync(userId, context, settings, cancellationToken);
-        return await SynthesizeAndRespondAsync(userId, script, usedLlm, settings, cancellationToken);
+        RememberScript(userId, script);
+        return await SynthesizeAndRespondAsync(
+            userId,
+            script,
+            usedLlm,
+            settings,
+            SelectVoice(settings),
+            cancellationToken);
     }
 
     public async Task<RadioDjIntroResponse> GeneratePreviewAsync(
@@ -219,7 +236,7 @@ public sealed partial class RadioDjService
         {
             return new RadioDjIntroResponse(
                 Script: string.Empty,
-                Voice: settings.TtsVoice,
+                Voice: DefaultVoice(settings),
                 VoiceLabel: settings.StationName,
                 UsedLlm: false,
                 HasAudio: false,
@@ -255,7 +272,14 @@ public sealed partial class RadioDjService
             script = SamplePreviewLine.Replace("Jesty FM", settings.StationName, StringComparison.Ordinal);
         }
 
-        return await SynthesizeAndRespondAsync(userId, script, usedLlm, settings, cancellationToken);
+        var previewVoice = SelectVoice(settings, request.Voice);
+        return await SynthesizeAndRespondAsync(
+            userId,
+            script,
+            usedLlm,
+            settings,
+            previewVoice,
+            cancellationToken);
     }
 
     private async Task<RadioDjIntroResponse> SynthesizeAndRespondAsync(
@@ -263,15 +287,16 @@ public sealed partial class RadioDjService
         string script,
         bool usedLlm,
         RadioDjConfig settings,
+        string voice,
         CancellationToken cancellationToken)
     {
-        var synthesized = await TrySynthesizeAudioAsync(script, settings, cancellationToken);
+        var synthesized = await TrySynthesizeAudioAsync(script, settings, voice, cancellationToken);
         if (synthesized is not null)
         {
             var clipId = StoreClip(userId, synthesized.Value.Bytes, synthesized.Value.ContentType);
             return new RadioDjIntroResponse(
                 Script: script,
-                Voice: settings.TtsVoice,
+                Voice: voice,
                 VoiceLabel: settings.StationName,
                 UsedLlm: usedLlm,
                 HasAudio: true,
@@ -281,7 +306,7 @@ public sealed partial class RadioDjService
 
         return new RadioDjIntroResponse(
             Script: script,
-            Voice: settings.TtsVoice,
+            Voice: voice,
             VoiceLabel: settings.StationName,
             UsedLlm: usedLlm,
             HasAudio: false,
@@ -297,7 +322,7 @@ public sealed partial class RadioDjService
     {
         if (settings.LlmBaseUri is not null)
         {
-            var llmLine = await TryGenerateLlmScriptAsync(context, settings, cancellationToken);
+            var llmLine = await TryGenerateLlmScriptAsync(userId, context, settings, cancellationToken);
             if (!string.IsNullOrWhiteSpace(llmLine))
             {
                 return (llmLine, true);
@@ -308,6 +333,7 @@ public sealed partial class RadioDjService
     }
 
     private async Task<string?> TryGenerateLlmScriptAsync(
+        Guid userId,
         TransitionContext context,
         RadioDjConfig settings,
         CancellationToken cancellationToken)
@@ -326,6 +352,11 @@ public sealed partial class RadioDjService
             }
 
             var userPrompt = BuildLlmUserPrompt(context);
+            var recentOpenings = RecentScriptOpenings(userId);
+            var recentCue = recentOpenings.Count == 0
+                ? string.Empty
+                : " Never reuse these recent openings or catchphrases: " +
+                  string.Join(" | ", recentOpenings.Select(line => $"\"{line}\"")) + ".";
             var payload = new
             {
                 model = settings.LlmModel,
@@ -337,12 +368,13 @@ public sealed partial class RadioDjService
                     {
                         role = "system",
                         content =
-                            $"{HostSystemPrompt} " +
+                            $"{HostSystemPrompt} {StyleCue(settings.Style)} " +
                             $"Station name: {context.StationName}. " +
                             "Write an electric, playful, spontaneous live FM radio break (2 to 3 lively sentences, around 30 to 46 words) bridging from the last track into the next song. " +
                             "Start with a fun natural reaction (like 'Oh wait!', 'Yes!', 'Hold everything!', or 'Okay, hear me out!'), tease the mood, era, or listening habit, and hype up the next artist and track with huge energy. " +
                             "Avoid generic corporate filler like 'hope you are having a great day'. Use exclamation marks, dashes, and short punchy phrases so it sounds super alive when spoken. " +
-                            "Output ONLY the spoken words: no quotation marks, no stage directions, no brackets, no emojis, no hashtags."
+                            recentCue +
+                            " Output ONLY the spoken words: no quotation marks, no stage directions, no brackets, no emojis, no hashtags."
                     },
                     new
                     {
@@ -390,6 +422,7 @@ public sealed partial class RadioDjService
     private async Task<(byte[] Bytes, string ContentType)?> TrySynthesizeAudioAsync(
         string script,
         RadioDjConfig settings,
+        string voice,
         CancellationToken cancellationToken)
     {
         try
@@ -405,13 +438,29 @@ public sealed partial class RadioDjService
                 message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.TtsApiKey);
             }
 
-            var payload = new
+            var payload = new Dictionary<string, object?>
             {
-                model = settings.TtsModel,
-                input = script,
-                voice = settings.TtsVoice,
-                response_format = "wav"
+                ["model"] = settings.TtsModel,
+                ["input"] = PrepareTtsInput(script, settings.Pronunciations),
+                ["voice"] = voice,
+                ["response_format"] = "wav",
             };
+            if (settings.TtsTemperature is { } temperature)
+            {
+                payload["temperature"] = temperature;
+            }
+            if (settings.TtsExaggeration is { } exaggeration)
+            {
+                payload["exaggeration"] = exaggeration;
+            }
+            if (settings.TtsCfgWeight is { } cfgWeight)
+            {
+                payload["cfg_weight"] = cfgWeight;
+            }
+            if (settings.TtsSpeed is { } speed)
+            {
+                payload["speed"] = speed;
+            }
             message.Content = JsonContent.Create(payload);
 
             using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token);
@@ -453,7 +502,22 @@ public sealed partial class RadioDjService
                 contentType = "audio/wav";
             }
 
-            return (buffer.ToArray(), contentType);
+            var audioBytes = buffer.ToArray();
+            if (settings.MasterAudio)
+            {
+                var mastered = await RadioDjAudioMaster.TryMasterAsync(
+                    audioBytes,
+                    settings.FfmpegPath,
+                    logger,
+                    cancellationToken);
+                if (mastered is not null)
+                {
+                    audioBytes = mastered;
+                    contentType = "audio/wav";
+                }
+            }
+
+            return (audioBytes, contentType);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -490,6 +554,261 @@ public sealed partial class RadioDjService
         }
 
         return cleaned;
+    }
+
+    private static string StyleCue(string style) => style switch
+    {
+        "energetic" => "Use extra-high, punchy FM energy with short bursts, playful riffs and bold hype.",
+        "smooth" => "Use a warm, relaxed, late-night FM delivery with smooth phrasing and less shouting.",
+        _ => "Keep the energy lively, bright and natural, like a real hit-radio host.",
+    };
+
+    private void RememberScript(Guid userId, string script)
+    {
+        if (string.IsNullOrWhiteSpace(script))
+        {
+            return;
+        }
+
+        var opening = script.Trim();
+        if (opening.Length > 72)
+        {
+            opening = opening[..72].TrimEnd() + "…";
+        }
+
+        var recent = recentScriptsByUser.GetOrAdd(userId, _ => new Queue<string>());
+        lock (recent)
+        {
+            recent.Enqueue(opening);
+            while (recent.Count > 5)
+            {
+                recent.Dequeue();
+            }
+        }
+    }
+
+    private IReadOnlyList<string> RecentScriptOpenings(Guid userId)
+    {
+        if (!recentScriptsByUser.TryGetValue(userId, out var recent))
+        {
+            return [];
+        }
+
+        lock (recent)
+        {
+            return recent.ToArray();
+        }
+    }
+
+    private static string DefaultVoice(RadioDjConfig settings) =>
+        settings.TtsVoices.Length > 0 ? settings.TtsVoices[0] : DefaultTtsVoice;
+
+    private string SelectVoice(RadioDjConfig settings, string? overrideVoice = null)
+    {
+        if (!string.IsNullOrWhiteSpace(overrideVoice))
+        {
+            var preferred = overrideVoice.Trim();
+            if (preferred.Equals("classic", StringComparison.OrdinalIgnoreCase))
+            {
+                return DefaultVoice(settings);
+            }
+
+            var first = preferred.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault();
+            if (first is not null && SafeVoiceNamePattern().IsMatch(first))
+            {
+                return first;
+            }
+        }
+
+        if (settings.TtsVoices.Length <= 1)
+        {
+            return DefaultVoice(settings);
+        }
+
+        var slot = Interlocked.Increment(ref voiceSelection);
+        var index = (int)((uint)slot % (uint)settings.TtsVoices.Length);
+        return settings.TtsVoices[index];
+    }
+
+    internal static string[] ParseVoiceList(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return [];
+        }
+
+        var voices = new List<string>();
+        foreach (var part in value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!SafeVoiceNamePattern().IsMatch(part))
+            {
+                throw new ArgumentException(
+                    "Voice names may only contain letters, digits, dots, underscores, and hyphens (separate multiple voices with commas).");
+            }
+            if (!voices.Contains(part, StringComparer.Ordinal))
+            {
+                voices.Add(part);
+            }
+        }
+
+        if (voices.Count > 8)
+        {
+            throw new ArgumentException("At most 8 Radio DJ voices can be configured.");
+        }
+
+        return voices.ToArray();
+    }
+
+    internal static string PrepareTtsInput(
+        string script,
+        IReadOnlyList<KeyValuePair<string, string>>? pronunciations = null)
+    {
+        var text = script;
+        if (pronunciations is { Count: > 0 })
+        {
+            foreach (var (from, to) in pronunciations)
+            {
+                text = Regex.Replace(
+                    text,
+                    Regex.Escape(from),
+                    to,
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            }
+        }
+
+        text = text.Replace("&", " and ", StringComparison.Ordinal);
+        text = FeatWordPattern().Replace(text, " featuring ");
+        text = VersusPattern().Replace(text, " versus ");
+        text = text.Replace("%", " percent", StringComparison.Ordinal);
+        text = text.Replace("$", " S", StringComparison.Ordinal);
+        text = text.Replace("#", " number ", StringComparison.Ordinal);
+        text = DjAcronymPattern().Replace(text, "Dee Jay");
+        text = FmAcronymPattern().Replace(text, "eff emm");
+        text = TvAcronymPattern().Replace(text, "tee vee");
+        text = AmAcronymPattern().Replace(text, "ay emm");
+        text = TwentyFourSevenPattern().Replace(text, "twenty four seven");
+        text = YearPattern().Replace(text, match =>
+            int.TryParse(match.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var year)
+                ? YearToWords(year)
+                : match.Value);
+        return WhitespacePattern().Replace(text, " ").Trim();
+    }
+
+    private static string YearToWords(int year)
+    {
+        if (year is >= 2000 and <= 2009)
+        {
+            return year == 2000
+                ? "two thousand"
+                : $"two thousand {NumberToWords(year % 100)}";
+        }
+
+        if (year is >= 1900 and <= 1999)
+        {
+            var rest = year % 100;
+            return rest switch
+            {
+                0 => "nineteen hundred",
+                < 10 => $"nineteen oh {NumberToWords(rest)}",
+                _ => $"nineteen {NumberToWords(rest)}",
+            };
+        }
+
+        if (year is >= 2010 and <= 2099)
+        {
+            return $"twenty {NumberToWords(year % 100)}";
+        }
+
+        return year.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string NumberToWords(int value)
+    {
+        string[] ones =
+        [
+            "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+            "seventeen", "eighteen", "nineteen",
+        ];
+        string[] tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+        if (value < 20)
+        {
+            return ones[value];
+        }
+
+        var ten = value / 10;
+        var one = value % 10;
+        return one == 0 ? tens[ten] : $"{tens[ten]} {ones[one]}";
+    }
+
+    private static IReadOnlyList<KeyValuePair<string, string>> ParsePronunciations(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return [];
+        }
+
+        var pairs = new List<KeyValuePair<string, string>>();
+        foreach (var entry in value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var separator = entry.IndexOf('=');
+            if (separator <= 0 || separator == entry.Length - 1)
+            {
+                continue;
+            }
+
+            var from = entry[..separator].Trim();
+            var to = entry[(separator + 1)..].Trim();
+            if (from.Length > 0 && to.Length > 0)
+            {
+                pairs.Add(new(from, to));
+            }
+            if (pairs.Count >= 64)
+            {
+                break;
+            }
+        }
+
+        return pairs;
+    }
+
+    private static string NormalizeStyle(string? value)
+    {
+        var normalized = value?.Trim().ToLowerInvariant();
+        return normalized is not null && TtsStyles.Contains(normalized, StringComparer.Ordinal)
+            ? normalized
+            : DefaultTtsStyle;
+    }
+
+    private static string[] ParseConfiguredVoices(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return [DefaultTtsVoice];
+        }
+
+        try
+        {
+            var voices = ParseVoiceList(value);
+            return voices.Length > 0 ? voices : [DefaultTtsVoice];
+        }
+        catch (ArgumentException)
+        {
+            return [DefaultTtsVoice];
+        }
+    }
+
+    private static double? ParseOptionalDouble(string? value, double min, double max)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return double.TryParse(value.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
+            ? Math.Clamp(parsed, min, max)
+            : null;
     }
 
     private static string BuildLlmUserPrompt(TransitionContext context)
@@ -774,7 +1093,20 @@ public sealed partial class RadioDjService
         }
 
         var cleaned = FeatParenPattern().Replace(title, string.Empty).Trim();
-        return cleaned.Length > 0 ? cleaned : title.Trim();
+        if (cleaned.Length == 0)
+        {
+            cleaned = title.Trim();
+        }
+
+        if (cleaned.Length >= 5
+            && cleaned.Any(char.IsWhiteSpace)
+            && cleaned.Any(char.IsLetter)
+            && !cleaned.Any(char.IsLower))
+        {
+            cleaned = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(cleaned.ToLowerInvariant());
+        }
+
+        return cleaned;
     }
 
     private RadioDjConfig ReadConfig()
@@ -791,13 +1123,11 @@ public sealed partial class RadioDjService
             ttsModel = DefaultTtsModel;
         }
 
-        var ttsVoice = !string.IsNullOrWhiteSpace(setup?.RadioDjVoice)
+        var voicesRaw = !string.IsNullOrWhiteSpace(setup?.RadioDjVoice)
             ? setup.RadioDjVoice.Trim()
             : configuration["RadioDj:TtsVoice"]?.Trim();
-        if (string.IsNullOrWhiteSpace(ttsVoice))
-        {
-            ttsVoice = DefaultTtsVoice;
-        }
+        var ttsVoices = ParseConfiguredVoices(voicesRaw);
+        var style = NormalizeStyle(setup?.RadioDjStyle ?? configuration["RadioDj:Style"]);
 
         var llmModel = configuration["RadioDj:LlmModel"]?.Trim();
         if (string.IsNullOrWhiteSpace(llmModel))
@@ -815,18 +1145,28 @@ public sealed partial class RadioDjService
 
         var timeoutSeconds = configuration.GetValue<int?>("RadioDj:TimeoutSeconds") ?? 30;
         timeoutSeconds = Math.Clamp(timeoutSeconds, 5, 90);
+        var ffmpegPath = configuration["RadioDj:FfmpegPath"]?.Trim();
+        var masterAudio = configuration.GetValue<bool?>("RadioDj:MasterAudio") ?? true;
 
         return new RadioDjConfig(
             Enabled: enabled,
             TtsBaseUri: ttsUrl,
             TtsApiKey: configuration["RadioDj:TtsApiKey"]?.Trim(),
             TtsModel: ttsModel,
-            TtsVoice: ttsVoice,
+            TtsVoices: ttsVoices,
+            TtsTemperature: ParseOptionalDouble(configuration["RadioDj:TtsTemperature"], 0.05, 5),
+            TtsExaggeration: ParseOptionalDouble(configuration["RadioDj:TtsExaggeration"], 0.25, 2),
+            TtsCfgWeight: ParseOptionalDouble(configuration["RadioDj:TtsCfgWeight"], 0, 1),
+            TtsSpeed: ParseOptionalDouble(configuration["RadioDj:TtsSpeed"], 0.5, 2),
             LlmBaseUri: llmUrl,
             LlmApiKey: configuration["RadioDj:LlmApiKey"]?.Trim(),
             LlmModel: llmModel,
             StationName: stationName,
-            Timeout: TimeSpan.FromSeconds(timeoutSeconds));
+            Style: style,
+            Timeout: TimeSpan.FromSeconds(timeoutSeconds),
+            FfmpegPath: string.IsNullOrWhiteSpace(ffmpegPath) ? "ffmpeg" : ffmpegPath,
+            MasterAudio: masterAudio,
+            Pronunciations: ParsePronunciations(configuration["RadioDj:Pronunciations"]));
     }
 
     private static Uri? ParseConfiguredUri(string? value)
@@ -859,6 +1199,15 @@ public sealed partial class RadioDjService
     private Guid StoreClip(Guid userId, byte[] bytes, string contentType)
     {
         PruneExpiredClips();
+        var userClips = clips
+            .Where(pair => pair.Value.UserId == userId)
+            .OrderBy(pair => pair.Value.CreatedAt)
+            .ToArray();
+        foreach (var old in userClips.Take(Math.Max(0, userClips.Length - MaxClipsPerUser + 1)))
+        {
+            clips.TryRemove(old.Key, out _);
+        }
+
         while (clips.Count >= MaxCachedClips)
         {
             var oldest = clips.OrderBy(pair => pair.Value.CreatedAt).FirstOrDefault();
@@ -892,12 +1241,20 @@ public sealed partial class RadioDjService
         Uri? TtsBaseUri,
         string? TtsApiKey,
         string TtsModel,
-        string TtsVoice,
+        string[] TtsVoices,
+        double? TtsTemperature,
+        double? TtsExaggeration,
+        double? TtsCfgWeight,
+        double? TtsSpeed,
         Uri? LlmBaseUri,
         string? LlmApiKey,
         string LlmModel,
         string StationName,
-        TimeSpan Timeout);
+        string Style,
+        TimeSpan Timeout,
+        string FfmpegPath,
+        bool MasterAudio,
+        IReadOnlyList<KeyValuePair<string, string>> Pronunciations);
 
     private sealed record TransitionContext(
         string NextTitle,
@@ -936,4 +1293,28 @@ public sealed partial class RadioDjService
 
     [GeneratedRegex(@"^[A-Za-z0-9._-]{1,80}$")]
     private static partial Regex SafeVoiceNamePattern();
+
+    [GeneratedRegex(@"\b(feat\.?|ft\.?|featuring)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FeatWordPattern();
+
+    [GeneratedRegex(@"\bvs\.?\b", RegexOptions.IgnoreCase)]
+    private static partial Regex VersusPattern();
+
+    [GeneratedRegex(@"\bDJ\b", RegexOptions.IgnoreCase)]
+    private static partial Regex DjAcronymPattern();
+
+    [GeneratedRegex(@"\bFM\b", RegexOptions.IgnoreCase)]
+    private static partial Regex FmAcronymPattern();
+
+    [GeneratedRegex(@"\bTV\b", RegexOptions.IgnoreCase)]
+    private static partial Regex TvAcronymPattern();
+
+    [GeneratedRegex(@"\bAM\b", RegexOptions.IgnoreCase)]
+    private static partial Regex AmAcronymPattern();
+
+    [GeneratedRegex(@"\b24/7\b", RegexOptions.IgnoreCase)]
+    private static partial Regex TwentyFourSevenPattern();
+
+    [GeneratedRegex(@"\b(19\d{2}|20\d{2})\b")]
+    private static partial Regex YearPattern();
 }

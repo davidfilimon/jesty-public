@@ -289,12 +289,20 @@
               <label>Station name
                 <input id="radio-dj-station" maxlength="48" autocomplete="off" value="Jesty FM">
               </label>
-              <label>Default voice file
-                <input id="radio-dj-voice" maxlength="80" autocomplete="off" spellcheck="false" value="jesty-dj.wav">
+              <label>Default voice file(s)
+                <input id="radio-dj-voice" maxlength="650" autocomplete="off" spellcheck="false" value="jesty-dj.wav" placeholder="jesty-dj.wav, night.wav">
               </label>
             </div>
+            <label>Voice style
+              <select id="radio-dj-style">
+                <option value="balanced">Balanced</option>
+                <option value="energetic">Energetic</option>
+                <option value="smooth">Smooth / late night</option>
+              </select>
+            </label>
             <div class="actions">
               <button class="primary" type="submit">Save Radio DJ</button>
+              <button id="radio-dj-preview" type="button">Preview voice</button>
             </div>
             <p id="radio-dj-error" class="error" role="alert" hidden></p>
             <p id="radio-dj-notice" class="notice" hidden></p>

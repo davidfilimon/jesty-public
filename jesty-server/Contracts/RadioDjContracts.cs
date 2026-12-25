@@ -12,6 +12,7 @@ public sealed record AdminRadioDjSettingsResponse(
     bool Enabled,
     string StationName,
     string Voice,
+    string Style,
     bool TtsConfigured,
     bool LlmConfigured);
 
@@ -19,7 +20,8 @@ public sealed record AdminRadioDjSettingsResponse(
 public sealed record AdminRadioDjSettingsUpdate(
     bool? Enabled,
     string? StationName,
-    string? Voice);
+    string? Voice,
+    string? Style);
 
 /// <summary>Request to generate a spoken DJ transition into the next queued track.</summary>
 public sealed record RadioDjIntroRequest(

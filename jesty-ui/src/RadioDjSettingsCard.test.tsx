@@ -8,10 +8,21 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...actual,
     getRadioDjStatus: vi.fn(),
+    previewRadioDjVoice: vi.fn(),
+    fetchRadioDjClipUrl: vi.fn(),
   }
 })
 
-import { getRadioDjStatus } from './api'
+vi.mock('./radioDj', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./radioDj')>()
+  return {
+    ...actual,
+    playRadioDjClip: vi.fn(() => ({ stop: vi.fn() })),
+  }
+})
+
+import { fetchRadioDjClipUrl, getRadioDjStatus, previewRadioDjVoice } from './api'
+import { playRadioDjClip } from './radioDj'
 
 const withAccessToken = async <T,>(action: (token: string) => Promise<T>): Promise<T> =>
   action('test-token')
@@ -44,6 +55,38 @@ describe('RadioDjSettingsCard', () => {
     const toggle = screen.getByLabelText('Enable Radio DJ') as HTMLInputElement
     expect(toggle.disabled).toBe(true)
     expect(toggle.checked).toBe(false)
+  })
+
+  it('previews the current DJ voice', async () => {
+    vi.mocked(getRadioDjStatus).mockResolvedValue({
+      enabled: true,
+      ttsConfigured: true,
+      llmConfigured: false,
+      stationName: 'Jesty FM',
+    })
+    vi.mocked(previewRadioDjVoice).mockResolvedValue({
+      script: 'Hello from Jesty FM!',
+      voice: 'jesty-dj.wav',
+      voiceLabel: 'Jesty FM',
+      usedLlm: false,
+      hasAudio: true,
+      clipId: 'clip-1',
+      audioUrl: '/api/radio-dj/clips/clip-1',
+    })
+    vi.mocked(fetchRadioDjClipUrl).mockResolvedValue('blob:preview')
+
+    render(<RadioDjSettingsCard withAccessToken={withAccessToken} />)
+
+    const button = await screen.findByRole('button', { name: 'Preview voice' })
+    fireEvent.click(button)
+
+    await waitFor(() => expect(previewRadioDjVoice).toHaveBeenCalledWith(
+      'test-token',
+      expect.objectContaining({ localHour: expect.any(Number) }),
+    ))
+    await waitFor(() => expect(playRadioDjClip).toHaveBeenCalledWith(
+      expect.objectContaining({ blobUrl: 'blob:preview' }),
+    ))
   })
 
   it('reveals the frequency slider when enabled and persists changes', async () => {

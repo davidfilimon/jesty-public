@@ -1,24 +1,63 @@
 # Optional local AI Radio DJ add-on for Jesty (Chatterbox Turbo TTS + Ollama LLM).
 #
-# Place your default reference voice file at ./radio-dj-voices/jesty-dj.wav
-# (10–20 seconds of clean speech, mono 24 kHz WAV recommended), then start:
-#   docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
-#   docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml exec ollama ollama pull llama3.2:3b
+# 1. Put a clean 10-30s reference WAV at ./radio-dj-voices/jesty-dj.wav.
+#    See ./radio-dj-voices/README.md for adding more voices (they rotate).
+# 2. Start the stack:
+#    docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml up -d
+#    docker compose -f docker-compose.yml -f docker-compose.radio-dj.yml exec ollama ollama pull llama3.2:3b
+# 3. Open Admin -> Setup -> Radio DJ, choose a style and press Preview voice.
+#
+# For NVIDIA GPUs set RADIO_DJ_TTS_IMAGE=ghcr.io/doguitar/chatterbox-tts-openai:cuda
+# and RADIO_DJ_TTS_DEVICE=cuda:0, and uncomment the GPU block below.
 services:
   app:
     environment:
       RadioDj__TtsUrl: ${RADIO_DJ_TTS_URL:-http://chatterbox:8004}
-      RadioDj__TtsModel: ${RADIO_DJ_TTS_MODEL:-chatterbox-turbo}
+      RadioDj__TtsModel: ${RADIO_DJ_TTS_MODEL:-tts-1}
       RadioDj__TtsVoice: ${RADIO_DJ_TTS_VOICE:-jesty-dj.wav}
       RadioDj__LlmUrl: ${RADIO_DJ_LLM_URL:-http://ollama:11434}
       RadioDj__LlmModel: ${RADIO_DJ_LLM_MODEL:-llama3.2:3b}
       RadioDj__StationName: ${RADIO_DJ_STATION_NAME:-Jesty FM}
+      RadioDj__Style: ${RADIO_DJ_STYLE:-balanced}
+      RadioDj__Pronunciations: ${RADIO_DJ_PRONUNCIATIONS:-}
+
+  chatterbox:
+    image: ${RADIO_DJ_TTS_IMAGE:-ghcr.io/doguitar/chatterbox-tts-openai:cpu}
+    restart: unless-stopped
+    environment:
+      TTS_VARIANT: turbo
+      TTS_HOST: 0.0.0.0
+      TTS_PORT: 8004
+      TTS_VOICES: /config/voices.json
+      TTS_LOAD_POLICY: lazy
+      TTS_DEVICE: ${RADIO_DJ_TTS_DEVICE:-cpu}
+      HF_HOME: /hf
+    volumes:
+      - ./radio-dj-voices:/config
+      - jesty-chatterbox-hf:/hf
+    # Uncomment for NVIDIA GPU acceleration (use the :cuda image above):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
 
   ollama:
     image: ollama/ollama:latest
     restart: unless-stopped
     volumes:
       - jesty-ollama-data:/root/.ollama
+    # Uncomment for NVIDIA GPU acceleration:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
 
 volumes:
   jesty-ollama-data:
+  jesty-chatterbox-hf:

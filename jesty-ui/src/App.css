@@ -4740,6 +4740,18 @@ button,
   color: var(--text-muted);
 }
 
+.radio-dj-settings__preview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 0 2px;
+}
+
+.radio-dj-settings__preview .radio-dj-settings__hint {
+  margin: 0;
+}
+
 .radio-dj-live {
   display: inline-flex;
   align-items: center;

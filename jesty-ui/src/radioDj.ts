@@ -8,6 +8,9 @@ export interface PlayRadioDjOptions {
   onDone: () => void
 }
 
+/** How far the music ducks while the Radio DJ speaks. */
+export const RADIO_DJ_DUCK_RATIO = 0.22
+
 /** Returns a natural spacing between Radio DJ breaks: 10 to 12 songs. */
 export function nextRadioDjInterval(): number {
   return 10 + Math.floor(Math.random() * 3)
@@ -16,6 +19,8 @@ export function nextRadioDjInterval(): number {
 /**
  * Plays a synthesized Radio DJ audio clip through a clean studio FM EQ +
  * gentle leveling compressor. Never falls back to robotic browser speech.
+ * The heavier loudness mastering happens on the server; this chain only adds
+ * a little warmth/presence and keeps the level consistent in every browser.
  */
 export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   const safeVolume = Math.min(1, Math.max(0.2, options.volume))
@@ -62,32 +67,44 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     if (Ctx) {
       const ctx = new Ctx()
       const source = ctx.createMediaElementSource(element)
+
       const highPass = ctx.createBiquadFilter()
       highPass.type = 'highpass'
-      highPass.frequency.value = 75
+      highPass.frequency.value = 85
 
       const warmth = ctx.createBiquadFilter()
       warmth.type = 'lowshelf'
       warmth.frequency.value = 170
-      warmth.gain.value = 1.5
+      warmth.gain.value = 0.8
 
       const presence = ctx.createBiquadFilter()
       presence.type = 'peaking'
       presence.frequency.value = 3200
       presence.Q.value = 0.9
-      presence.gain.value = 1.8
+      presence.gain.value = 1.2
+
+      const deEsser = ctx.createBiquadFilter()
+      deEsser.type = 'peaking'
+      deEsser.frequency.value = 6800
+      deEsser.Q.value = 1
+      deEsser.gain.value = -1.5
 
       const compressor = ctx.createDynamicsCompressor()
-      compressor.threshold.value = -16
-      compressor.ratio.value = 3
-      compressor.attack.value = 0.008
-      compressor.release.value = 0.16
+      compressor.threshold.value = -18
+      compressor.ratio.value = 3.5
+      compressor.attack.value = 0.006
+      compressor.release.value = 0.14
+
+      const voiceGain = ctx.createGain()
+      voiceGain.gain.value = 1.15
 
       source.connect(highPass)
       highPass.connect(warmth)
       warmth.connect(presence)
-      presence.connect(compressor)
-      compressor.connect(ctx.destination)
+      presence.connect(deEsser)
+      deEsser.connect(compressor)
+      compressor.connect(voiceGain)
+      voiceGain.connect(ctx.destination)
       audioCtx = ctx
       if (ctx.state === 'suspended') {
         void ctx.resume().catch(() => undefined)

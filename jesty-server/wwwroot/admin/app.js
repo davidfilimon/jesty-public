@@ -988,6 +988,7 @@ function applyAdminRadioDj(settings) {
   qs('#radio-dj-enabled').checked = settings.enabled !== false;
   qs('#radio-dj-station').value = settings.stationName || 'Jesty FM';
   qs('#radio-dj-voice').value = settings.voice || 'jesty-dj.wav';
+  qs('#radio-dj-style').value = settings.style || 'balanced';
   const statusNode = qs('#radio-dj-engine-status');
   if (settings.ttsConfigured) {
     statusNode.textContent = settings.llmConfigured
@@ -1026,7 +1027,8 @@ qs('#radio-dj-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         enabled: qs('#radio-dj-enabled').checked,
         stationName: qs('#radio-dj-station').value.trim(),
-        voice: qs('#radio-dj-voice').value.trim()
+        voice: qs('#radio-dj-voice').value.trim(),
+        style: qs('#radio-dj-style').value
       })
     });
     applyAdminRadioDj(updated);
@@ -1038,6 +1040,84 @@ qs('#radio-dj-form').addEventListener('submit', async (event) => {
   } finally {
     button.disabled = false;
     button.textContent = 'Save Radio DJ';
+  }
+});
+
+let adminRadioDjPreview = null;
+let adminRadioDjPreviewUrl = '';
+
+function stopAdminRadioDjPreview() {
+  if (adminRadioDjPreview) {
+    adminRadioDjPreview.pause();
+    adminRadioDjPreview = null;
+  }
+  if (adminRadioDjPreviewUrl) {
+    URL.revokeObjectURL(adminRadioDjPreviewUrl);
+    adminRadioDjPreviewUrl = '';
+  }
+}
+
+qs('#radio-dj-preview').addEventListener('click', async () => {
+  const button = qs('#radio-dj-preview');
+  const error = qs('#radio-dj-error');
+  const notice = qs('#radio-dj-notice');
+  error.hidden = true;
+  notice.hidden = true;
+  if (adminRadioDjPreview && !adminRadioDjPreview.paused) {
+    stopAdminRadioDjPreview();
+    button.textContent = 'Preview voice';
+    return;
+  }
+  stopAdminRadioDjPreview();
+  button.disabled = true;
+  button.textContent = 'Generating…';
+  try {
+    const intro = await api('/api/radio-dj/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        voice: qs('#radio-dj-voice').value.trim(),
+        localHour: new Date().getHours()
+      })
+    });
+    if (!intro.hasAudio || !intro.audioUrl) {
+      throw new Error('The voice server did not return any audio.');
+    }
+    const response = await fetch(intro.audioUrl, {
+      headers: state.tokens?.accessToken
+        ? { Authorization: `Bearer ${state.tokens.accessToken}` }
+        : {}
+    });
+    if (!response.ok) {
+      throw new Error(`Could not load the voice preview (${response.status}).`);
+    }
+    const blob = await response.blob();
+    if (!blob.size) {
+      throw new Error('The voice preview was empty.');
+    }
+    adminRadioDjPreviewUrl = URL.createObjectURL(blob);
+    adminRadioDjPreview = new Audio(adminRadioDjPreviewUrl);
+    adminRadioDjPreview.volume = 0.9;
+    adminRadioDjPreview.onended = () => {
+      stopAdminRadioDjPreview();
+      button.disabled = false;
+      button.textContent = 'Preview voice';
+    };
+    adminRadioDjPreview.onerror = () => {
+      stopAdminRadioDjPreview();
+      error.hidden = false;
+      error.textContent = 'The voice preview could not be played.';
+      button.disabled = false;
+      button.textContent = 'Preview voice';
+    };
+    await adminRadioDjPreview.play();
+    button.textContent = 'Stop preview';
+    button.disabled = false;
+  } catch (caught) {
+    stopAdminRadioDjPreview();
+    error.hidden = false;
+    error.textContent = caught.message || 'Could not generate a voice preview.';
+    button.disabled = false;
+    button.textContent = 'Preview voice';
   }
 });
 

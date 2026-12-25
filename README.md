@@ -110,6 +110,11 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   artist blocking, Daily mixes, a first-run taste picker (genres, languages and
   artists, editable later in Profile), and a radio that continues after a queue
   ends.
+- **Optional AI Radio DJ** — on Web/Desktop, a local Chatterbox Turbo voice and
+  optional Ollama scripts drop in between tracks, with voice rotation, styles,
+  pronunciation hints, FFmpeg mastering and voice preview; see
+  [`docs/RADIO_DJ.md`](docs/RADIO_DJ.md) and the optional
+  `docker-compose.radio-dj.yml` overlay.
 - **Radio** — search and stream stations from the free Radio Browser directory.
 - **Listening log & insights** — every play records context, completion and
   listened seconds; used by the recommender and the Year in Review recap.
@@ -178,6 +183,7 @@ flowchart LR
 | Document | Contents |
 | --- | --- |
 | [`docs/SRS.md`](docs/SRS.md) | Software Requirements Specification (requirements, interfaces, verification) |
+| [`docs/RADIO_DJ.md`](docs/RADIO_DJ.md) | Optional local AI Radio DJ setup, voices, styles and configuration |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability privately |
 | [`PRIVACY.md`](PRIVACY.md) | Data handling, local storage and external requests |
 | [`jesty-server/README.md`](jesty-server/README.md) | Installer, Docker dev services, HTTPS/tunnels, API reference, backups, admin panel |

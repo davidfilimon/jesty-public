@@ -134,7 +134,7 @@ import { ServerActivity } from './ServerActivity'
 import { SongContextMenu } from './SongContextMenu'
 import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
-import { playRadioDjClip, type ActiveDjPlayback } from './radioDj'
+import { RADIO_DJ_DUCK_RATIO, playRadioDjClip, type ActiveDjPlayback } from './radioDj'
 import { type EqualizerSettings } from './equalizerSettings'
 import { useDesktopEqualizer } from './equalizerEngine'
 import { useEqualizerProfile } from './deviceEqualizer'
@@ -2474,6 +2474,8 @@ function LibraryScreen({
   const previousDjSongIdRef = useRef<string | null>(null)
   const djEligibleTransitionRef = useRef<string | null>(null)
   const djPrefetchKeyRef = useRef('')
+  const djPrefetchRetryKeyRef = useRef('')
+  const djPrefetchRetryAtRef = useRef(0)
   const preparedDjRef = useRef<{
     forSongId: string
     script: string
@@ -2541,7 +2543,7 @@ function LibraryScreen({
     const active = activeDeck()
     if (active) {
       active.volume = djDuckingRef.current
-        ? clampVolume(targetVolumeRef.current * 0.28)
+        ? clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
         : targetVolumeRef.current
     }
   }, [])
@@ -3690,7 +3692,7 @@ function LibraryScreen({
     djEligibleTransitionRef.current = prepared.song.id
     const djReadyForIncoming = radioDjEnabledRef.current
       && preparedDjRef.current?.forSongId === prepared.song.id
-    const incomingTarget = djReadyForIncoming ? clampVolume(target * 0.28) : target
+    const incomingTarget = djReadyForIncoming ? clampVolume(target * RADIO_DJ_DUCK_RATIO) : target
     setPlayerNotice('')
     setIsPlaying(true)
     setMediaSessionPlaybackState('playing')
@@ -3725,9 +3727,16 @@ function LibraryScreen({
   function clearPreparedDj() {
     const prepared = preparedDjRef.current
     preparedDjRef.current = null
+    djPrefetchKeyRef.current = ''
     if (prepared?.blobUrl) {
       URL.revokeObjectURL(prepared.blobUrl)
     }
+  }
+
+  function scheduleRadioDjRetry(key: string, delayMs: number) {
+    djPrefetchKeyRef.current = ''
+    djPrefetchRetryKeyRef.current = key
+    djPrefetchRetryAtRef.current = Date.now() + delayMs
   }
 
   function stopActiveDj(restoreVolume: boolean) {
@@ -3763,29 +3772,42 @@ function LibraryScreen({
     const nextSong = queueRef.current[queueIndexRef.current + 1]
     if (!current || !nextSong) return
     if (songsSinceDjRef.current + 1 < radioDjEverySongsRef.current) return
-    if (positionSeconds < 20 && durationSeconds > 35) return
-    if (remainingSeconds > 22 && durationSeconds > 35) return
+    if (preparedDjRef.current?.forSongId === nextSong.id) return
+    // Start early enough for a slow local LLM + TTS on CPU to finish before
+    // the track ends, while the skip-spree guard above avoids wasted calls.
+    if (durationSeconds > 35) {
+      if (positionSeconds < 12) return
+      if (remainingSeconds > 55) return
+    }
     const key = `${current.id}:${nextSong.id}`
     if (djPrefetchKeyRef.current === key) return
+    if (djPrefetchRetryKeyRef.current === key && Date.now() < djPrefetchRetryAtRef.current) return
     djPrefetchKeyRef.current = key
 
     void withAccessToken((accessToken) =>
       generateRadioDjIntro(accessToken, {
         nextSongId: nextSong.id,
         previousSongId: current.id,
-        voice: 'classic',
         localHour: new Date().getHours(),
       }),
     )
       .then(async (intro) => {
-        // Stay completely silent if server has no audio (e.g. daily quota exhausted).
-        if (!intro.hasAudio || !intro.audioUrl) return
+        // Stay completely silent if server has no audio; retry a little later
+        // so a transient TTS/LLM failure does not silence the whole track.
+        if (!intro.hasAudio || !intro.audioUrl) {
+          scheduleRadioDjRetry(key, 30_000)
+          return
+        }
         const blobUrl = await withAccessToken((accessToken) =>
           fetchRadioDjClipUrl(accessToken, intro.audioUrl!),
         )
-        if (!blobUrl) return
+        if (!blobUrl) {
+          scheduleRadioDjRetry(key, 15_000)
+          return
+        }
         const stillNext = queueRef.current[queueIndexRef.current + 1]
         if (!radioDjEnabledRef.current || !stillNext || stillNext.id !== nextSong.id) {
+          djPrefetchKeyRef.current = ''
           URL.revokeObjectURL(blobUrl)
           return
         }
@@ -3796,9 +3818,11 @@ function LibraryScreen({
           voiceLabel: intro.voiceLabel,
           blobUrl,
         }
+        djPrefetchRetryKeyRef.current = ''
       })
       .catch(() => {
         // Non-fatal & silent: music continues normally without interruption.
+        scheduleRadioDjRetry(key, 15_000)
       })
   }
 
@@ -3809,14 +3833,18 @@ function LibraryScreen({
     const prepared = preparedDjRef.current
     if (!prepared || prepared.forSongId !== songId) return
     preparedDjRef.current = null
+    djPrefetchKeyRef.current = ''
     songsSinceDjRef.current = 0
 
     stopActiveDj(false)
     djDuckingRef.current = true
     activeDjSongIdRef.current = songId
-    const duckedVolume = clampVolume(targetVolumeRef.current * 0.28)
+    const duckedVolume = clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
     if (!volumeFadeRef.current) {
-      audio.volume = duckedVolume
+      startVolumeFade(
+        [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine' }],
+        180,
+      )
     }
     setDjBanner({ voiceLabel: prepared.voiceLabel, script: prepared.script })
 
@@ -3967,7 +3995,7 @@ function LibraryScreen({
     }
     if (!volumeFadeRef.current) {
       audio.volume = djDuckingRef.current
-        ? clampVolume(targetVolumeRef.current * 0.28)
+        ? clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
         : targetVolumeRef.current
     }
     scheduleCrossfadeCheck()
@@ -4476,6 +4504,8 @@ function LibraryScreen({
       stopActiveDj(true)
       clearPreparedDj()
       djPrefetchKeyRef.current = ''
+      djPrefetchRetryKeyRef.current = ''
+      djPrefetchRetryAtRef.current = 0
       djEligibleTransitionRef.current = null
     }
   }, [playbackSettings.radioDjEnabled])
@@ -4506,7 +4536,7 @@ function LibraryScreen({
     const active = activeDeck()
     if (!active) return
     const effectiveTarget = djDuckingRef.current
-      ? clampVolume(targetVolume * 0.28)
+      ? clampVolume(targetVolume * RADIO_DJ_DUCK_RATIO)
       : targetVolume
     if (!volumeFadeRef.current) {
       active.volume = effectiveTarget
@@ -6770,6 +6800,7 @@ function LibraryScreen({
               className="radio-dj-live"
               type="button"
               aria-label="Mute Radio DJ"
+              title={djBanner.script}
               onClick={() => stopActiveDj(true)}
             >
               <span className="radio-dj-live__dot" aria-hidden="true" />

@@ -1,4 +1,5 @@
 *.wav
+!jesty-dj.wav
 *.mp3
 *.flac
 *.m4a

@@ -8,7 +8,15 @@ enum ArtistMatching {
     // Comma-separated credits are collaborators, apart from a tiny list of
     // stage names that genuinely contain a comma (otherwise "Travis Scott,
     // The Weeknd, Future" would show up as one artist profile in search).
-    private static let commaBandNames: Set<String> = ["tyler, the creator"]
+    private static let commaBandNames: Set<String> = [
+        "tyler, the creator",
+        "earth, wind & fire",
+        "crosby, stills & nash",
+        "crosby, stills, nash & young",
+        "emerson, lake & palmer",
+        "blood, sweat & tears",
+        "peter, paul and mary",
+    ]
 
     static func names(_ credit: String?) -> [String] {
         guard let raw = credit?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -87,17 +95,11 @@ enum ArtistMatching {
             return raw
         }
 
-        // A band joins its members with "&" or "and" ("Earth, Wind & Fire",
-        // "Crosby, Stills, Nash & Young"). Everything else with commas is a list
-        // of collaborators, and the page belongs to the first name
-        // ("T.I., Young Thug" -> "T.I."), with the few comma stage names kept
-        // whole.
-        let hasBandConnector = lead.range(of: "[&+]", options: .regularExpression) != nil
-            || lead.range(of: "\\band\\b", options: [.regularExpression, .caseInsensitive]) != nil
-        if hasBandConnector {
-            return lead
-        }
-
+        // A connector (&, +, "and") without commas keeps one band name whole
+        // ("Simon & Garfunkel"). With commas it is a co-credit list and the
+        // page belongs to the first name, even when a later act contains a
+        // connector ("The Weeknd, Travis Scott, Florence + The Machine" ->
+        // "The Weeknd"). The few comma stage names stay whole.
         let normalizedLead = lead
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

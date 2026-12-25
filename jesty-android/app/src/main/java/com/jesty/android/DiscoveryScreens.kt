@@ -73,20 +73,28 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private val commaBandNames = setOf(
+    "tyler, the creator",
+    "earth, wind & fire",
+    "crosby, stills & nash",
+    "crosby, stills, nash & young",
+    "emerson, lake & palmer",
+    "blood, sweat & tears",
+    "peter, paul and mary",
+)
+
 fun primaryArtistName(raw: String?): String {
     if (raw.isNullOrBlank()) return "Unknown artist"
     val original = raw.trim()
     val feat = Regex("(?i)\\s+(feat\\.?|ft\\.?|featuring|with)\\s+.*$").find(original)
     val lead = (if (feat != null) original.substring(0, feat.range.first) else original).trim()
     if (lead.isEmpty()) return original
-    // A band joins its members with "&" or "and" ("Earth, Wind & Fire").
-    // Everything else with commas is a collaborator list, and the lead act is
-    // the first name; the few comma stage names are kept whole.
-    if (lead.contains("&") || lead.contains("+") || Regex("(?i)\\band\\b").containsMatchIn(lead)) {
-        return lead
-    }
+    // A connector (&, +, "and") without commas keeps one band name whole
+    // ("Simon & Garfunkel"). With commas it is a co-credit list and the lead
+    // act is the first name, even when a later act contains a connector
+    // ("The Weeknd, Travis Scott, Florence + The Machine" -> "The Weeknd").
     val normalized = lead.replace(Regex("\\s+"), " ").trim().lowercase()
-    if (normalized == "tyler, the creator") return lead
+    if (normalized in commaBandNames) return lead
     val segments = lead.split(Regex("\\s*[,;]\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
     return segments.firstOrNull() ?: lead
 }

@@ -59,9 +59,7 @@ public sealed class LibraryQueryService
     private static readonly Regex FeatureMarker = new(
         @"\s+(?:feat\.?|ft\.?|featuring|with)\s+",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    private static readonly Regex BandAndMarker = new(
-        @"\band\b",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private static readonly Regex CollaboratorSplit = new(
         @"\s*[,;]\s*",
         RegexOptions.Compiled);
@@ -74,6 +72,12 @@ public sealed class LibraryQueryService
     private static readonly HashSet<string> CommaBandNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "Tyler, The Creator",
+        "Earth, Wind & Fire",
+        "Crosby, Stills & Nash",
+        "Crosby, Stills, Nash & Young",
+        "Emerson, Lake & Palmer",
+        "Blood, Sweat & Tears",
+        "Peter, Paul and Mary",
     };
 
     public static string PrimaryArtist(string? credit)
@@ -90,16 +94,16 @@ public sealed class LibraryQueryService
             return raw;
         }
 
-        if (lead.Contains('&') || lead.Contains('+') || BandAndMarker.IsMatch(lead))
-        {
-            return lead;
-        }
-
         var segments = CollaboratorSplit
             .Split(lead)
             .Select(part => part.Trim())
             .Where(part => part.Length > 0)
             .ToArray();
+        // Connectors (&, +, "and") only keep a band whole when there is no
+        // comma list; with commas it is a co-credit list unless the full
+        // credit is a known comma-bearing stage name. Otherwise a credit like
+        // "The Weeknd, Travis Scott, Florence + The Machine" becomes one
+        // combined search result instead of opening its lead act.
         if (segments.Length > 1 && CommaBandNames.Contains(Whitespace.Replace(lead, " ").Trim()))
         {
             return lead;

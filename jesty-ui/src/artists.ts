@@ -8,7 +8,15 @@ const featureMarker = /(\s+(?:feat\.?|ft\.?|featuring|with)\s+)/i
 // Comma-separated credits are collaborators, apart from a tiny list of stage
 // names that genuinely contain a comma (otherwise "Travis Scott, The Weeknd,
 // Future" would show up as one artist profile in search).
-const commaBandNames = new Set(['tyler, the creator'])
+const commaBandNames = new Set([
+  'tyler, the creator',
+  'earth, wind & fire',
+  'crosby, stills & nash',
+  'crosby, stills, nash & young',
+  'emerson, lake & palmer',
+  'blood, sweat & tears',
+  'peter, paul and mary',
+])
 
 export interface ArtistCreditPart {
   /** The artist name, or the separator text between two names. */
@@ -50,14 +58,12 @@ export function primaryArtist(credit: string | null | undefined): string {
     return raw
   }
 
-  // A band name can join its members with an ampersand or "and" ("Earth, Wind
-  // & Fire", "Crosby, Stills, Nash & Young"). Everything else with commas is a
-  // list of collaborators, and the page belongs to the first name
-  // ("T.I., Young Thug" -> "T.I."), with the few comma stage names kept whole.
-  if (/[&+]/.test(lead) || /\band\b/i.test(lead)) {
-    return lead
-  }
-
+  // A band name can join its members with an ampersand or "and" ("Simon &
+  // Garfunkel"), which stays whole because there is no comma. A comma list is
+  // a set of collaborators and opens its first name ("T.I., Young Thug" ->
+  // "T.I."), even when the last act contains a connector ("The Weeknd, Travis
+  // Scott, Florence + The Machine" -> "The Weeknd"). The few comma stage names
+  // are kept whole.
   if (commaBandNames.has(lead.replace(/\s+/g, ' ').trim().toLowerCase())) {
     return lead
   }

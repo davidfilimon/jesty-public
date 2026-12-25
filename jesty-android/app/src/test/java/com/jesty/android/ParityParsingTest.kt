@@ -103,6 +103,11 @@ class ParityParsingTest {
     @Test
     fun childrenOfTheCornKeepsCommaName() {
         assertEquals("Tyler, The Creator", primaryArtistName("Tyler, The Creator"))
+        assertEquals("Earth, Wind & Fire", primaryArtistName("Earth, Wind & Fire"))
+        assertEquals(
+            "The Weeknd",
+            primaryArtistName("The Weeknd, Travis Scott, Florence + The Machine"),
+        )
     }
 
     @Test

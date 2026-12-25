@@ -139,7 +139,10 @@ public sealed class LibraryQueryServiceTests
             Song("Track 6", "Ștefan Bănică", "Album 6", 6),
             Song("Track 7", "Travis Scott, The Weeknd, Future", "Album 7", 7),
             Song("Track 8", "Travis Scott", "Album 8", 8),
-            Song("Track 9", "Tyler, The Creator", "Album 9", 9));
+            Song("Track 9", "Tyler, The Creator", "Album 9", 9),
+            Song("Track 10", "The Weeknd, Travis Scott, Florence + The Machine", "Album 10", 10),
+            Song("Track 11", "Florence + The Machine", "Album 11", 11),
+            Song("Track 12", "Earth, Wind & Fire", "Album 12", 12));
         await database.SaveChangesAsync();
 
         var service = new LibraryQueryService(database);
@@ -155,9 +158,17 @@ public sealed class LibraryQueryServiceTests
         var travis = await service.SearchArtistsAsync("travis");
         Assert.Equal(["Travis Scott"], travis.Select(artist => artist.Name).ToArray());
         Assert.Equal(2, travis[0].SongCount);
+        // A co-credit containing a "+" in a later act still opens its lead.
+        var weeknd = await service.SearchArtistsAsync("the weeknd");
+        Assert.Equal(["The Weeknd"], weeknd.Select(artist => artist.Name).ToArray());
+        // A connector with no comma keeps the act whole.
+        var florence = await service.SearchArtistsAsync("florence");
+        Assert.Equal(["Florence + The Machine"], florence.Select(artist => artist.Name).ToArray());
         // A real stage name that contains a comma is still one artist.
         var tyler = await service.SearchArtistsAsync("tyler");
         Assert.Equal(["Tyler, The Creator"], tyler.Select(artist => artist.Name).ToArray());
+        var earth = await service.SearchArtistsAsync("earth");
+        Assert.Equal(["Earth, Wind & Fire"], earth.Select(artist => artist.Name).ToArray());
         Assert.Empty(await service.SearchArtistsAsync("s"));
     }
 

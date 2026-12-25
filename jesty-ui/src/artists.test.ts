@@ -17,6 +17,7 @@ describe('artist credits', () => {
     expect(primaryArtist('City Lights, Soft Circuits, Neon Drift')).toBe('City Lights')
     expect(primaryArtist('Travis Scott, The Weeknd, Future')).toBe('Travis Scott')
     expect(primaryArtist('Drake, The Weeknd')).toBe('Drake')
+    expect(primaryArtist('The Weeknd, Travis Scott, Florence + The Machine')).toBe('The Weeknd')
   })
 
   it('opens the lead artist of a feature and leaves the guest out', () => {

@@ -279,7 +279,9 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
             </span>
           </div>
           <div className="radio-dj-voice__choices" role="radiogroup" aria-label="Radio DJ voice">
-            <label className="checkbox-row">
+            <label
+              className={`radio-dj-voice__choice${!useCustomVoice ? ' radio-dj-voice__choice--active' : ''}${voiceBusy ? ' radio-dj-voice__choice--disabled' : ''}`}
+            >
               <input
                 checked={!useCustomVoice}
                 disabled={voiceBusy}
@@ -289,7 +291,9 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
               />
               <span>Server default</span>
             </label>
-            <label className="checkbox-row">
+            <label
+              className={`radio-dj-voice__choice${useCustomVoice ? ' radio-dj-voice__choice--active' : ''}${voiceBusy || !voiceStatus?.hasCustomVoice ? ' radio-dj-voice__choice--disabled' : ''}`}
+            >
               <input
                 checked={useCustomVoice}
                 disabled={voiceBusy || !voiceStatus?.hasCustomVoice}

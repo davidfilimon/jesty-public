@@ -318,7 +318,10 @@ fun RadioDjSection(viewModel: JestyViewModel) {
             Switch(
                 checked = available && viewModel.radioDjEnabled,
                 enabled = available,
-                onCheckedChange = { viewModel.updateRadioDjEnabled(it) },
+                onCheckedChange = {
+                    viewModel.updateRadioDjEnabled(it)
+                    if (!it) viewModel.stopRadioDjPreview()
+                },
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = JestyColors.Accent,
@@ -367,7 +370,7 @@ fun RadioDjSection(viewModel: JestyViewModel) {
                 Text("After every song", color = JestyColors.Muted, fontSize = 11.sp)
             }
         }
-        if (available) {
+        if (available && viewModel.radioDjEnabled) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

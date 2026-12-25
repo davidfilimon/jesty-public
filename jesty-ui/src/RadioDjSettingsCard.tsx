@@ -245,7 +245,10 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
           checked={available && settings.radioDjEnabled}
           disabled={!available}
           id="radio-dj-enabled"
-          onChange={(event) => update({ radioDjEnabled: event.target.checked })}
+          onChange={(event) => {
+            if (!event.target.checked) stopPreview()
+            update({ radioDjEnabled: event.target.checked })
+          }}
           type="checkbox"
         />
         <span>Enable Radio DJ</span>

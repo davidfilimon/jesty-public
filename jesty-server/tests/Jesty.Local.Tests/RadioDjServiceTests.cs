@@ -55,6 +55,9 @@ public sealed class RadioDjServiceTests
         Assert.Equal(
             "The Weekend, Sizza, Pink and Playboy",
             RadioDjService.PrepareTtsInput("The Weeknd, SZA, P!nk and Playboi"));
+        Assert.Equal(
+            "in sync and in sync, not unsync or insync",
+            RadioDjService.PrepareTtsInput("*NSYNC and NSYNC, not unsync or insync"));
         // Similar-looking names must not be rewritten.
         Assert.Equal(
             "Da Vinci and DaBaby",

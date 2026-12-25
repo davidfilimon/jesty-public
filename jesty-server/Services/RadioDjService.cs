@@ -47,7 +47,7 @@ public sealed partial class RadioDjService
         (new Regex(@"\bSZA\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Sizza"),
         (new Regex(@"\bPlayboi\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Playboy"),
         (new Regex(@"\b2pac\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Tupac"),
-        (new Regex(@"\*?NSYNC\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "in sync"),
+        (new Regex(@"(?<!\w)\*?NSYNC\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "in sync"),
         (new Regex(@"\b6ix9ine\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Six Nine"),
         (new Regex(@"\bPnB Rock\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "P and B Rock"),
         (new Regex(@"\bXXXTentacion\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "X X X Tentacion"),

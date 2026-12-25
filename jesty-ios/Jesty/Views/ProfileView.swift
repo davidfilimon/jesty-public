@@ -849,6 +849,10 @@ struct ProfileView: View {
                     .onChange(of: radioDJEnabled) { _, value in
                         PlaybackPreferences.radioDjEnabled = value
                         player.radioDjPreferencesDidChange()
+                        if !value {
+                            radioDJPreviewPlayer.stop()
+                            radioDJPreviewError = nil
+                        }
                     }
 
                 if radioDJServerAvailable && radioDJEnabled {
@@ -868,20 +872,22 @@ struct ProfileView: View {
                     }
                 }
 
-                if let radioDJPreviewError {
-                    Text(radioDJPreviewError)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.accent)
-                }
+                if radioDJServerAvailable && radioDJEnabled {
+                    if let radioDJPreviewError {
+                        Text(radioDJPreviewError)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.accent)
+                    }
 
-                JestyPillButton(
-                    title: radioDJPreviewPlayer.isPlaying ? "Stop preview" : "Preview voice",
-                    systemImage: radioDJPreviewPlayer.isPlaying ? "stop.fill" : "play.fill",
-                    kind: .secondary,
-                    busy: radioDJPreviewBusy,
-                    disabled: !radioDJServerAvailable
-                ) {
-                    Task { await previewRadioDJ() }
+                    JestyPillButton(
+                        title: radioDJPreviewPlayer.isPlaying ? "Stop preview" : "Preview voice",
+                        systemImage: radioDJPreviewPlayer.isPlaying ? "stop.fill" : "play.fill",
+                        kind: .secondary,
+                        busy: radioDJPreviewBusy,
+                        disabled: !radioDJServerAvailable
+                    ) {
+                        Task { await previewRadioDJ() }
+                    }
                 }
 
                 Text("Radio DJ speaks a short introduction before selected tracks. Tap the LIVE pill while it is talking to mute it.")

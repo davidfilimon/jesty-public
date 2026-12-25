@@ -153,6 +153,34 @@ private fun formatServerHost(raw: String): String {
 }
 
 @Composable
+private fun ArtistSearchArtwork(artist: ArtistSearchResult) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(JestyColors.Accent.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val url = artist.pictureUrl?.trim().orEmpty()
+        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                Icons.Default.LibraryMusic,
+                contentDescription = null,
+                tint = JestyColors.Accent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun LoginPrimaryButton(
     text: String,
     enabled: Boolean,
@@ -1559,20 +1587,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(JestyColors.Accent.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                Icons.Default.LibraryMusic,
-                                contentDescription = null,
-                                tint = JestyColors.Accent,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                        ArtistSearchArtwork(artist)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -1993,20 +2008,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                                 .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(JestyColors.Accent.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    Icons.Default.LibraryMusic,
-                                    contentDescription = null,
-                                    tint = JestyColors.Accent,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                            ArtistSearchArtwork(artist)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)

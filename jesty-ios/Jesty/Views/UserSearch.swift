@@ -89,7 +89,14 @@ final class UserSearchModel: ObservableObject {
                 return lhs.value.name.localizedCaseInsensitiveCompare(rhs.value.name) == .orderedAscending
             }
             .prefix(8)
-            .map { ArtistSearchResult(name: $0.value.name, songCount: $0.value.count, coverSongId: $0.value.coverId) }
+            .map {
+                ArtistSearchResult(
+                    name: $0.value.name,
+                    songCount: $0.value.count,
+                    coverSongId: $0.value.coverId,
+                    pictureUrl: nil
+                )
+            }
     }
 
     private static func fold(_ value: String) -> String {
@@ -167,14 +174,7 @@ struct ArtistSearchSection: View {
                     onSelect(artist)
                 } label: {
                     HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(Theme.accent.opacity(0.14))
-                                .frame(width: 40, height: 40)
-                            Image(systemName: "music.mic")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(Theme.accent)
-                        }
+                        ArtistSearchArtwork(pictureUrl: artist.pictureUrl)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(artist.name)
                                 .font(.subheadline.weight(.semibold))
@@ -193,5 +193,42 @@ struct ArtistSearchSection: View {
                 .accessibilityLabel("Open artist \(artist.name)")
             }
         }
+    }
+}
+
+/// The round Deezer photo for an artist search row, falling back to the mic
+/// icon when the server could not attach one in time.
+private struct ArtistSearchArtwork: View {
+    let pictureUrl: String?
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Theme.accent.opacity(0.14))
+            if let raw = pictureUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               raw.lowercased().hasPrefix("http"),
+               let url = URL(string: raw) {
+                AsyncImage(url: url) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    default:
+                        placeholder
+                    }
+                }
+            } else {
+                placeholder
+            }
+        }
+        .frame(width: 40, height: 40)
+        .clipShape(Circle())
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "music.mic")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Theme.accent)
     }
 }

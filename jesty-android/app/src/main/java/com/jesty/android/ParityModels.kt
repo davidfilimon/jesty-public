@@ -50,6 +50,7 @@ data class ArtistSearchResult(
     val name: String,
     val songCount: Int = 0,
     val coverSongId: String? = null,
+    val pictureUrl: String? = null,
 )
 
 @Serializable

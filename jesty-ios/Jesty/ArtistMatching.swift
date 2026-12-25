@@ -5,6 +5,10 @@ import Foundation
 /// split: a band like "Simon & Garfunkel" stays one act.
 enum ArtistMatching {
     private static let featurePattern = "\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+"
+    // Comma-separated credits are collaborators, apart from a tiny list of
+    // stage names that genuinely contain a comma (otherwise "Travis Scott,
+    // The Weeknd, Future" would show up as one artist profile in search).
+    private static let commaBandNames: Set<String> = ["tyler, the creator"]
 
     static func names(_ credit: String?) -> [String] {
         guard let raw = credit?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -84,13 +88,21 @@ enum ArtistMatching {
         }
 
         // A band joins its members with "&" or "and" ("Earth, Wind & Fire",
-        // "Crosby, Stills, Nash & Young"), and the "Name, The Something" pattern
-        // is one act too ("Tyler, The Creator"). Any other comma list is a set of
-        // collaborators, and the page belongs to the first name
-        // ("T.I., Young Thug" -> "T.I.").
+        // "Crosby, Stills, Nash & Young"). Everything else with commas is a list
+        // of collaborators, and the page belongs to the first name
+        // ("T.I., Young Thug" -> "T.I."), with the few comma stage names kept
+        // whole.
         let hasBandConnector = lead.range(of: "[&+]", options: .regularExpression) != nil
             || lead.range(of: "\\band\\b", options: [.regularExpression, .caseInsensitive]) != nil
         if hasBandConnector {
+            return lead
+        }
+
+        let normalizedLead = lead
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if commaBandNames.contains(normalizedLead) {
             return lead
         }
 
@@ -98,11 +110,6 @@ enum ArtistMatching {
             .components(separatedBy: CharacterSet(charactersIn: ",;"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        if segments.dropFirst().contains(where: {
-            $0.range(of: "^the\\s", options: [.regularExpression, .caseInsensitive]) != nil
-        }) {
-            return lead
-        }
         return segments.first ?? lead
     }
 }

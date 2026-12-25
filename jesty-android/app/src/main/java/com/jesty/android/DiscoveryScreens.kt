@@ -75,18 +75,20 @@ import java.util.Locale
 
 fun primaryArtistName(raw: String?): String {
     if (raw.isNullOrBlank()) return "Unknown artist"
-    var name = raw.trim()
-    val feat = Regex("(?i)\\s+(feat\\.?|ft\\.?|featuring)\\s+.*$").find(name)
-    if (feat != null) name = name.substring(0, feat.range.first).trim()
-    if (name.contains("&") || Regex("(?i)\\s+and\\s+").containsMatchIn(name)) return name
-    val comma = name.indexOf(',')
-    if (comma > 0) {
-        val rest = name.substring(comma + 1).trim()
-        if (!rest.startsWith("the ", ignoreCase = true)) {
-            name = name.substring(0, comma).trim()
-        }
+    val original = raw.trim()
+    val feat = Regex("(?i)\\s+(feat\\.?|ft\\.?|featuring|with)\\s+.*$").find(original)
+    val lead = (if (feat != null) original.substring(0, feat.range.first) else original).trim()
+    if (lead.isEmpty()) return original
+    // A band joins its members with "&" or "and" ("Earth, Wind & Fire").
+    // Everything else with commas is a collaborator list, and the lead act is
+    // the first name; the few comma stage names are kept whole.
+    if (lead.contains("&") || lead.contains("+") || Regex("(?i)\\band\\b").containsMatchIn(lead)) {
+        return lead
     }
-    return name.ifBlank { raw.trim() }
+    val normalized = lead.replace(Regex("\\s+"), " ").trim().lowercase()
+    if (normalized == "tyler, the creator") return lead
+    val segments = lead.split(Regex("\\s*[,;]\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
+    return segments.firstOrNull() ?: lead
 }
 
 fun songsForArtist(songs: List<Song>, artist: String): List<Song> {

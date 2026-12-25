@@ -604,6 +604,7 @@ struct ArtistSearchResult: Codable, Identifiable, Hashable {
     let name: String
     let songCount: Int
     let coverSongId: UUID?
+    let pictureUrl: String?
 
     var id: String { name }
 }

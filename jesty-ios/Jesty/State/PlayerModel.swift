@@ -203,6 +203,9 @@ final class PlayerModel: ObservableObject {
     /// a moment to open the stream, so the first tick moves playback onto where
     /// the host actually is instead of the stale published second.
     private var partySyncAnchor: (position: Double, receivedAt: Date)?
+    /// True when the host kept the sound on their device; guests still follow
+    /// the shared queue and transport but keep their player silent.
+    private var partyHostOnlyAudio = false
 
     /// How many recommendations a queue owned by the radio keeps after the
     /// track playing. Topping the tail up as tracks advance, instead of waiting
@@ -237,6 +240,7 @@ final class PlayerModel: ObservableObject {
     /// Base volume for this track after loudness normalisation; crossfade fades
     /// the player down to zero from this level.
     private var baseVolume: Float = 1
+    private var audibleBaseVolume: Float { partyHostOnlyAudio ? 0 : baseVolume }
     /// ReplayGain of the active track; a positive value means it is quieter
     /// than the -14 LUFS target because the player cannot boost above volume 1.
     private var currentGainDb: Double?
@@ -626,11 +630,13 @@ final class PlayerModel: ObservableObject {
         position: Double,
         isPlaying playing: Bool,
         radioDj: PartyRadioDjInfo? = nil,
+        hostOnlyAudio: Bool = false,
         receivedAt: Date = Date()
     ) async {
         // A follow task that was queued just before the listener left the party
         // must not hijack playback afterwards.
         guard party?.isFollowing == true, let session else { return }
+        applyPartyHostOnlyAudio(hostOnlyAudio)
         // The host owns the party queue, so a guest never generates its own DJ,
         // but it can still voice the clip the host shared.
         cancelRadioDJPrefetch(clearPrepared: true)
@@ -694,6 +700,21 @@ final class PlayerModel: ObservableObject {
     func partyMembershipDidChange(isFollowing: Bool) {
         guard !isFollowing else { return }
         clearGuestRadioDJ(restoreMusic: true)
+        applyPartyHostOnlyAudio(false)
+    }
+
+    /// Keeps a party guest's player running for sync while silencing its output
+    /// when the host chose to play audio only on the host device.
+    private func applyPartyHostOnlyAudio(_ muted: Bool) {
+        guard partyHostOnlyAudio != muted else { return }
+        partyHostOnlyAudio = muted
+        if muted {
+            clearGuestRadioDJ(restoreMusic: true)
+        }
+        fadeTask?.cancel()
+        if crossfade == nil {
+            player.volume = audibleBaseVolume * radioDJVolumeScale
+        }
     }
 
     /// Mirrors the host's play/pause without running the presence "another
@@ -1051,7 +1072,7 @@ final class PlayerModel: ObservableObject {
         preloadedNext = nil
         baseVolume = 1
         currentGainDb = nil
-        player.volume = 1
+        player.volume = partyHostOnlyAudio ? 0 : 1
         radioStation = station
         radioArtwork = nil
         currentSong = station.playerSong
@@ -1371,7 +1392,7 @@ final class PlayerModel: ObservableObject {
         clock.position = clamped
         fadeTask?.cancel()
         if radioDJVolumeTask == nil {
-            player.volume = baseVolume
+            player.volume = audibleBaseVolume
         }
         updateNowPlayingInfo()
         party?.playbackChanged()
@@ -1864,7 +1885,7 @@ final class PlayerModel: ObservableObject {
         let normalised = PlaybackPreferences.volume(for: gainDb)
         baseVolume = normalised
         // Radio DJ ducking scales the normalised level instead of replacing it.
-        let target = normalised * radioDJVolumeScale
+        let target = audibleBaseVolume * radioDJVolumeScale
         if PlaybackPreferences.crossfadeSeconds > 0, isPlaying {
             player.volume = 0
             fadePlayerVolume(to: target, over: min(0.5, PlaybackPreferences.crossfadeSeconds * 0.25))
@@ -2057,7 +2078,7 @@ final class PlayerModel: ObservableObject {
             crossfade = nil
             resetStandbyDeck()
             if player.currentItem === state.oldItem {
-                player.volume = baseVolume * radioDJVolumeScale
+                player.volume = audibleBaseVolume * radioDJVolumeScale
             }
             return false
         }
@@ -2116,8 +2137,8 @@ final class PlayerModel: ObservableObject {
         outgoing.replaceCurrentItem(with: nil)
         outgoing.volume = 0
         if player.currentItem === state.newItem {
-            player.volume = state.targetVolume * radioDJVolumeScale
             baseVolume = state.targetVolume
+            player.volume = audibleBaseVolume * radioDJVolumeScale
         }
     }
 
@@ -2131,7 +2152,7 @@ final class PlayerModel: ObservableObject {
         if failedActive {
             next(auto: true)
         } else if player.currentItem === state.oldItem {
-            player.volume = baseVolume * radioDJVolumeScale
+            player.volume = audibleBaseVolume * radioDJVolumeScale
         }
     }
 
@@ -2150,10 +2171,10 @@ final class PlayerModel: ObservableObject {
             crossfade = nil
             if state.promoted {
                 if player.currentItem === state.newItem {
-                    player.volume = baseVolume * radioDJVolumeScale
+                    player.volume = audibleBaseVolume * radioDJVolumeScale
                 }
             } else if player.currentItem === state.oldItem {
-                player.volume = baseVolume * radioDJVolumeScale
+                player.volume = audibleBaseVolume * radioDJVolumeScale
             }
         }
         resetStandbyDeck()
@@ -2688,7 +2709,11 @@ final class PlayerModel: ObservableObject {
     /// Stores the host's latest shared clip and, for a guest with Radio DJ
     /// enabled, starts it at the host's current position.
     private func setGuestRadioDJInfo(_ info: PartyRadioDjInfo?, receivedAt: Date) {
-        guard party?.isFollowing == true, PlaybackPreferences.radioDjEnabled, let info else {
+        guard party?.isFollowing == true,
+              PlaybackPreferences.radioDjEnabled,
+              !partyHostOnlyAudio,
+              let info
+        else {
             clearGuestRadioDJ(restoreMusic: true)
             return
         }
@@ -2702,7 +2727,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func syncGuestRadioDJ() {
-        guard party?.isFollowing == true else { return }
+        guard party?.isFollowing == true, !partyHostOnlyAudio else { return }
         guard PlaybackPreferences.radioDjEnabled, let current = guestRadioDJ else {
             clearGuestRadioDJ(restoreMusic: true)
             return
@@ -2830,7 +2855,7 @@ final class PlayerModel: ObservableObject {
             fadeTask?.cancel()
         }
         let startVolume = player.volume
-        let targetVolume = baseVolume * targetScale
+        let targetVolume = audibleBaseVolume * targetScale
         radioDJVolumeTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let steps = max(1, Int(duration * 20))

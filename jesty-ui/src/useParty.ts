@@ -11,6 +11,7 @@ import {
   leaveParty,
   requestPartyCommand,
   requestPartySong,
+  setPartyHostOnlyAudio,
   updatePartyPlayback,
   type AuthTokens,
   type PartyCommandInfo,
@@ -32,6 +33,8 @@ export interface PartyFollow {
   isPlaying: boolean
   /** Host Radio DJ clip currently speaking, if any. */
   radioDj: PartyRadioDjInfo | null
+  /** True when only the host's device should output sound. */
+  hostOnlyAudio: boolean
   /** Client clock when the host's snapshot was received, for extrapolating. */
   receivedAt: number
 }
@@ -154,6 +157,7 @@ export function useParty({
       position: state.positionSeconds,
       isPlaying: state.isPlaying,
       radioDj: state.radioDj ?? null,
+      hostOnlyAudio: state.hostOnlyAudio === true,
       // The host keeps playing while the snapshot travels and this client
       // loads the stream, so the followers extrapolate from this moment. The
       // snapshot position was taken when the server answered, so subtract the
@@ -361,6 +365,25 @@ export function useParty({
     }
   }, [follow, tokens.userId, withAccessToken, updateParty])
 
+  const setHostOnlyAudio = useCallback(async (enabled: boolean) => {
+    const current = partyRef.current
+    if (!current
+      || current.hostUserId !== tokens.userId
+      || current.hostClientId !== getPartyClientId()) {
+      return
+    }
+    setError('')
+    try {
+      const state = await withAccessToken((token) =>
+        setPartyHostOnlyAudio(token, current.id, enabled))
+      if (partyRef.current?.id !== current.id) return
+      updateParty(state)
+    } catch (caught) {
+      if (partyRef.current?.id !== current.id) return
+      setError(partyErrorMessage(caught, 'Could not change where the audio plays.'))
+    }
+  }, [tokens.userId, withAccessToken, updateParty])
+
   const leave = useCallback(async () => {
     const current = partyRef.current
     if (!current) return
@@ -443,6 +466,7 @@ export function useParty({
     requestSong,
     command,
     publish,
+    setHostOnlyAudio,
     clearError: () => setError(''),
     clearNotice: () => setNotice(''),
   }

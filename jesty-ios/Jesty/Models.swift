@@ -598,6 +598,8 @@ struct PartyState: Codable, Identifiable {
     let commands: [PartyCommandInfo]?
     /// The host's Radio DJ clip while it is speaking, shared with the party.
     let radioDj: PartyRadioDjInfo?
+    /// True when only the host's device should output audio.
+    let hostOnlyAudio: Bool?
 }
 
 struct PartyPlaybackUpdate: Codable {

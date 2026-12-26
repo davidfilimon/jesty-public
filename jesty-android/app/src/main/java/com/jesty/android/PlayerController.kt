@@ -89,6 +89,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     private var originalQueue: List<Song> = emptyList()
     private var baseVolume = 1f
+    private var partyHostOnlyAudio = false
+    private fun audible(volume: Float): Float = if (partyHostOnlyAudio) 0f else volume
     private var lastGainDb: Double? = null
     private var playGeneration = 0
 
@@ -409,18 +411,18 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val secondary = crossfadePlayer
                 if (secondary != null && secondary === handoff.secondary) {
                     try {
-                        secondary.volume = handoff.targetVolume * factor
+                        secondary.volume = audible(handoff.targetVolume * factor)
                     } catch (_: Exception) {
                         // The secondary deck may already be released.
                     }
                 }
             }
             handoff != null -> {
-                withPlayer { player -> player.volume = handoff.targetVolume * factor }
+                withPlayer { player -> player.volume = audible(handoff.targetVolume * factor) }
                 val secondary = crossfadePlayer
                 if (secondary != null) {
                     try {
-                        secondary.volume = handoff.targetVolume * factor
+                        secondary.volume = audible(handoff.targetVolume * factor)
                     } catch (_: Exception) {
                         // The secondary deck may already be released.
                     }
@@ -430,13 +432,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val secondary = crossfadePlayer
                 if (secondary != null) {
                     try {
-                        secondary.volume = state.targetVolume * factor
+                        secondary.volume = audible(state.targetVolume * factor)
                     } catch (_: Exception) {
                         // The secondary deck may already be released.
                     }
                 }
             }
-            else -> withPlayer { player -> player.volume = baseVolume * factor }
+            else -> withPlayer { player -> player.volume = audible(baseVolume * factor) }
         }
     }
 
@@ -742,7 +744,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     /// Stores the host's latest shared clip and, for a guest with Radio DJ
     /// enabled, starts it at the host's current position.
     private fun setGuestRadioDjInfo(info: PartyRadioDjInfo?, receivedAtMillis: Long) {
-        if (!vm.party.isFollowing || !vm.radioDjEnabled || info == null) {
+        if (!vm.party.isFollowing || !vm.radioDjEnabled || partyHostOnlyAudio || info == null) {
             clearGuestRadioDj(restoreDurationMs = 250)
             return
         }
@@ -756,7 +758,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     private fun syncGuestRadioDj() {
-        if (!vm.party.isFollowing) return
+        if (!vm.party.isFollowing || partyHostOnlyAudio) return
         val current = guestRadioDj
         if (!vm.radioDjEnabled || current == null) {
             clearGuestRadioDj(restoreDurationMs = 250)
@@ -926,7 +928,30 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     }
 
     fun partyMembershipDidChange(isFollowing: Boolean) {
-        if (!isFollowing) clearGuestRadioDj(restoreDurationMs = 250)
+        if (!isFollowing) {
+            clearGuestRadioDj(restoreDurationMs = 250)
+            applyPartyHostOnlyAudio(false)
+        }
+    }
+
+    /// Keeps a party guest's player running for sync while silencing its output
+    /// when the host chose to play audio only on the host device.
+    private fun applyPartyHostOnlyAudio(muted: Boolean) {
+        if (partyHostOnlyAudio == muted) return
+        partyHostOnlyAudio = muted
+        if (muted) clearGuestRadioDj(restoreDurationMs = 250)
+        djVolumeJob?.cancel()
+        djVolumeJob = null
+        djDuckFactor = 1f
+        applyDjDuckVolume()
+        val secondary = crossfadePlayer
+        if (secondary != null) {
+            try {
+                secondary.volume = audible(baseVolume)
+            } catch (_: Exception) {
+                // The secondary deck may already be released.
+            }
+        }
     }
 
     private fun maybePrefetchRadioDj() {
@@ -1014,7 +1039,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         if (vm.crossfadeSeconds <= 0) {
             if (crossfadeState != null) settleCrossfade(keepPlaying = isPlaying) else cancelCrossfade()
         } else if (crossfadeState == null) {
-            withPlayer { player -> player.volume = baseVolume * djDuckFactor }
+            withPlayer { player -> player.volume = audible(baseVolume * djDuckFactor) }
             prefetchNextForCrossfade()
         }
     }
@@ -1054,7 +1079,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         crossfadeState = null
         pendingHandoff = null
         releaseCrossfadePlayer()
-        withPlayer { player -> player.volume = baseVolume * djDuckFactor }
+        withPlayer { player -> player.volume = audible(baseVolume * djDuckFactor) }
     }
 
     /// Queue edits only need to stop a fade that is still in progress; the
@@ -1083,7 +1108,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         crossfadeState = null
         pendingHandoff = null
         withPlayer { player ->
-            player.volume = duckTargetVolume(state.targetVolume)
+            player.volume = audible(duckTargetVolume(state.targetVolume))
             player.setMediaItem(state.nextItem, elapsedMs)
             player.prepare()
             if (keepPlaying) player.play() else player.pause()
@@ -1122,7 +1147,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val handoff = pendingHandoff ?: return
         pendingHandoff = null
         if (handoff.generation == playGeneration) {
-            withPlayer { player -> player.volume = duckTargetVolume(handoff.targetVolume) }
+            withPlayer { player -> player.volume = audible(duckTargetVolume(handoff.targetVolume)) }
         }
         if (crossfadePlayer === handoff.secondary) {
             releaseCrossfadePlayer()
@@ -1177,8 +1202,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val angle = progress * (Math.PI / 2.0)
                 val oldLevel = (oldVolume * kotlin.math.cos(angle)).toFloat().coerceIn(0f, 1f)
                 val newLevel = (targetVolume * kotlin.math.sin(angle)).toFloat().coerceIn(0f, 1f)
-                withPlayer { player -> player.volume = oldLevel * djDuckFactor }
-                secondary.volume = newLevel * djDuckFactor
+                withPlayer { player -> player.volume = audible(oldLevel * djDuckFactor) }
+                secondary.volume = audible(newLevel * djDuckFactor)
                 delay(stepDelay)
             }
             if (isActive && crossfadeState === state) {
@@ -1250,7 +1275,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         } else {
             releaseCrossfadePlayer()
             withPlayer { player ->
-                player.volume = duckTargetVolume(state.targetVolume)
+                player.volume = audible(duckTargetVolume(state.targetVolume))
                 player.setMediaItem(state.nextItem, elapsedMs)
                 player.prepare()
                 player.play()
@@ -1475,7 +1500,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val startPosition = startPositionSeconds ?: pendingTransferSeek.also { pendingTransferSeek = null }
                 val item = songMediaItem(song, url, ticket)
                 withPlayer { player ->
-                    player.volume = baseVolume * djDuckFactor
+                    player.volume = audible(baseVolume * djDuckFactor)
                     player.setMediaItem(item)
                     player.prepare()
                     if (startPosition != null && startPosition > 0) {
@@ -1498,7 +1523,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 if (local != null) {
                     val item = songMediaItem(song, Uri.fromFile(local).toString(), null)
                     withPlayer { player ->
-                        player.volume = djDuckFactor
+                        player.volume = audible(baseVolume * djDuckFactor)
                         player.setMediaItem(item)
                         player.prepare()
                         if (startPositionSeconds != null && startPositionSeconds > 0) {
@@ -1541,9 +1566,11 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         position: Double,
         isPlaying: Boolean,
         radioDj: PartyRadioDjInfo? = null,
+        hostOnlyAudio: Boolean = false,
         receivedAtMillis: Long,
     ) {
         if (vm.party.isHost) return
+        applyPartyHostOnlyAudio(hostOnlyAudio)
         clearPreparedDj()
         djEligibleSongId = null
         // Keep the host's shared clip running while it is the same one.
@@ -1636,7 +1663,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         syncMediaSession()
         val item = radioMediaItem(station)
         withPlayer { player ->
-            player.volume = 1f
+            player.volume = audible(1f)
             player.setMediaItem(item)
             player.prepare()
             player.play()
@@ -1950,7 +1977,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val wasDj = stopRadioDj(restoreDurationMs = 180)
         withPlayer { player ->
             player.seekTo((clamped * 1000).toLong())
-            if (!wasDj) player.volume = baseVolume
+            if (!wasDj) player.volume = audible(baseVolume)
             if (wasPlaying && !player.playWhenReady) {
                 player.play()
             }
@@ -2103,7 +2130,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         withPlayer { player ->
             player.stop()
             player.clearMediaItems()
-            player.volume = 1f
+            player.volume = audible(1f)
         }
         currentSong = null
         queue = emptyList()

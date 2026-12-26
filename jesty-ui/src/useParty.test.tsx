@@ -6,6 +6,8 @@ import {
   getParty,
   joinParty,
   leaveParty,
+  setPartyHostOnlyAudio,
+  updatePartyPlayback,
   type AuthTokens,
   type PartyState,
 } from './api'
@@ -21,6 +23,8 @@ vi.mock('./api', async (importOriginal) => {
     getParty: vi.fn(),
     joinParty: vi.fn(),
     leaveParty: vi.fn().mockResolvedValue(undefined),
+    setPartyHostOnlyAudio: vi.fn(),
+    updatePartyPlayback: vi.fn(),
   }
 })
 
@@ -86,6 +90,9 @@ function renderParty() {
 
 afterEach(() => {
   vi.clearAllMocks()
+  vi.mocked(getParty).mockReset()
+  vi.mocked(setPartyHostOnlyAudio).mockReset()
+  vi.mocked(updatePartyPlayback).mockReset()
   vi.mocked(getCurrentParty).mockResolvedValue(null)
   vi.mocked(leaveParty).mockResolvedValue(undefined)
   sessionStorage.clear()
@@ -163,9 +170,29 @@ describe('useParty leave', () => {
     expect(result.current.party).toBeNull()
   })
 
+  it('lets the host keep audio on their own device', async () => {
+    const updated: PartyState = { ...hostedParty, hostOnlyAudio: true }
+    vi.mocked(createParty).mockResolvedValue(hostedParty)
+    vi.mocked(getParty).mockResolvedValue(updated)
+    vi.mocked(updatePartyPlayback).mockResolvedValue(updated)
+    vi.mocked(setPartyHostOnlyAudio).mockResolvedValue(updated)
+
+    const { result } = renderParty()
+    await act(async () => {
+      await result.current.host()
+    })
+    await act(async () => {
+      await result.current.setHostOnlyAudio(true)
+    })
+
+    expect(setPartyHostOnlyAudio).toHaveBeenCalledWith(tokens.accessToken, 'party-1', true)
+    expect(result.current.party?.hostOnlyAudio).toBe(true)
+  })
+
   it('keeps an own-account party hosted by another client suppressed after reload', async () => {
     const otherHostParty: PartyState = { ...hostedParty, hostClientId: 'another-client' }
     vi.mocked(getCurrentParty).mockResolvedValue(otherHostParty)
+    vi.mocked(getParty).mockResolvedValue(otherHostParty)
     const first = renderParty()
 
     await waitFor(() => expect(first.result.current.party?.id).toBe('party-1'))

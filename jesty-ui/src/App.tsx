@@ -2082,6 +2082,7 @@ function LibraryScreen({
   // Loudness normalisation and crossfade both drive the decks' volumes; the
   // target is computed from the user's volume and the analysed gain.
   const targetVolumeRef = useRef(1)
+  const partyMutedRef = useRef(false)
   const volumeRef = useRef(1)
   const normalizeLoudnessRef = useRef(true)
   const playbackGainDbRef = useRef<number | null>(null)
@@ -2526,6 +2527,7 @@ function LibraryScreen({
   )
   const inactiveDeckKey = (): 'a' | 'b' => (activeDeckRef.current === 'a' ? 'b' : 'a')
   const targetVolumeForGain = useCallback((gainDb: number | null) => {
+    if (partyMutedRef.current) return 0
     const factor = normalizeLoudnessRef.current
       && typeof gainDb === 'number'
       && gainDb !== 0
@@ -3561,6 +3563,14 @@ function LibraryScreen({
       }
     },
     onFollow: (follow) => {
+      // Join can call follow before React renders the new party, so make the
+      // following flag current before syncing the host's Radio DJ clip.
+      partyFollowingRef.current = true
+      partyMutedRef.current = follow.hostOnlyAudio
+      if (follow.hostOnlyAudio && guestRadioDjKeyRef.current) {
+        guestRadioDjKeyRef.current = null
+        stopActiveDj(true)
+      }
       // A guest that skipped locally already moved on; ignore the host's stale
       // state for a moment so the track does not snap back before it lands.
       const optimistic = optimisticSkipRef.current
@@ -3668,6 +3678,11 @@ function LibraryScreen({
   // Any member can change the shared transport; the host's client applies it.
   const partyFollowing = Boolean(partySession.party && !partySession.isHost)
   const partyIsActive = Boolean(partySession.party)
+  const partyHostOnlyAudio = Boolean(
+    partyFollowing && partySession.party?.hostOnlyAudio,
+  )
+  partyMutedRef.current = partyHostOnlyAudio
+  targetVolumeRef.current = partyHostOnlyAudio ? 0 : targetVolume
 
   // A guest reorders the shared queue through a command the host applies, so
   // everyone keeps following one order; the host edits its own queue directly.
@@ -3922,7 +3937,14 @@ function LibraryScreen({
   /// Plays the host's shared Radio DJ clip for a party guest. The guest's own
   /// Radio DJ preference is respected: turning it off keeps the party music only.
   function syncPartyRadioDj() {
-    if (!partyFollowing) return
+    if (!partyFollowingRef.current) return
+    if (partyMutedRef.current) {
+      if (guestRadioDjKeyRef.current) {
+        guestRadioDjKeyRef.current = null
+        stopActiveDj(true)
+      }
+      return
+    }
     const current = guestRadioDjFollowRef.current
     if (!radioDjEnabledRef.current || !current) {
       if (guestRadioDjKeyRef.current) {
@@ -4801,6 +4823,12 @@ function LibraryScreen({
   }, [partyFollowing])
 
   useEffect(() => {
+    if (!partyHostOnlyAudio || !guestRadioDjKeyRef.current) return
+    guestRadioDjKeyRef.current = null
+    stopActiveDj(true)
+  }, [partyHostOnlyAudio])
+
+  useEffect(() => {
     const nextId = currentSong?.id ?? null
     const prevId = previousDjSongIdRef.current
     previousDjSongIdRef.current = nextId
@@ -4839,9 +4867,11 @@ function LibraryScreen({
   useEffect(() => {
     const active = activeDeck()
     if (!active) return
-    const effectiveTarget = djDuckingRef.current
-      ? clampVolume(targetVolume * RADIO_DJ_DUCK_RATIO)
-      : targetVolume
+    const effectiveTarget = partyHostOnlyAudio
+      ? 0
+      : djDuckingRef.current
+        ? clampVolume(targetVolume * RADIO_DJ_DUCK_RATIO)
+        : targetVolume
     if (!volumeFadeRef.current) {
       active.volume = effectiveTarget
       return
@@ -4849,7 +4879,7 @@ function LibraryScreen({
     for (const step of volumeFadeRef.current.steps) {
       if (step.audio === active && step.to > 0) step.to = effectiveTarget
     }
-  }, [targetVolume])
+  }, [targetVolume, partyHostOnlyAudio])
 
   useEffect(() => {
     function handleSpacebar(event: KeyboardEvent) {
@@ -6906,6 +6936,7 @@ function LibraryScreen({
           onClearError={partySession.clearError}
           onClose={() => setShowParty(false)}
           onHost={() => void partySession.host()}
+          onHostOnlyAudio={(enabled) => void partySession.setHostOnlyAudio(enabled)}
           onJoin={(code) => void partySession.join(code)}
           onLeave={() => void partySession.leave()}
           party={partySession.party}

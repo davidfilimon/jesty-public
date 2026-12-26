@@ -3226,6 +3226,31 @@ app.MapPut("/api/parties/{id:guid}/state", (
     return Results.Ok(party);
 }).RequireAuthorization("UserAccess");
 
+app.MapPut("/api/parties/{id:guid}/host-only-audio", (
+    Guid id,
+    PartyHostOnlyAudioUpdate update,
+    HttpRequest request,
+    ClaimsPrincipal user,
+    PartyService parties) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    var clientId = PresenceTracker.NormalizeClientId(
+        request.Headers["X-Jesty-Party-Client"].ToString());
+    var party = parties.SetHostOnlyAudio(id, userId.Value, clientId, update.Enabled, out var error);
+    if (party is null)
+    {
+        return error == PartyService.GoneMessage
+            ? Results.NotFound(new { error })
+            : Results.BadRequest(new { error });
+    }
+    return Results.Ok(party);
+}).RequireAuthorization("UserAccess");
+
 app.MapPost("/api/parties/{id:guid}/requests", (
     Guid id,
     PartySongRequestInput request,

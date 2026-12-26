@@ -1048,6 +1048,23 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode(PartyState.self, from: data)
     }
 
+    func setPartyHostOnlyAudio(
+        id: UUID,
+        enabled: Bool,
+        clientId: String,
+        token: String
+    ) async throws -> PartyState {
+        let body = try JSONEncoder().encode(["enabled": enabled])
+        let data = try await send(
+            "/api/parties/\(id.uuidString)/host-only-audio",
+            method: "PUT",
+            token: token,
+            body: body,
+            headers: ["X-Jesty-Party-Client": clientId]
+        )
+        return try JestyJSON.decoder.decode(PartyState.self, from: data)
+    }
+
     func acknowledgePartyRequest(
         id: UUID,
         requestId: UUID,

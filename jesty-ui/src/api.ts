@@ -415,6 +415,8 @@ export interface PartyState {
   commands?: PartyCommandInfo[]
   /** The host's current Radio DJ clip, when the host is speaking. */
   radioDj?: PartyRadioDjInfo | null
+  /** Guests stay on the shared queue but keep their own audio silent. */
+  hostOnlyAudio?: boolean
 }
 
 export interface PartyPlaybackState {
@@ -1219,6 +1221,18 @@ export function updatePartyPlayback(
   return request(
     `/api/parties/${encodeURIComponent(partyId)}/state`,
     partyRequest(accessToken, 'PUT', state),
+  )
+}
+
+export function setPartyHostOnlyAudio(
+  accessToken: string,
+  partyId: string,
+  enabled: boolean,
+): Promise<PartyState> {
+  return request(
+    `/api/parties/${encodeURIComponent(partyId)}/host-only-audio`,
+    partyRequest(accessToken, 'PUT', { enabled }),
+    'Could not change where the audio plays.',
   )
 }
 

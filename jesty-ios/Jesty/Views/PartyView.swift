@@ -138,6 +138,33 @@ struct PartyView: View {
         VStack(alignment: .leading, spacing: 20) {
             codeCard(state)
 
+            if party.isHost {
+                JestySection("Audio") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle(isOn: Binding(
+                            get: { party.party?.hostOnlyAudio ?? false },
+                            set: { value in
+                                Task { await party.setHostOnlyAudio(value) }
+                            }
+                        )) {
+                            Text("Play audio only on this device")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                        }
+                        .tint(Theme.accent)
+                        Text("Guests keep controlling the queue and playback but stay silent, for example when this device drives a speaker.")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else if state.hostOnlyAudio == true {
+                Text("Audio is playing only on \(state.hostUsername)'s device. You can still pause, skip and change the queue.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             JestySection("In the party") {
                 VStack(spacing: 10) {
                     ForEach(state.members) { member in

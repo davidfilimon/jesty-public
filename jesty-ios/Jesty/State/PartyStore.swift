@@ -432,6 +432,7 @@ final class PartyStore: ObservableObject {
             position: state.positionSeconds,
             isPlaying: state.isPlaying,
             radioDj: state.radioDj,
+            hostOnlyAudio: state.hostOnlyAudio ?? false,
             receivedAt: receivedAt
         )
     }
@@ -512,6 +513,29 @@ final class PartyStore: ObservableObject {
             }
         } catch {
             // Leaving is best effort; the local suppression stops restore.
+        }
+    }
+
+    /// Lets the host keep the audio on this device while guests keep control.
+    func setHostOnlyAudio(_ enabled: Bool) async {
+        guard let current = party, let session, isHost else { return }
+        errorMessage = nil
+        do {
+            let state = try await session.authorized { api, token in
+                try await api.setPartyHostOnlyAudio(
+                    id: current.id,
+                    enabled: enabled,
+                    clientId: clientId,
+                    token: token
+                )
+            }
+            guard party?.id == state.id else { return }
+            setParty(state)
+        } catch {
+            errorMessage = partyErrorMessage(
+                error,
+                fallback: "Could not change where the audio plays."
+            )
         }
     }
 

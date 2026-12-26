@@ -172,6 +172,30 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
         }
     }
 
+    /// Lets the host keep the sound on this device while guests keep control.
+    fun setHostOnlyAudio(enabled: Boolean) {
+        val current = state ?: return
+        if (!isHost) return
+        scope.launch {
+            errorMessage = null
+            try {
+                val body = buildJsonObject { put("enabled", enabled) }.toString()
+                val updated = vm.withApi { api, token ->
+                    api.raw(
+                        "PUT",
+                        "/api/parties/${current.id}/host-only-audio",
+                        token,
+                        body,
+                        mapOf("X-Jesty-Party-Client" to clientId),
+                    )
+                }.let { JestyJson.decodeFromString<PartyState>(it) }
+                if (state?.id == updated.id) applyState(updated)
+            } catch (error: Exception) {
+                errorMessage = error.message ?: "Could not change where the audio plays."
+            }
+        }
+    }
+
     fun leave() {
         val current = state ?: return
         writeLeftPartyId(current.id)
@@ -441,6 +465,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
             position = state.positionSeconds,
             isPlaying = state.isPlaying,
             radioDj = state.radioDj,
+            hostOnlyAudio = state.hostOnlyAudio,
             receivedAtMillis = receivedAt,
         )
     }

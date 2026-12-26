@@ -18,6 +18,7 @@ export function PartyDialog({
   accessToken,
   songs,
   onHost,
+  onHostOnlyAudio,
   onJoin,
   onLeave,
   onClose,
@@ -32,6 +33,7 @@ export function PartyDialog({
   accessToken: string
   songs: Song[]
   onHost: () => void
+  onHostOnlyAudio: (enabled: boolean) => void
   onJoin: (code: string) => void
   onLeave: () => void
   onClose: () => void
@@ -153,6 +155,38 @@ export function PartyDialog({
                 ))}
               </ul>
             </section>
+
+            {isHost && (
+              <section className="party-section" aria-labelledby="party-audio-heading">
+                <h3 id="party-audio-heading" className="party-section__title">
+                  Audio
+                </h3>
+                <label className="filter-switch party-audio-toggle">
+                  <input
+                    checked={party.hostOnlyAudio === true}
+                    type="checkbox"
+                    onChange={(event) => onHostOnlyAudio(event.target.checked)}
+                  />
+                  <span className="filter-switch__track" aria-hidden="true">
+                    <span className="filter-switch__thumb" />
+                  </span>
+                  <span className="party-audio-toggle__text">
+                    <strong>Play audio only on this device</strong>
+                    <span>
+                      Guests keep control of the queue and playback but stay silent,
+                      for example when this device drives a speaker.
+                    </span>
+                  </span>
+                </label>
+              </section>
+            )}
+
+            {!isHost && party.hostOnlyAudio && (
+              <p className="party-note">
+                Audio is playing only on {party.hostUsername}'s device. You can still
+                pause, skip and change the queue.
+              </p>
+            )}
 
             {party.requests.length > 0 && (
               <section className="party-section" aria-labelledby="party-requests-heading">

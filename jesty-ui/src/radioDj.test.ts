@@ -10,9 +10,12 @@ interface FakeGainParam {
 
 class FakeAudioElement {
   static instances: FakeAudioElement[] = []
+  static nextReadyState = 0
+  static nextDuration = 10
   src: string
   volume = 1
   currentTime = 0
+  duration = 10
   readyState = 0
   paused = false
   ended = false
@@ -22,12 +25,19 @@ class FakeAudioElement {
   addEventListener = vi.fn((event: string, listener: () => void) => {
     if (event === 'loadedmetadata') this.metadataListeners.push(listener)
   })
+  removeEventListener = vi.fn((event: string, listener: () => void) => {
+    if (event === 'loadedmetadata') {
+      this.metadataListeners = this.metadataListeners.filter((item) => item !== listener)
+    }
+  })
   pause = vi.fn()
   removeAttribute = vi.fn()
   play = vi.fn(() => Promise.resolve())
 
   constructor(src = '') {
     this.src = src
+    this.readyState = FakeAudioElement.nextReadyState
+    this.duration = FakeAudioElement.nextDuration
     FakeAudioElement.instances.push(this)
   }
 }
@@ -73,6 +83,8 @@ describe('playRadioDjClip', () => {
 
   beforeEach(() => {
     FakeAudioElement.instances = []
+    FakeAudioElement.nextReadyState = 0
+    FakeAudioElement.nextDuration = 10
     gainParams.length = 0
     Object.defineProperty(window, 'Audio', {
       configurable: true,
@@ -140,7 +152,7 @@ describe('playRadioDjClip', () => {
     expect(FakeAudioElement.instances[0]!.volume).toBe(0.1)
   })
 
-  it('starts a shared party clip partway through once metadata is ready', () => {
+  it('waits for metadata before playing a shared party clip partway through', () => {
     playRadioDjClip({
       blobUrl: 'blob:voice',
       volume: 0.8,
@@ -149,6 +161,7 @@ describe('playRadioDjClip', () => {
     })
     const audio = FakeAudioElement.instances[0]!
     expect(audio.currentTime).toBe(0)
+    expect(audio.play).not.toHaveBeenCalled()
     expect(audio.addEventListener).toHaveBeenCalledWith(
       'loadedmetadata',
       expect.any(Function),
@@ -156,6 +169,38 @@ describe('playRadioDjClip', () => {
     )
     for (const listener of audio.metadataListeners) listener()
     expect(audio.currentTime).toBe(4.5)
+    expect(audio.play).toHaveBeenCalledTimes(1)
+  })
+
+  it('finishes after metadata when the shared party clip already ended', () => {
+    const onDone = vi.fn()
+    playRadioDjClip({
+      blobUrl: 'blob:voice',
+      volume: 0.8,
+      startAtSeconds: 12,
+      onDone,
+    })
+    const audio = FakeAudioElement.instances[0]!
+    for (const listener of audio.metadataListeners) listener()
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(audio.play).not.toHaveBeenCalled()
+    expect(audio.pause).toHaveBeenCalled()
+  })
+
+  it('finishes without waiting when metadata is ready and the clip already ended', async () => {
+    FakeAudioElement.nextReadyState = 1
+    const onDone = vi.fn()
+    playRadioDjClip({
+      blobUrl: 'blob:voice',
+      volume: 0.8,
+      startAtSeconds: 12,
+      onDone,
+    })
+    const audio = FakeAudioElement.instances[0]!
+    expect(audio.play).not.toHaveBeenCalled()
+    await Promise.resolve()
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(audio.pause).toHaveBeenCalled()
   })
 
   it('lets the audio tail drain before closing the context at the natural end', () => {

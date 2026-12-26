@@ -213,6 +213,7 @@ data class PartyState(
     val updatedAt: String = "",
     val commands: List<PartyCommandInfo>? = null,
     val radioDj: PartyRadioDjInfo? = null,
+    val hostOnlyAudio: Boolean = false,
 )
 
 @Serializable

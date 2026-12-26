@@ -377,6 +377,42 @@ public sealed class PartyServiceTests
         Assert.Null(cleared!.RadioDj);
     }
 
+    [Fact]
+    public void HostCanKeepAudioOnTheirOwnDevice()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+        parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _);
+        Assert.False(created.HostOnlyAudio);
+
+        var refused = parties.SetHostOnlyAudio(created.Id, guestId, "guest-client", true, out var refusedError);
+        Assert.Null(refused);
+        Assert.Equal("Only the host can change where the audio plays.", refusedError);
+        Assert.False(parties.Get(created.Id, guestId)!.HostOnlyAudio);
+
+        var enabled = parties.SetHostOnlyAudio(created.Id, hostId, "host-client", true, out var enableError);
+        Assert.Null(enableError);
+        Assert.True(enabled!.HostOnlyAudio);
+        Assert.True(parties.Get(created.Id, guestId)!.HostOnlyAudio);
+
+        // A regular playback heartbeat must not overwrite the host's choice.
+        var updated = parties.UpdateState(
+            created.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(null, null, null, null, 4, true),
+            out _);
+        Assert.True(updated!.HostOnlyAudio);
+
+        var disabled = parties.SetHostOnlyAudio(created.Id, hostId, "host-client", false, out _);
+        Assert.False(disabled!.HostOnlyAudio);
+        Assert.False(parties.Get(created.Id, guestId)!.HostOnlyAudio);
+    }
+
     private sealed class TestClock(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset now = start;

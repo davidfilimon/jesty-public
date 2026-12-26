@@ -9240,6 +9240,35 @@ button,
   font-weight: 600;
 }
 
+.party-audio-toggle {
+  align-items: flex-start;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.party-audio-toggle .filter-switch__track {
+  margin-top: 2px;
+}
+
+.party-audio-toggle__text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.party-audio-toggle__text strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.party-audio-toggle__text span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .party-note {
   margin: 14px 0 0;
   color: var(--text-muted);

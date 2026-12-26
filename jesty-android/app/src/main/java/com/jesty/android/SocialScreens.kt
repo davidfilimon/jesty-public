@@ -43,6 +43,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -1106,6 +1108,42 @@ fun PartyDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                                 modifier = Modifier.weight(1f),
                             )
                         }
+                    }
+                    if (party.isHost) {
+                        Spacer(Modifier.height(10.dp))
+                        CardBox {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Play audio only on this device",
+                                        color = JestyColors.Text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                    )
+                                    Text(
+                                        "Guests keep controlling the queue and playback but stay silent, for example when this device drives a speaker.",
+                                        color = JestyColors.Secondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.hostOnlyAudio,
+                                    onCheckedChange = { party.setHostOnlyAudio(it) },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = JestyColors.Accent,
+                                    ),
+                                )
+                            }
+                        }
+                    } else if (state.hostOnlyAudio) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Audio is playing only on ${state.hostUsername}'s device. You can still pause, skip and change the queue.",
+                            color = JestyColors.Secondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
                     }
                     if (state.requests.isNotEmpty()) {
                         SectionTitle("Song requests")

@@ -35,7 +35,8 @@ public sealed record PartyState(
     PartyRequestInfo[] Requests,
     DateTimeOffset UpdatedAt,
     PartyCommandInfo[] Commands,
-    PartyRadioDjInfo? RadioDj);
+    PartyRadioDjInfo? RadioDj,
+    bool HostOnlyAudio);
 
 /// <summary>The host's current Radio DJ clip, shared with the party.</summary>
 public sealed record PartyRadioDjInfo(
@@ -84,6 +85,9 @@ public sealed record PartyCommandInput(
     Guid[]? Queue,
     int? QueueIndex,
     double? PositionSeconds);
+
+/// <summary>The host can keep the audio on their device while guests keep control.</summary>
+public sealed record PartyHostOnlyAudioUpdate(bool Enabled);
 
 public sealed record PartyJoinRequest(string? Code);
 

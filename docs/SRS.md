@@ -437,7 +437,9 @@ flowchart TB
   so a slow load no longer leaves a guest behind the party. When the host's Radio DJ is
   speaking, the host's active clip and elapsed position shall be published in the party state;
   guests with Radio DJ enabled shall play the same clip in sync, while guests with Radio DJ off
-  shall hear only the music.
+  shall hear only the music. The host shall also be able to keep audio on their own device
+  (for example when it drives a speaker) while guests keep controlling the shared queue and
+  transport; those guests shall stay silent.
 
 **Search, filters and navigation**
 - **FR-SEARCH-01** Library search shall filter the loaded library instantly as the listener

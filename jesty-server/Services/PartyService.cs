@@ -467,6 +467,56 @@ public sealed class PartyService(TimeProvider clock)
         }
     }
 
+    /// <summary>
+    /// Lets the host keep the sound on their own device (for example a speaker
+    /// connected to it) while everyone else keeps controlling the shared queue.
+    /// </summary>
+    public PartyState? SetHostOnlyAudio(
+        Guid partyId,
+        Guid userId,
+        string clientId,
+        bool enabled,
+        out string? error)
+    {
+        error = null;
+        if (!parties.TryGetValue(partyId, out var party))
+        {
+            error = GoneMessage;
+            return null;
+        }
+
+        lock (party.Gate)
+        {
+            if (party.Ended)
+            {
+                error = GoneMessage;
+                return null;
+            }
+
+            if (party.HostUserId != userId
+                || !string.Equals(party.HostClientId, clientId, StringComparison.Ordinal))
+            {
+                error = "Only the host can change where the audio plays.";
+                return null;
+            }
+
+            var now = clock.GetUtcNow();
+            if (party.Members.TryGetValue(userId, out var hostMember))
+            {
+                hostMember.LastSeenAt = now;
+            }
+
+            if (party.HostOnlyAudio != enabled)
+            {
+                party.HostOnlyAudio = enabled;
+                party.Revision++;
+            }
+
+            party.UpdatedAt = now;
+            return SnapshotLocked(party);
+        }
+    }
+
     public PartyState? RequestSong(
         Guid partyId,
         Guid userId,
@@ -851,7 +901,8 @@ public sealed class PartyService(TimeProvider clock)
                     command.RequestedByUsername,
                     command.CreatedAt))
                 .ToArray(),
-            radioDj);
+            radioDj,
+            party.HostOnlyAudio);
     }
 
     /// <summary>
@@ -933,6 +984,7 @@ public sealed class PartyService(TimeProvider clock)
         public string? QueueName { get; set; }
         public double PositionSeconds { get; set; }
         public bool IsPlaying { get; set; }
+        public bool HostOnlyAudio { get; set; }
         public RadioDjState? RadioDj { get; set; }
         public DateTimeOffset PublishedAt { get; set; } = createdAt;
         public DateTimeOffset UpdatedAt { get; set; } = createdAt;

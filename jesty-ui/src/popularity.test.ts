@@ -10,6 +10,12 @@ describe('formatCompactPopularity', () => {
     expect(formatCompactPopularity(12_345_678)).toBe('12M')
   })
 
+  it('promotes values that round up to the next unit', () => {
+    expect(formatCompactPopularity(999_500)).toBe('1M')
+    expect(formatCompactPopularity(999_999)).toBe('1M')
+    expect(formatCompactPopularity(999_700_000)).toBe('1B')
+  })
+
   it('leaves small values as-is and ignores missing ranks', () => {
     expect(formatCompactPopularity(850)).toBe('850')
     expect(formatCompactPopularity(null)).toBeNull()

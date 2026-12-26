@@ -371,8 +371,8 @@ public sealed class LibraryQueryService
                     .ThenBy(song => song.Id),
             "popularity" => descending
                 ? source.OrderByDescending(song => song.ExternalPopularity ?? -1)
-                    .ThenByDescending(song => song.Title)
-                    .ThenByDescending(song => song.Id)
+                    .ThenBy(song => song.Title)
+                    .ThenBy(song => song.Id)
                 : source.OrderBy(song => song.ExternalPopularity ?? -1)
                     .ThenBy(song => song.Title)
                     .ThenBy(song => song.Id),

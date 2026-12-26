@@ -691,12 +691,25 @@ extension Int {
             (1_000_000, "M"),
             (1_000, "K"),
         ]
-        for (threshold, suffix) in units where value >= threshold {
-            let scaled = Double(value) / Double(threshold)
+        let locale = Locale(identifier: "en_US_POSIX")
+        for (index, unit) in units.enumerated() where value >= unit.0 {
+            let scaled = Double(value) / Double(unit.0)
             let digits = scaled >= 10 ? 0 : 1
-            let formatted = String(format: digits == 0 ? "%.0f" : "%.1f", scaled)
+            let format = digits == 0 ? "%.0f" : "%.1f"
+            let rounded = Double(String(format: format, locale: locale, scaled)) ?? scaled
+            // 999_700 should read as 1M, not 1000K.
+            if rounded >= 1_000, index > 0 {
+                let promoted = rounded / 1_000
+                let promotedFormat = promoted >= 10 ? "%.0f" : "%.1f"
+                let promotedText = String(format: promotedFormat, locale: locale, promoted)
+                let trimmedPromoted = promotedText.hasSuffix(".0")
+                    ? String(promotedText.dropLast(2))
+                    : promotedText
+                return "\(trimmedPromoted)\(units[index - 1].1)"
+            }
+            let formatted = String(format: format, locale: locale, scaled)
             let trimmed = formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted
-            return "\(trimmed)\(suffix)"
+            return "\(trimmed)\(unit.1)"
         }
         return "\(value)"
     }

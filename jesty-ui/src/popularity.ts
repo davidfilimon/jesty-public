@@ -11,10 +11,18 @@ export function formatCompactPopularity(value: number | null | undefined): strin
     [1_000_000, 'M'],
     [1_000, 'K'],
   ]
-  for (const [threshold, suffix] of units) {
+  for (let index = 0; index < units.length; index += 1) {
+    const [threshold, suffix] = units[index]
     if (value >= threshold) {
       const scaled = value / threshold
       const digits = scaled >= 10 ? 0 : 1
+      const rounded = Number(scaled.toFixed(digits))
+      // 999_700 should read as 1M, not 1000K.
+      if (rounded >= 1_000 && index > 0) {
+        const promoted = rounded / 1_000
+        const text = promoted.toFixed(promoted >= 10 ? 0 : 1).replace(/\.0$/, '')
+        return `${text}${units[index - 1][1]}`
+      }
       const text = scaled.toFixed(digits).replace(/\.0$/, '')
       return `${text}${suffix}`
     }

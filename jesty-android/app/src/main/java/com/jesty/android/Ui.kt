@@ -126,10 +126,26 @@ fun formatCompactCount(value: Long): String {
         1_000_000L to "M",
         1_000L to "K",
     )
-    for ((threshold, suffix) in units) {
+    for ((index, unit) in units.withIndex()) {
+        val (threshold, suffix) = unit
         if (amount >= threshold) {
             val scaled = amount.toDouble() / threshold
             val digits = if (scaled >= 10) 0 else 1
+            val rounded = String.format(
+                java.util.Locale.US,
+                if (digits == 0) "%.0f" else "%.1f",
+                scaled,
+            ).toDouble()
+            // 999_700 should read as 1M, not 1000K.
+            if (rounded >= 1000 && index > 0) {
+                val promoted = rounded / 1000
+                val text = String.format(
+                    java.util.Locale.US,
+                    if (promoted >= 10) "%.0f" else "%.1f",
+                    promoted,
+                ).removeSuffix(".0")
+                return "$text${units[index - 1].second}"
+            }
             val text = String.format(
                 java.util.Locale.US,
                 if (digits == 0) "%.0f" else "%.1f",

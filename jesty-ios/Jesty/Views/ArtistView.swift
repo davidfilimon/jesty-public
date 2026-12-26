@@ -454,6 +454,11 @@ struct ArtistView: View {
         let songs = source
             .filter { ArtistMatching.isLead($0.artist, artist: artist) }
             .sorted { left, right in
+                let leftRank = left.externalPopularity ?? -1
+                let rightRank = right.externalPopularity ?? -1
+                if leftRank != rightRank {
+                    return leftRank > rightRank
+                }
                 let leftAlbum = left.album ?? ""
                 let rightAlbum = right.album ?? ""
                 if leftAlbum.localizedCaseInsensitiveCompare(rightAlbum) != .orderedSame {

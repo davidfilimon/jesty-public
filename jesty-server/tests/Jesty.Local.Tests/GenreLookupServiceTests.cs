@@ -111,6 +111,58 @@ public sealed class GenreLookupServiceTests
     }
 
     [Fact]
+    public async Task RunBackfillsExternalPopularityFromDeezerRank()
+    {
+        var options = new DbContextOptionsBuilder<MusicDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var database = new MusicDbContext(options);
+        var song = AddSong(database, "Ohms", "Solomon", "Rock");
+        // A complete row from an older run: only the popularity backfill is due.
+        song.PopularityLookupAt = null;
+        database.SongCovers.Add(StoredCover(song.Id));
+        await database.SaveChangesAsync();
+
+        using var handler = new DeezerHandler { Rank = 912345 };
+        using var http = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://api.deezer.com")
+        };
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Genres:DelayMilliseconds"] = "0"
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new MusicDbContext(options));
+        using var provider = services.BuildServiceProvider();
+        var service = new GenreLookupService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            new StubFactory(http),
+            configuration,
+            new SongFileOrganizer(
+                configuration,
+                new TestHostEnvironment(Path.GetTempPath()),
+                NullLogger<SongFileOrganizer>.Instance),
+            NullLogger<GenreLookupService>.Instance);
+
+        Assert.True(service.TryStart(out _, out _));
+        var status = await WaitForCompletion(service);
+
+        Assert.Equal(1, status.Total);
+        database.ChangeTracker.Clear();
+        var stored = await database.Songs.SingleAsync(item => item.Id == song.Id);
+        Assert.Equal(912345, stored.ExternalPopularity);
+        Assert.NotNull(stored.PopularityLookupAt);
+
+        // The attempted lookup is remembered, so a second run asks nothing.
+        Assert.True(service.TryStart(out _, out _));
+        var second = await WaitForCompletion(service);
+        Assert.Equal(0, second.Total);
+    }
+
+    [Fact]
     public async Task RunFetchesACoverForATagCompleteSongWithNoArtwork()
     {
         var databaseName = Guid.NewGuid().ToString();
@@ -754,7 +806,10 @@ public sealed class GenreLookupServiceTests
             DurationSeconds = 180,
             SizeBytes = 1024,
             ModifiedAt = DateTimeOffset.UtcNow,
-            IndexedAt = DateTimeOffset.UtcNow
+            IndexedAt = DateTimeOffset.UtcNow,
+            // Existing tests focus on metadata/cover runs; popularity backfill
+            // has its own test and should not make every fixture a candidate.
+            PopularityLookupAt = DateTimeOffset.UtcNow
         };
         database.Songs.Add(song);
         return song;
@@ -803,6 +858,8 @@ public sealed class GenreLookupServiceTests
         /// <summary>Runs while a lookup request is in flight, to simulate concurrent edits.</summary>
         public Action? OnSearch { get; set; }
 
+        public int? Rank { get; set; } = 850000;
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
@@ -849,6 +906,7 @@ public sealed class GenreLookupServiceTests
         {
             var query = HttpUtility.ParseQueryString(request.RequestUri!.Query).Get("q") ?? string.Empty;
             var (title, artist) = FixedTrack ?? TrackFor(query);
+            var rank = Rank;
             return JsonSerializer.Serialize(new
             {
                 data = new[]
@@ -857,7 +915,8 @@ public sealed class GenreLookupServiceTests
                     {
                         title,
                         artist = new { name = artist },
-                        album = new { id = 333 }
+                        album = new { id = 333 },
+                        rank
                     }
                 }
             });

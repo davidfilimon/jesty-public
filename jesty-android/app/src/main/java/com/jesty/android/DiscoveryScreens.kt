@@ -102,11 +102,17 @@ fun primaryArtistName(raw: String?): String {
 fun songsForArtist(songs: List<Song>, artist: String): List<Song> {
     val target = artist.trim()
     if (target.isEmpty()) return emptyList()
-    return songs.filter { song ->
-        val raw = song.artist ?: return@filter false
-        raw.equals(target, ignoreCase = true) ||
-            primaryArtistName(raw).equals(target, ignoreCase = true)
-    }
+    return songs
+        .filter { song ->
+            val raw = song.artist ?: return@filter false
+            raw.equals(target, ignoreCase = true) ||
+                primaryArtistName(raw).equals(target, ignoreCase = true)
+        }
+        .sortedWith(
+            compareByDescending<Song> { it.externalPopularity ?: -1 }
+                .thenBy { it.album?.lowercase().orEmpty() }
+                .thenBy { it.filePath.lowercase() }
+        )
 }
 
 fun albumFromLibrary(song: Song, songs: List<Song>): AlbumRecommendation? {

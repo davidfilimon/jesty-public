@@ -141,7 +141,17 @@ export function ArtistDialog({
   // A's page only: otherwise every guest would get a page with a single song.
   const localSongs = useMemo(() => {
     const key = albumKey(artist)
-    return songs.filter((song) => albumKey(primaryArtist(song.artist)) === key)
+    return songs
+      .map((song, index) => ({ song, index }))
+      .filter(({ song }) => albumKey(primaryArtist(song.artist)) === key)
+      // Hits first from Deezer's rank; tracks without a rank stay in the order
+      // the library returned them instead of being sorted to zero.
+      .sort((left, right) => {
+        const leftRank = left.song.externalPopularity ?? -1
+        const rightRank = right.song.externalPopularity ?? -1
+        return rightRank - leftRank || left.index - right.index
+      })
+      .map(({ song }) => song)
   }, [artist, songs])
 
   const localAlbums = useMemo(() => {

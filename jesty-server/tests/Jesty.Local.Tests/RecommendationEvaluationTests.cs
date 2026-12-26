@@ -443,6 +443,54 @@ public sealed class RecommendationEvaluationTests
         Assert.Contains(results, result => result.SongId == good.Id);
     }
 
+    [Fact]
+    public void External_popularity_prefers_an_artist_hit_over_a_filler_and_has_an_ablation()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var user = Guid.NewGuid();
+        // On a tie the title puts the filler first; only popularity can lift the hit.
+        var hit = Song("Z Hit", "Artist A", now.AddDays(-5), popularity: 900_000);
+        var filler = Song("A Filler", "Artist A", now.AddDays(-5), popularity: 50_000);
+        var other = Song("Other", "Artist B", now.AddDays(-5), popularity: 10_000);
+        var snapshot = new RecommendationSnapshot(
+            [hit, filler, other],
+            [],
+            [],
+            [
+                new RecommendationPlay(hit.Id, now.AddDays(-1)),
+                new RecommendationPlay(filler.Id, now.AddDays(-1)),
+            ],
+            [],
+            new Dictionary<Guid, RecommendationFeatures>());
+
+        var withPopularity = RecommendationCore.Rank(
+            user,
+            snapshot,
+            now,
+            new RecommendationFilters(),
+            2,
+            excluded: null,
+            options: new RecommendationOptions(
+                UseContent: false,
+                UseRecency: false,
+                UseDiversity: false));
+        var withoutPopularity = RecommendationCore.Rank(
+            user,
+            snapshot,
+            now,
+            new RecommendationFilters(),
+            2,
+            excluded: null,
+            options: new RecommendationOptions(
+                UseContent: false,
+                UseRecency: false,
+                UseDiversity: false,
+                UseExternalPopularity: false));
+
+        Assert.Equal(hit.Id, withPopularity[0].SongId);
+        Assert.Equal(filler.Id, withoutPopularity[0].SongId);
+    }
+
     private static RecommendationFeatures Audio(Guid songId, double energy, double acousticness) =>
         new(songId, 120, energy, 0.5, 0.5, 0.5, acousticness);
 
@@ -451,6 +499,15 @@ public sealed class RecommendationEvaluationTests
         string artist,
         DateTimeOffset indexedAt,
         string? genre = null,
-        string? album = null) =>
-        new(Guid.NewGuid(), title, artist, album, genre, null, indexedAt);
+        string? album = null,
+        int? popularity = null) =>
+        new(
+            Guid.NewGuid(),
+            title,
+            artist,
+            album,
+            genre,
+            null,
+            indexedAt,
+            ExternalPopularity: popularity);
 }

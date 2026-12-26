@@ -169,14 +169,27 @@ public sealed class GenreLookupService(
                         || IsPlaylistAlbum(song, playlistNames));
                 var lookupDue = song.MetadataLookupAt is null
                     || (lookupCutoff is { } cutoff && song.MetadataLookupAt < cutoff);
+                // Deezer's rank rides along with the same search, so existing
+                // libraries get a one-time popularity backfill without an extra
+                // request once their metadata has already been resolved.
+                var popularityDue = song.ExternalPopularity is null
+                    && (song.PopularityLookupAt is null
+                        || (lookupCutoff is { } popularityCutoff
+                            && song.PopularityLookupAt < popularityCutoff));
                 // Opening every file is the expensive part, so it only happens when
                 // Deezer was not asked recently about this song.
                 var coverMissing = lookupDue
                     && !storedCoverIds.Contains(song.Id)
                     && !HasEmbeddedArt(song.FilePath);
-                if ((genreMissing || albumSuspect || coverMissing) && lookupDue)
+                if (((genreMissing || albumSuspect || coverMissing) && lookupDue)
+                    || popularityDue)
                 {
-                    candidates.Add(new Candidate(song, genreMissing, albumSuspect, coverMissing));
+                    candidates.Add(new Candidate(
+                        song,
+                        genreMissing,
+                        albumSuspect,
+                        coverMissing,
+                        popularityDue));
                     continue;
                 }
 
@@ -239,15 +252,15 @@ public sealed class GenreLookupService(
             {
                 var song = candidate.Song;
                 var originalTitle = song.Title;
-                // A song that only lacks artwork keeps the title and artist it came
-                // with; the local tidy-up is for upload-packaged titles.
-                var coverOnly = candidate.CoverMissing
+                // A song that only lacks artwork or popularity keeps the title and
+                // artist it came with; the local tidy-up is for upload-packaged titles.
+                var lookupOnly = (candidate.CoverMissing || candidate.PopularityMissing)
                     && !candidate.GenreMissing
                     && !candidate.AlbumSuspect;
                 var artist = SongTitle.CleanArtist(song.Artist);
                 var title = SongTitle.CleanTitle(song.Title, artist);
                 var titleChanged = false;
-                if (!coverOnly && (!string.Equals(title, song.Title, StringComparison.Ordinal)
+                if (!lookupOnly && (!string.Equals(title, song.Title, StringComparison.Ordinal)
                     || !string.Equals(artist, song.Artist ?? string.Empty, StringComparison.Ordinal)))
                 {
                     song.Title = title.Length > 300 ? title[..300] : title;
@@ -264,7 +277,10 @@ public sealed class GenreLookupService(
                 var coverFound = false;
                 var songMoved = false;
                 processed++;
-                if (candidate.GenreMissing || candidate.AlbumSuspect || candidate.CoverMissing)
+                if (candidate.GenreMissing
+                    || candidate.AlbumSuspect
+                    || candidate.CoverMissing
+                    || candidate.PopularityMissing)
                 {
                     var (genre, albumTitle, coverUrl, match, networkFailed) = await LookupAsync(
                         client,
@@ -275,7 +291,17 @@ public sealed class GenreLookupService(
                     {
                         // A completed answer (found or not) is remembered, so the
                         // next import does not ask about this song again.
-                        song.MetadataLookupAt = DateTimeOffset.UtcNow;
+                        var lookedUpAt = DateTimeOffset.UtcNow;
+                        song.MetadataLookupAt = lookedUpAt;
+                        song.PopularityLookupAt = lookedUpAt;
+                        unsaved++;
+                    }
+
+                    if (match?.Popularity is { } popularity
+                        && popularity > 0
+                        && song.ExternalPopularity != popularity)
+                    {
+                        song.ExternalPopularity = popularity;
                         unsaved++;
                     }
                     unreachable = networkFailed ? unreachable + 1 : 0;
@@ -975,19 +1001,23 @@ public sealed class GenreLookupService(
             }
 
             var foundArtist = SongTitle.CleanArtist(track.Artist?.Name);
+            var popularity = track.Rank is > 0 ? Math.Min(track.Rank.Value, 1_000_000) : (int?)null;
             if (wantedIsBogus)
             {
-                return new DeezerMatch(albumId, track.Artist?.Name, track.Title, true);
+                return new DeezerMatch(
+                    albumId, track.Artist?.Name, track.Title, true, popularity);
             }
 
             if (ArtistMatches(foundArtist, wantedArtist))
             {
-                return new DeezerMatch(albumId, track.Artist?.Name, track.Title, false);
+                return new DeezerMatch(
+                    albumId, track.Artist?.Name, track.Title, false, popularity);
             }
 
             if (prefixArtist is not null && ArtistMatches(foundArtist, prefixArtist))
             {
-                return new DeezerMatch(albumId, track.Artist?.Name, track.Title, true);
+                return new DeezerMatch(
+                    albumId, track.Artist?.Name, track.Title, true, popularity);
             }
         }
 
@@ -1467,7 +1497,12 @@ public sealed class GenreLookupService(
             Matches.ToArray());
     }
 
-    private sealed record DeezerMatch(long AlbumId, string? Artist, string? Title, bool FromTitlePrefix);
+    private sealed record DeezerMatch(
+        long AlbumId,
+        string? Artist,
+        string? Title,
+        bool FromTitlePrefix,
+        int? Popularity);
 
     private sealed class DeezerSearch
     {
@@ -1479,6 +1514,7 @@ public sealed class GenreLookupService(
         public string? Title { get; init; }
         public DeezerArtist? Artist { get; init; }
         public DeezerAlbumRef? Album { get; init; }
+        public int? Rank { get; init; }
     }
 
     private sealed class DeezerArtist
@@ -1511,7 +1547,8 @@ public sealed class GenreLookupService(
         Song Song,
         bool GenreMissing,
         bool AlbumSuspect,
-        bool CoverMissing);
+        bool CoverMissing,
+        bool PopularityMissing = false);
 
     private sealed class DeezerGenreList
     {

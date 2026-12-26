@@ -126,6 +126,10 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
                 .HasDefaultValue(false);
             entity.Property(song => song.MetadataLookupAt)
                 .HasColumnName("metadata_lookup_at");
+            entity.Property(song => song.ExternalPopularity)
+                .HasColumnName("external_popularity");
+            entity.Property(song => song.PopularityLookupAt)
+                .HasColumnName("popularity_lookup_at");
             entity.Property(song => song.CoverSourceUrl)
                 .HasColumnName("cover_source_url")
                 .HasColumnType("character varying(500)");

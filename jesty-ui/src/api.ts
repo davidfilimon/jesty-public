@@ -74,6 +74,8 @@ export interface Song {
   genre?: string | null
   country?: string | null
   year?: number | null
+  /** Deezer track rank (0–1,000,000); missing when the lookup had no match. */
+  externalPopularity?: number | null
   filePath: string
   format: string
   durationSeconds: number | null

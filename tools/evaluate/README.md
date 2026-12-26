@@ -171,7 +171,7 @@ CSV has one row per variant and user:
 variant,user,sessions,recall_mean,recall_std,ndcg_mean,ndcg_std,map_mean,map_std,k,min_history,target,measure,content_mode
 ```
 
-`variant` is `none` (full model), `content`, `recency` or `diversity` — the named
+`variant` is `none` (full model), `content`, `recency`, `diversity` or `popularity` — the named
 part is the one switched off. `user` is `all` for the aggregate row when more
 than one listener is scored. Extra options (`--k`, `--min-history`,
 `--target any`, `--content-mode discovery`, `--user`) are forwarded to the

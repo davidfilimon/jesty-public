@@ -22,6 +22,7 @@ data class Song(
     val genre: String? = null,
     val country: String? = null,
     val year: Int? = null,
+    val externalPopularity: Int? = null,
     val filePath: String = "",
     val format: String = "",
     val durationSeconds: Int? = null,

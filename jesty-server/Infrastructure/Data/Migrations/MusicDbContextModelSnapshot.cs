@@ -877,6 +877,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("duration_seconds");
 
+                    b.Property<int?>("ExternalPopularity")
+                        .HasColumnType("integer")
+                        .HasColumnName("external_popularity");
+
                     b.Property<string>("FilePath")
                         .IsRequired()
                         .HasColumnType("text")
@@ -914,6 +918,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("modified_at");
+
+                    b.Property<DateTimeOffset?>("PopularityLookupAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("popularity_lookup_at");
 
                     b.Property<long>("SizeBytes")
                         .HasColumnType("bigint")

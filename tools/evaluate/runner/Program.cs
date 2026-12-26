@@ -12,10 +12,10 @@ if (cli.IsHelp)
     return 0;
 }
 
-if (cli.Ablation is not ("none" or "content" or "recency" or "diversity" or "all"))
+if (cli.Ablation is not ("none" or "content" or "recency" or "diversity" or "popularity" or "all"))
 {
     Console.Error.WriteLine(
-        $"Unknown --ablation '{cli.Ablation}'. Use none, content, recency, diversity or all.");
+        $"Unknown --ablation '{cli.Ablation}'. Use none, content, recency, diversity, popularity or all.");
     return 2;
 }
 
@@ -76,7 +76,7 @@ if (users.Count == 0)
 }
 
 var coreVariants = cli.Ablation == "all"
-    ? new[] { "none", "content", "recency", "diversity" }
+    ? new[] { "none", "content", "recency", "diversity", "popularity" }
     : new[] { cli.Ablation };
 
 var results = new List<VariantResult>(coreVariants.Length);
@@ -86,6 +86,7 @@ foreach (var variant in coreVariants)
         UseContent: variant != "content",
         UseRecency: variant != "recency",
         UseDiversity: variant != "diversity",
+        UseExternalPopularity: variant != "popularity",
         ContentOnlyForDiscovery: cli.ContentMode == "discovery");
     var rollingOptions = new RollingOriginOptions(
         K: cli.K,
@@ -237,7 +238,15 @@ internal sealed record EvaluationData(
         var songs = await database.Songs
             .AsNoTracking()
             .Select(song => new RecommendationSong(
-                song.Id, song.Title, song.Artist, song.Album, song.Genre, song.Year, song.IndexedAt))
+                song.Id,
+                song.Title,
+                song.Artist,
+                song.Album,
+                song.Genre,
+                song.Year,
+                song.IndexedAt,
+                song.Country,
+                song.ExternalPopularity))
             .ToListAsync();
         var likes = await database.LikedSongs
             .AsNoTracking()
@@ -398,6 +407,7 @@ internal static class Render
         "content" => "Without content",
         "recency" => "Without recency",
         "diversity" => "Without diversity",
+        "popularity" => "Without external popularity",
         _ => variant,
     };
 
@@ -575,7 +585,7 @@ internal sealed record Cli(
           --min-history <n>     Plays required before a session is scored (default 10).
           --target completed    Score only Completed == true (default), or "any"
                                 to treat skipped != true as relevant.
-          --ablation content    Switch one part off: content | recency | diversity.
+          --ablation content    Switch one part off: content | recency | diversity | popularity.
           --ablation all        Report the full model and every ablation together.
           --content-mode discovery
                                 Let content only introduce songs no collaborative

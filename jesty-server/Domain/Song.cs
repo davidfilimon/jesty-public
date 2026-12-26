@@ -45,6 +45,18 @@ public sealed class Song
     [JsonIgnore]
     public DateTimeOffset? MetadataLookupAt { get; set; }
     /// <summary>
+    /// Deezer's track rank (0–1,000,000): a keyless popularity signal used by
+    /// the recommender and the artist page. Null when Deezer had no match.
+    /// </summary>
+    public int? ExternalPopularity { get; set; }
+    /// <summary>
+    /// When the popularity lookup last ran for this song, so the first pass
+    /// after an upgrade fills existing libraries once without re-asking the
+    /// tracks Deezer does not know on every media refresh.
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset? PopularityLookupAt { get; set; }
+    /// <summary>
     /// The public Deezer CDN URL for the album cover, resolved lazily for
     /// clients that need an image reachable outside the local network (Discord
     /// Rich Presence). Kept internal so the song payload does not change.

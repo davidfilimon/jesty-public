@@ -43,6 +43,8 @@ struct Song: Codable, Identifiable, Hashable {
     let album: String?
     let genre: String?
     let year: Int?
+    /// Deezer track rank (0–1,000,000); nil when the lookup had no match.
+    let externalPopularity: Int?
     let filePath: String
     let format: String
     let durationSeconds: Int?
@@ -99,6 +101,7 @@ struct RadioStation: Codable, Identifiable, Hashable {
             album: "Internet radio",
             genre: nil,
             year: nil,
+            externalPopularity: nil,
             filePath: streamUrl,
             format: (codec?.isEmpty == false ? codec : nil) ?? "stream",
             durationSeconds: nil,

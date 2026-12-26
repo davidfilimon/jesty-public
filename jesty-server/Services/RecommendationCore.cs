@@ -11,7 +11,9 @@ public sealed record RecommendationSong(
     string? Genre,
     int? Year,
     DateTimeOffset IndexedAt,
-    string? Country = null);
+    string? Country = null,
+    /// <summary>Deezer track rank (0–1,000,000), null when unknown.</summary>
+    int? ExternalPopularity = null);
 
 /// <summary>The audio descriptors the content term needs.</summary>
 public sealed record RecommendationFeatures(
@@ -101,7 +103,9 @@ public sealed record RecommendationOptions(
     /// <summary>Seeded Gumbel noise for controlled exploration; null stays deterministic.</summary>
     int? SamplingSeed = null,
     /// <summary>How much the noise moves the order; 0 keeps the strict ranking.</summary>
-    double SamplingTemperature = 0);
+    double SamplingTemperature = 0,
+    /// <summary>External Deezer popularity signal; switch off for ablation.</summary>
+    bool UseExternalPopularity = true);
 
 /// <summary>
 /// The deterministic ranking function. It never touches the database: it filters
@@ -152,6 +156,17 @@ public static class RecommendationCore
     private const double RecentGenreBoost = 4.5;
     private const double RecentFamilyBoost = 1.0;
     private const double RecentOriginBoost = 3.0;
+    /// <summary>
+    /// External popularity is a small, adaptive multiplier: it matters more to
+    /// a new listener and steps back once personal history is rich. The signal
+    /// is mostly relative to the artist, with a small global share so mainstream
+    /// acts do not drown out niche/local catalogues.
+    /// </summary>
+    private const double PopularityWeightMin = 0.05;
+    private const double PopularityWeightMax = 0.15;
+    private const double PopularityWeightTau = 15.0;
+    private const double PopularityArtistShare = 0.85;
+    private const double PopularityGlobalShare = 0.15;
 
     /// <summary>A play with its engagement weight: positive when heard, negative when skipped.</summary>
     private readonly record struct WeightedPlay(RecommendationPlay Play, double Weight);
@@ -399,6 +414,13 @@ public static class RecommendationCore
             }
         }
 
+        var historySize = likes.Count(like => like.UserId == userId)
+            + playlistEntries.Count(entry => entry.UserId == userId)
+            + plays.Length;
+        var popularity = settings.UseExternalPopularity
+            ? BuildPopularityModel(songs, historySize)
+            : null;
+
         // Nothing to learn from yet: the newest music, spread across sound profiles
         // instead of ten tracks from the same album.
         if (affinity.Count == 0)
@@ -451,6 +473,7 @@ public static class RecommendationCore
             {
                 return coldPool
                     .OrderBy(Distance)
+                    .ThenByDescending(song => PopularitySignal(song, popularity))
                     .Take(count)
                     .Select(song => new RecommendationResult(song.Id, "Matches the mood you picked"))
                     .ToArray();
@@ -469,7 +492,11 @@ public static class RecommendationCore
                             song, features.GetValueOrDefault(song.Id), seedProfile);
                         var scene = SeedSceneBoost(
                             seedGenre, seedFamily, seedOrigin, song.Genre, OriginGroup(song));
-                        return (Song: song, Match: match, Scene: scene, Score: match.Score + scene);
+                        var baseScore = match.Score + scene;
+                        var score = popularity is null
+                            ? baseScore
+                            : baseScore * popularity.Multiplier(song);
+                        return (Song: song, Match: match, Scene: scene, Score: score);
                     })
                     .Where(item => item.Match.Score > ContentFloor || item.Scene > 0)
                     .OrderByDescending(item => item.Score)
@@ -486,7 +513,7 @@ public static class RecommendationCore
 
             var newest = coldPool.OrderByDescending(song => song.IndexedAt).Take(60).ToList();
             var coldPicks = settings.UseContent
-                ? PickDiverseByContent(newest, count, features, seed)
+                ? PickDiverseByContent(newest, count, features, seed, popularity)
                 : newest.Take(count);
             return coldPicks
                 .Select(song => new RecommendationResult(song.Id, "New in your library"))
@@ -1047,6 +1074,11 @@ public static class RecommendationCore
                 }
             }
 
+            if (popularity is not null)
+            {
+                score *= popularity.Multiplier(song);
+            }
+
             var rankedScore = sampling ? Perturb(score, song.Id, settings) : score;
             candidates.Add((song, rankedScore, reasons.OrderByDescending(reason => reason.Weight).First().Text));
         }
@@ -1253,6 +1285,11 @@ public static class RecommendationCore
         var sampling = settings.SamplingSeed is not null && settings.SamplingTemperature > 0;
 
         var coOccurrence = ExploreCoOccurrence(userId, playlistEntries, recentAffinity);
+        var popularity = settings.UseExternalPopularity
+            ? BuildPopularityModel(
+                songs,
+                plays.Length + likes.Length + playlistEntries.Count(entry => entry.UserId == userId))
+            : null;
 
         var pool = new List<(RecommendationSong Song, double Score, string Reason)>();
         foreach (var song in songs)
@@ -1343,6 +1380,11 @@ public static class RecommendationCore
             if (scoreMultipliers?.TryGetValue(song.Id, out var multiplier) == true)
             {
                 score *= multiplier;
+            }
+
+            if (popularity is not null)
+            {
+                score *= popularity.Multiplier(song);
             }
 
             if (audio is not null)
@@ -2331,7 +2373,8 @@ public static class RecommendationCore
         List<RecommendationSong> pool,
         int count,
         IReadOnlyDictionary<Guid, RecommendationFeatures> features,
-        int seed)
+        int seed,
+        PopularityModel? popularity = null)
     {
         var picked = new List<RecommendationSong>(count);
         if (pool.Count == 0 || count <= 0)
@@ -2383,6 +2426,12 @@ public static class RecommendationCore
                     similarity += 0.25;
                 }
 
+                if (popularity is not null)
+                {
+                    similarity -= popularity.Weight
+                        * (PopularitySignal(candidate, popularity) - popularity.Neutral);
+                }
+
                 if (similarity < lowest)
                 {
                     lowest = similarity;
@@ -2420,6 +2469,104 @@ public static class RecommendationCore
         }
 
         return hash;
+    }
+
+    /// <summary>
+    /// Builds the per-artist plus small global popularity signal. Missing tracks
+    /// receive the median signal rather than zero, so a local or rare song is
+    /// neutral instead of penalised just because Deezer does not know it.
+    /// </summary>
+    private static PopularityModel? BuildPopularityModel(
+        IReadOnlyList<RecommendationSong> songs,
+        int historySize)
+    {
+        var maxGlobal = 0;
+        var artistMax = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var song in songs)
+        {
+            if (song.ExternalPopularity is not { } popularity || popularity <= 0)
+            {
+                continue;
+            }
+
+            if (popularity > maxGlobal)
+            {
+                maxGlobal = popularity;
+            }
+
+            var artist = ArtistKey(song);
+            if (artist.Length > 0 && popularity > artistMax.GetValueOrDefault(artist))
+            {
+                artistMax[artist] = popularity;
+            }
+        }
+
+        if (maxGlobal == 0)
+        {
+            return null;
+        }
+
+        var signals = new Dictionary<Guid, double>();
+        var known = new List<double>();
+        foreach (var song in songs)
+        {
+            if (song.ExternalPopularity is not { } popularity || popularity <= 0)
+            {
+                continue;
+            }
+
+            var artist = ArtistKey(song);
+            var artistTop = artist.Length > 0 ? artistMax.GetValueOrDefault(artist) : 0;
+            var global = (double)popularity / maxGlobal;
+            var relative = artistTop > 0 ? (double)popularity / artistTop : global;
+            var signal = Math.Clamp(
+                PopularityArtistShare * relative + PopularityGlobalShare * global,
+                0,
+                1);
+            signals[song.Id] = signal;
+            known.Add(signal);
+        }
+
+        if (known.Count == 0)
+        {
+            return null;
+        }
+
+        known.Sort();
+        var middle = known.Count / 2;
+        var neutral = known.Count % 2 == 0
+            ? (known[middle - 1] + known[middle]) / 2
+            : known[middle];
+        var weight = PopularityWeightMin
+            + (PopularityWeightMax - PopularityWeightMin)
+                * Math.Exp(-Math.Max(0, historySize) / PopularityWeightTau);
+        return new PopularityModel(signals, neutral, weight);
+    }
+
+    private static double PopularitySignal(
+        RecommendationSong song,
+        PopularityModel? popularity)
+    {
+        if (popularity is null)
+        {
+            return 0.5;
+        }
+
+        return popularity.Signals.TryGetValue(song.Id, out var signal)
+            ? signal
+            : popularity.Neutral;
+    }
+
+    private sealed record PopularityModel(
+        IReadOnlyDictionary<Guid, double> Signals,
+        double Neutral,
+        double Weight)
+    {
+        public double Multiplier(RecommendationSong song)
+        {
+            var signal = Signals.TryGetValue(song.Id, out var known) ? known : Neutral;
+            return 1 + Weight * (signal - Neutral);
+        }
     }
 
     private static void AddGenre(HashSet<string> genres, string? genre)

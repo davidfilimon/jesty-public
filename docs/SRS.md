@@ -548,6 +548,12 @@ flowchart TB
   even when the listener never presses Not for me. The cooldown shall also apply to the explore
   picks, and Home shall ask for twice the explore slots before the artist/album cap so a
   duplicate cannot leave it short.
+- **FR-REC-20** The server shall store Deezer's keyless track rank with the song metadata and
+  use it as a small adaptive popularity multiplier (5–15% of the score, decreasing as the
+  listener's history grows). The signal shall be mostly relative to the artist, with only a
+  small global share, and tracks without a rank shall receive the median signal (neutral)
+  rather than zero. The artist page shall order local songs by this popularity, and the
+  evaluation shall expose a popularity ablation.
 
 **Listening log**
 - **FR-LOG-01** Every play shall write one `play_events` row with `played_at`, `session_id`,
@@ -770,7 +776,8 @@ flowchart TB
 - **ML-MODEL-02** The model shall be evaluated with recall@k, NDCG@k and MAP@k (plus coverage
   and novelty offline) against `Completed == true` plays, with rolling-origin splits online.
 - **ML-MODEL-03** The evaluation shall use the same `RecommendationCore` as production, and
-  each ablation (content, recency, diversity off) shall be reportable in one run.
+  each ablation (content, recency, diversity or external popularity off) shall be reportable
+  in one run.
 - **ML-MODEL-04** Model versions are source revisions; the frozen snapshot plus the reported
   tables identify the evaluated state.
 
@@ -834,7 +841,7 @@ flowchart TB
 | Invite use-count under concurrent registration | Unit tests + design | `AuthService.RegisterAsync` | Verified | Registration is serialized so the check and increment cannot interleave |
 | FR-PRES-01 – FR-PRES-04 | Manual | Two browsers + phone | Verified | Presence, transfer and listening parties exercised |
 | FR-SEARCH-01 – FR-SEARCH-04 | UI tests + manual | `jesty-ui` tests | Verified | Filter state covered by UI tests; phone search pinned on Home |
-| FR-REC-01 – FR-REC-19 | Unit tests + offline/online evaluation | `RecommendationCore` tests; `tools/evaluate`; release and APNs tests | Verified | Offline table in Appendix D; online runner reproducible; push needs an APNs key |
+| FR-REC-01 – FR-REC-20 | Unit tests + offline/online evaluation | `RecommendationCore` tests; `tools/evaluate`; release and APNs tests | Verified | Offline table in Appendix D; online runner reproducible; push needs an APNs key |
 | FR-MSG-01 – FR-MSG-04 | Unit + UI tests | `MessagingServiceTests`; `MessagesView` and share UI tests | Verified | Card validation, unread counts, private-playlist access, Friends bar and share flow covered |
 | FR-LOG-01 – FR-LOG-04 | Unit tests | Server suite (listening log) | Verified | Session grouping and completion derivation covered |
 | FR-ADM-01 – FR-ADM-04 | Manual | Admin UI | Verified | Update card blocked during a listening party |

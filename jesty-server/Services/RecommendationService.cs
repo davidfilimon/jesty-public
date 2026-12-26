@@ -1064,7 +1064,8 @@ public sealed class RecommendationService(
                 song.Genre,
                 song.Year,
                 song.IndexedAt,
-                song.Country))
+                song.Country,
+                song.ExternalPopularity))
             .ToList();
 
         var likes = await database.LikedSongs
@@ -1303,7 +1304,8 @@ public sealed class RecommendationService(
                 song.Genre,
                 song.Year,
                 song.IndexedAt,
-                song.Country))
+                song.Country,
+                song.ExternalPopularity))
             .ToList();
 
         return RecommendationCore

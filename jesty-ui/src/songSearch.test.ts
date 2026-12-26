@@ -10,9 +10,18 @@ import {
 } from './songSearch'
 
 describe('song search', () => {
-  it('folds accents and punctuation', () => {
+  it('folds accents and ignores punctuation inside words', () => {
     expect(normalizeSearchText('Acasă')).toBe('acasa')
     expect(searchTokens('  J. Balvin — X! ')).toEqual(['j', 'balvin', 'x'])
+    expect(normalizeSearchText("Wouldn't Stop")).toBe('wouldnt stop')
+    expect(normalizeSearchText('Don’t, Stop!')).toBe('dont stop')
+  })
+
+  it('finds songs with apostrophes and punctuation when they are omitted', () => {
+    const song = buildSongSearchText(["Wouldn't Stop", 'Guns N’ Roses', 'Hello, World!'])
+    expect(matchesSongSearch(song, searchTokens('wouldnt stop'))).toBe(true)
+    expect(matchesSongSearch(song, searchTokens('guns n roses'))).toBe(true)
+    expect(matchesSongSearch(song, searchTokens('hello world'))).toBe(true)
   })
 
   it('matches artist and title words in any order', () => {

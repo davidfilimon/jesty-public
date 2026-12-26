@@ -1,5 +1,6 @@
 package com.jesty.android
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +20,21 @@ class SearchIndexTest {
         assertTrue(matchesSongSearch(entries[2].haystack, searchTokens("smiley acasa")))
         assertTrue(matchesSongSearch(entries[2].haystack, searchTokens("acasa")))
         assertFalse(matchesSongSearch(entries[2].haystack, searchTokens("acasa other")))
+    }
+
+    @Test
+    fun ignoresApostrophesAndPunctuationInQueries() {
+        val entries = buildSongSearchIndex(
+            listOf(
+                Song(id = "1", title = "Wouldn't Stop", artist = "Guns N' Roses", album = "Hello, World!"),
+            ),
+        )
+        val haystack = entries.first().haystack
+
+        assertTrue(matchesSongSearch(haystack, searchTokens("wouldnt stop")))
+        assertTrue(matchesSongSearch(haystack, searchTokens("guns n roses")))
+        assertTrue(matchesSongSearch(haystack, searchTokens("hello world")))
+        assertEquals("wouldnt stop", normalizeSearchText("Wouldn't Stop"))
     }
 
     @Test

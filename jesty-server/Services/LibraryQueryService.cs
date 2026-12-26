@@ -118,7 +118,7 @@ public sealed class LibraryQueryService
         int limit = 8,
         CancellationToken cancellationToken = default)
     {
-        var normalized = MusicDbContext.Unaccent(query).Trim().ToLowerInvariant();
+        var normalized = MusicDbContext.SearchNormalize(query);
         if (normalized.Length < 2)
         {
             return [];
@@ -129,7 +129,7 @@ public sealed class LibraryQueryService
             .AsNoTracking()
             .Where(song =>
                 song.Artist != null
-                && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(normalized))
+                && MusicDbContext.SearchNormalize(song.Artist).Contains(normalized))
             .Select(song => new
             {
                 song.Id,
@@ -149,7 +149,7 @@ public sealed class LibraryQueryService
                 continue;
             }
 
-            var key = MusicDbContext.Unaccent(lead).ToLowerInvariant();
+            var key = MusicDbContext.SearchNormalize(lead);
             if (!key.Contains(normalized, StringComparison.Ordinal))
             {
                 continue;
@@ -230,10 +230,10 @@ public sealed class LibraryQueryService
         }
         if (!string.IsNullOrWhiteSpace(query.Album))
         {
-            var album = MusicDbContext.Unaccent(query.Album).Trim().ToLowerInvariant();
+            var album = MusicDbContext.SearchNormalize(query.Album);
             source = source.Where(song =>
                 song.Album != null
-                && MusicDbContext.Unaccent(song.Album).ToLower().Contains(album));
+                && MusicDbContext.SearchNormalize(song.Album).Contains(album));
         }
 
         var total = await source.CountAsync(cancellationToken);
@@ -283,16 +283,16 @@ public sealed class LibraryQueryService
             if (libraryRoot is null)
             {
                 source = source.Where(song =>
-                    MusicDbContext.Unaccent(song.Title).ToLower().Contains(value)
+                    MusicDbContext.SearchNormalize(song.Title).Contains(value)
                     || (song.Artist != null
-                        && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Artist).Contains(value))
                     || (song.Album != null
-                        && MusicDbContext.Unaccent(song.Album).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Album).Contains(value))
                     || (song.Genre != null
-                        && MusicDbContext.Unaccent(song.Genre).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Genre).Contains(value))
                     || (song.Format != null
-                        && MusicDbContext.Unaccent(song.Format).ToLower().Contains(value))
-                    || MusicDbContext.Unaccent(song.FilePath).ToLower().Contains(value));
+                        && MusicDbContext.SearchNormalize(song.Format).Contains(value))
+                    || MusicDbContext.SearchNormalize(song.FilePath).Contains(value));
             }
             else
             {
@@ -302,18 +302,17 @@ public sealed class LibraryQueryService
                 var prefix = libraryRoot + Path.DirectorySeparatorChar;
                 var start = prefix.Length;
                 source = source.Where(song =>
-                    MusicDbContext.Unaccent(song.Title).ToLower().Contains(value)
+                    MusicDbContext.SearchNormalize(song.Title).Contains(value)
                     || (song.Artist != null
-                        && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Artist).Contains(value))
                     || (song.Album != null
-                        && MusicDbContext.Unaccent(song.Album).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Album).Contains(value))
                     || (song.Genre != null
-                        && MusicDbContext.Unaccent(song.Genre).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Genre).Contains(value))
                     || (song.Format != null
-                        && MusicDbContext.Unaccent(song.Format).ToLower().Contains(value))
+                        && MusicDbContext.SearchNormalize(song.Format).Contains(value))
                     || (song.FilePath.StartsWith(prefix)
-                        && MusicDbContext.Unaccent(song.FilePath.Substring(start))
-                            .ToLower()
+                        && MusicDbContext.SearchNormalize(song.FilePath.Substring(start))
                             .Contains(value)));
             }
         }
@@ -388,29 +387,15 @@ public sealed class LibraryQueryService
 
     public static string[] SearchTokens(string? search)
     {
-        if (string.IsNullOrWhiteSpace(search))
+        var normalized = MusicDbContext.SearchNormalize(search);
+        if (normalized.Length == 0)
         {
             return [];
         }
 
-        var tokens = new List<string>();
-        var current = new StringBuilder();
-        foreach (var character in MusicDbContext.Unaccent(search).Trim().ToLowerInvariant())
-        {
-            if (char.IsLetterOrDigit(character))
-            {
-                current.Append(character);
-            }
-            else if (current.Length > 0)
-            {
-                tokens.Add(current.ToString());
-                current.Clear();
-            }
-        }
-        if (current.Length > 0)
-        {
-            tokens.Add(current.ToString());
-        }
-        return tokens.Distinct().ToArray();
+        return normalized
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Distinct()
+            .ToArray();
     }
 }

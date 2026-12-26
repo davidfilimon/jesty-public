@@ -106,6 +106,7 @@ import { JestyLogo, JestySplash } from './Logo'
 import { WhatsNewDialog } from './WhatsNewDialog'
 import {
   buildSongSearchRecord,
+  normalizeSearchText,
   prepareSearchQuery,
   scoreSongSearch,
   type SongSearchRecord,
@@ -2135,18 +2136,12 @@ function LibraryScreen({
     }
 
     const searchArtistsLocally = (needle: string): ArtistSearchResult[] => {
-      const normalized = needle
-        .normalize('NFKD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
+      const normalized = normalizeSearchText(needle)
       const grouped = new Map<string, ArtistSearchResult>()
       for (const song of songsRef.current) {
         const lead = primaryArtist(song.artist)
         if (!lead) continue
-        const key = lead
-          .normalize('NFKD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toLowerCase()
+        const key = normalizeSearchText(lead)
         if (!key.includes(normalized)) continue
         const existing = grouped.get(key)
         if (existing) {

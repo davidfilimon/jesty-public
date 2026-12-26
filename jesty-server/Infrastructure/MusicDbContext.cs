@@ -36,6 +36,48 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
         return builder.ToString();
     }
 
+    /// <summary>
+    /// Folds accents and case and drops punctuation without splitting words, so
+    /// "wouldn't" matches "wouldnt" and "Hello, World!" matches "hello world".
+    /// PostgreSQL maps this to <c>jesty_search_normalize</c>; the body below is
+    /// the fallback for providers that evaluate it in C# (the in-memory tests).
+    /// </summary>
+    public static string SearchNormalize(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return string.Empty;
+        }
+
+        var decomposed = value.Normalize(NormalizationForm.FormD);
+        var builder = new StringBuilder(decomposed.Length);
+        var pendingSpace = false;
+        foreach (var character in decomposed)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(character) == UnicodeCategory.NonSpacingMark)
+            {
+                continue;
+            }
+
+            if (char.IsLetterOrDigit(character))
+            {
+                if (pendingSpace && builder.Length > 0)
+                {
+                    builder.Append(' ');
+                }
+
+                pendingSpace = false;
+                builder.Append(char.ToLowerInvariant(character));
+            }
+            else if (char.IsWhiteSpace(character))
+            {
+                pendingSpace = true;
+            }
+        }
+
+        return builder.ToString();
+    }
+
     public DbSet<Song> Songs => Set<Song>();
     public DbSet<UserAccount> Users => Set<UserAccount>();
     public DbSet<UserRadioVoice> UserRadioVoices => Set<UserRadioVoice>();
@@ -70,6 +112,10 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
         modelBuilder.HasDbFunction(
                 typeof(MusicDbContext).GetMethod(nameof(Unaccent), [typeof(string)])!)
             .HasName("unaccent")
+            .HasSchema("public");
+        modelBuilder.HasDbFunction(
+                typeof(MusicDbContext).GetMethod(nameof(SearchNormalize), [typeof(string)])!)
+            .HasName("jesty_search_normalize")
             .HasSchema("public");
 
         modelBuilder.Entity<Song>(entity =>

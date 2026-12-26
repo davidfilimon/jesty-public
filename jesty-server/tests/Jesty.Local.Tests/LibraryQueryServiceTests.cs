@@ -127,6 +127,31 @@ public sealed class LibraryQueryServiceTests
     }
 
     [Fact]
+    public async Task QuerySearchIgnoresApostrophesAndPunctuation()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Wouldn't Stop", "Guns N' Roses", "Hello, World!", 1),
+            Song("Other", "Different", "Album", 2));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var title = await service.QueryAsync(new LibrarySongsQuery(Search: "wouldnt"));
+        Assert.Equal(["Wouldn't Stop"], title.Songs.Select(song => song.Title).ToArray());
+
+        var combined = await service.QueryAsync(
+            new LibrarySongsQuery(Search: "guns n roses hello world"));
+        Assert.Equal(["Wouldn't Stop"], combined.Songs.Select(song => song.Title).ToArray());
+
+        var artists = await service.SearchArtistsAsync("guns n roses");
+        Assert.Equal(["Guns N' Roses"], artists.Select(artist => artist.Name).ToArray());
+
+        var album = await service.QueryAsync(new LibrarySongsQuery(Album: "hello world"));
+        Assert.Equal(["Wouldn't Stop"], album.Songs.Select(song => song.Title).ToArray());
+    }
+
+    [Fact]
     public async Task SearchArtistsGroupsLeadCreditsFoldsDiacriticsAndRanksExactFirst()
     {
         await using var database = CreateDatabase();

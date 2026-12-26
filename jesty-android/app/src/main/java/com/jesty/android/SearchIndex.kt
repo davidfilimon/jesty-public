@@ -24,16 +24,19 @@ data class SongSearchQuery(
 }
 
 private val combiningMarks = Regex("\\p{M}+")
-private val nonAlphanumeric = Regex("[^\\p{L}\\p{N}]+")
+private val punctuation = Regex("[^\\p{L}\\p{N}\\s]+")
+private val whitespace = Regex("\\s+")
 
-/// Folds accents and punctuation so "Acasă" and "acasa" are the same word,
-/// treats "feat"/"ft" as the same credit marker, and splits a query into words
-/// that can come from different fields.
+/// Folds accents and drops punctuation without splitting words, so "wouldn't"
+/// matches "wouldnt" and "Hello, World!" matches "hello world". It also treats
+/// "feat"/"ft" as the same credit marker and splits a query into words that
+/// can come from different fields.
 fun normalizeSearchText(value: String): String {
     val base = Normalizer.normalize(value, Normalizer.Form.NFD)
         .replace(combiningMarks, "")
         .lowercase()
-        .replace(nonAlphanumeric, " ")
+        .replace(punctuation, "")
+        .replace(whitespace, " ")
         .trim()
     if (base.isEmpty()) return ""
     return base.split(' ')

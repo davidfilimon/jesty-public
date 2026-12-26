@@ -10,14 +10,17 @@ enum SongSearch {
     }
 
     static func normalize(_ value: String) -> String {
-        let tokens = value
+        let folded = value
             .folding(
                 options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive],
                 locale: .current
             )
             .lowercased()
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }
+            .components(separatedBy: CharacterSet.alphanumerics.union(.whitespacesAndNewlines).inverted)
+            .joined()
+        let tokens = folded
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
         return tokens.flatMap { token -> [String] in
             if token == "feat" || token == "ft" || token == "featuring" {
                 return ["feat", "ft"]

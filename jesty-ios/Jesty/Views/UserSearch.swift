@@ -111,7 +111,11 @@ final class UserSearchModel: ObservableObject {
 
     private static func fold(_ value: String) -> String {
         value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.union(.whitespacesAndNewlines).inverted)
+            .joined()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
     }
 }
 

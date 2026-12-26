@@ -87,6 +87,7 @@ final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
         data: Data,
         volume: Float = 1,
         fadeIn: TimeInterval = 0.06,
+        startAt: TimeInterval = 0,
         onFinish: (() -> Void)? = nil
     ) throws {
         stop()
@@ -94,6 +95,15 @@ final class RadioDJAudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegat
         player.delegate = self
         player.volume = 0
         player.prepareToPlay()
+        let offset = max(0, startAt)
+        if offset > 0 {
+            if offset >= player.duration {
+                // A party guest joined after the shared clip already ended.
+                onFinish?()
+                return
+            }
+            player.currentTime = offset
+        }
         guard player.play() else {
             throw RadioDJAudioError.playbackFailed
         }
@@ -275,11 +285,36 @@ final class PlayerModel: ObservableObject {
         let songId: UUID
         let intro: RadioDJIntro
         let audio: Data?
+
+        var clipId: UUID? {
+            intro.clipId.flatMap { UUID(uuidString: $0) }
+        }
+    }
+
+    /// Host: the clip currently spoken, shared in party snapshots so guests can
+    /// play the same voice. Guest: the host's clip this device is following.
+    private struct HostRadioDJClip {
+        let clipId: UUID
+        let script: String
+        let voiceLabel: String
+        let startedAt: Date
+    }
+
+    private struct GuestRadioDJClip {
+        let clipId: UUID
+        let script: String
+        let voiceLabel: String
+        let positionSeconds: Double
+        let receivedAt: Date
     }
 
     private static let radioDJDuckFactor: Float = 0.22
     private let radioDJClipPlayer = RadioDJAudioPlayer()
     private var radioDJPrepared: PreparedRadioDJ?
+    private var hostRadioDJ: HostRadioDJClip?
+    private var guestRadioDJ: GuestRadioDJClip?
+    private var guestRadioDJKey: UUID?
+    private var guestRadioDJTask: Task<Void, Never>?
     private var radioDJTask: Task<Void, Never>?
     private var radioDJRequestSongId: UUID?
     private var radioDJLastFailureAt: Date?
@@ -530,6 +565,7 @@ final class PlayerModel: ObservableObject {
         crossfade?.task?.cancel()
         crossfade?.statusObservation?.invalidate()
         radioDJTask?.cancel()
+        guestRadioDJTask?.cancel()
         radioDJStatusTask?.cancel()
         manualSkipResetTask?.cancel()
         radioDJVolumeTask?.cancel()
@@ -589,14 +625,18 @@ final class PlayerModel: ObservableObject {
         index: Int,
         position: Double,
         isPlaying playing: Bool,
+        radioDj: PartyRadioDjInfo? = nil,
         receivedAt: Date = Date()
     ) async {
         // A follow task that was queued just before the listener left the party
         // must not hijack playback afterwards.
         guard party?.isFollowing == true, let session else { return }
-        // The host owns the party queue, so the DJ stays out of the way.
+        // The host owns the party queue, so a guest never generates its own DJ,
+        // but it can still voice the clip the host shared.
         cancelRadioDJPrefetch(clearPrepared: true)
-        stopRadioDJ(restoreMusic: true)
+        if guestRadioDJKey == nil {
+            stopRadioDJ(restoreMusic: true)
+        }
         songsSinceDj = 0
         resetRadioDJSkipStreak()
         // The host owns the party queue, so a guest never grows it with radio.
@@ -622,6 +662,7 @@ final class PlayerModel: ObservableObject {
         }
 
         if songChanged {
+            setGuestRadioDJInfo(radioDj, receivedAt: receivedAt)
             await start(
                 song,
                 session: session,
@@ -629,8 +670,10 @@ final class PlayerModel: ObservableObject {
                 autoplay: playing,
                 partyAnchor: playing && position.isFinite ? (position, receivedAt) : nil
             )
+            syncGuestRadioDJ()
             return
         }
+        setGuestRadioDJInfo(radioDj, receivedAt: receivedAt)
 
         // The host's queue can change without a track change (a skip the guest
         // follows into the same song); keep the prefetched window in step.
@@ -644,6 +687,13 @@ final class PlayerModel: ObservableObject {
             seekLocally(to: expected)
         }
         applyFollowPlayState(playing)
+        syncGuestRadioDJ()
+    }
+
+    /// Stops following the host's Radio DJ clip when the party membership ends.
+    func partyMembershipDidChange(isFollowing: Bool) {
+        guard !isFollowing else { return }
+        clearGuestRadioDJ(restoreMusic: true)
     }
 
     /// Mirrors the host's play/pause without running the presence "another
@@ -2361,6 +2411,18 @@ final class PlayerModel: ObservableObject {
 
     // MARK: - Radio DJ
 
+    /// The host's current Radio DJ clip, published in the party snapshot so
+    /// every guest with Radio DJ enabled hears the same voice.
+    var partyRadioDjSnapshot: PartyRadioDjUpdate? {
+        guard let clip = hostRadioDJ, isRadioDjSpeaking else { return nil }
+        return PartyRadioDjUpdate(
+            clipId: clip.clipId,
+            script: clip.script,
+            voiceLabel: clip.voiceLabel,
+            positionSeconds: max(0, Date().timeIntervalSince(clip.startedAt))
+        )
+    }
+
     /// Called by the profile when the enable toggle or frequency changes, so the
     /// host reacts immediately instead of waiting for the next playback tick.
     func radioDjPreferencesDidChange() {
@@ -2375,6 +2437,9 @@ final class PlayerModel: ObservableObject {
 
     private func syncRadioDJEnabledState() {
         guard !PlaybackPreferences.radioDjEnabled else { return }
+        if guestRadioDJ != nil || guestRadioDJKey != nil || guestRadioDJTask != nil {
+            clearGuestRadioDJ(restoreMusic: true)
+        }
         if isRadioDjSpeaking || radioDJPrepared != nil || radioDJTask != nil {
             cancelRadioDJPrefetch(clearPrepared: true)
             stopRadioDJ(restoreMusic: true)
@@ -2597,6 +2662,14 @@ final class PlayerModel: ObservableObject {
             // Reset the cadence; the track this intro just introduced is the
             // first song of the new run.
             songsSinceDj = 1
+            hostRadioDJ = prepared.clipId.map {
+                HostRadioDJClip(
+                    clipId: $0,
+                    script: script,
+                    voiceLabel: prepared.intro.voiceLabel ?? "",
+                    startedAt: Date()
+                )
+            }
         } catch {
             // A clip that cannot be decoded simply restores the music.
             finishRadioDJClip()
@@ -2604,6 +2677,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func finishRadioDJClip() {
+        hostRadioDJ = nil
         guard isRadioDjSpeaking || radioDjBanner != nil || radioDjVoiceLabel != nil else { return }
         isRadioDjSpeaking = false
         radioDjBanner = nil
@@ -2611,7 +2685,113 @@ final class PlayerModel: ObservableObject {
         setRadioDJDucked(false)
     }
 
+    /// Stores the host's latest shared clip and, for a guest with Radio DJ
+    /// enabled, starts it at the host's current position.
+    private func setGuestRadioDJInfo(_ info: PartyRadioDjInfo?, receivedAt: Date) {
+        guard party?.isFollowing == true, PlaybackPreferences.radioDjEnabled, let info else {
+            clearGuestRadioDJ(restoreMusic: true)
+            return
+        }
+        guestRadioDJ = GuestRadioDJClip(
+            clipId: info.clipId,
+            script: info.script,
+            voiceLabel: info.voiceLabel,
+            positionSeconds: info.positionSeconds,
+            receivedAt: receivedAt
+        )
+    }
+
+    private func syncGuestRadioDJ() {
+        guard party?.isFollowing == true else { return }
+        guard PlaybackPreferences.radioDjEnabled, let current = guestRadioDJ else {
+            clearGuestRadioDJ(restoreMusic: true)
+            return
+        }
+        if guestRadioDJKey == current.clipId { return }
+        guard let session else {
+            clearGuestRadioDJ(restoreMusic: true)
+            return
+        }
+        let clipId = current.clipId
+        guestRadioDJTask?.cancel()
+        stopRadioDJ(restoreMusic: true)
+        guestRadioDJKey = clipId
+        let script = current.script.trimmingCharacters(in: .whitespacesAndNewlines)
+        let banner = script.isEmpty ? nil : current.script
+        let voiceLabel = current.voiceLabel
+        let startAt = max(0, current.positionSeconds + Date().timeIntervalSince(current.receivedAt))
+        guestRadioDJTask = Task { @MainActor [weak self, weak session] in
+            guard let self, let session else { return }
+            let data: Data
+            do {
+                data = try await session.authorized { api, token in
+                    try await api.radioDjClipData(
+                        audioUrl: "/api/radio-dj/clips/\(clipId.uuidString)",
+                        token: token
+                    )
+                }
+            } catch {
+                guard !Task.isCancelled, self.guestRadioDJKey == clipId else { return }
+                self.guestRadioDJTask = nil
+                self.guestRadioDJKey = nil
+                return
+            }
+            guard !Task.isCancelled,
+                  self.party?.isFollowing == true,
+                  PlaybackPreferences.radioDjEnabled,
+                  self.guestRadioDJKey == clipId
+            else { return }
+            self.guestRadioDJTask = nil
+            guard !data.isEmpty else {
+                self.finishGuestRadioDJClip(clipId)
+                return
+            }
+            self.radioDjBanner = banner
+            self.radioDjVoiceLabel = voiceLabel
+            self.isRadioDjSpeaking = true
+            self.setRadioDJDucked(true)
+            do {
+                try self.radioDJClipPlayer.play(
+                    data: data,
+                    volume: self.radioDJHostVolume(),
+                    startAt: startAt
+                ) { [weak self] in
+                    self?.finishGuestRadioDJClip(clipId)
+                }
+            } catch {
+                self.finishGuestRadioDJClip(clipId)
+            }
+        }
+    }
+
+    private func finishGuestRadioDJClip(_ clipId: UUID) {
+        guard guestRadioDJKey == clipId else { return }
+        guard isRadioDjSpeaking || radioDjBanner != nil || radioDjVoiceLabel != nil else { return }
+        isRadioDjSpeaking = false
+        radioDjBanner = nil
+        radioDjVoiceLabel = nil
+        setRadioDJDucked(false)
+    }
+
+    private func clearGuestRadioDJ(restoreMusic: Bool) {
+        let hadGuestClip = guestRadioDJKey != nil || guestRadioDJTask != nil
+        guestRadioDJ = nil
+        guestRadioDJKey = nil
+        guestRadioDJTask?.cancel()
+        guestRadioDJTask = nil
+        guard hadGuestClip else { return }
+        let wasSpeaking = isRadioDjSpeaking || radioDJClipPlayer.isPlaying || radioDjBanner != nil || radioDjVoiceLabel != nil
+        radioDJClipPlayer.stop()
+        isRadioDjSpeaking = false
+        radioDjBanner = nil
+        radioDjVoiceLabel = nil
+        if restoreMusic && wasSpeaking {
+            setRadioDJDucked(false)
+        }
+    }
+
     private func stopRadioDJ(restoreMusic: Bool) {
+        hostRadioDJ = nil
         let wasSpeaking = isRadioDjSpeaking || radioDJClipPlayer.isPlaying
         radioDJClipPlayer.stop()
         let clearUI = isRadioDjSpeaking || radioDjBanner != nil || radioDjVoiceLabel != nil

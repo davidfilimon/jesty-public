@@ -143,6 +143,14 @@ in front of Chatterbox on port `8004`:
   adds a gentle safety EQ/compressor on top of the mastered clip.
 - **Preview** — Profile → Radio DJ and Admin → Setup → Radio DJ both have a
   preview button that uses the same voice/style pipeline as real breaks.
+- **Listening parties** — while hosting a party, the host publishes its active
+  Radio DJ clip (id, script, voice and elapsed position) in the party state.
+  Guests with Radio DJ enabled download the same clip from
+  `/api/radio-dj/clips/{clipId}` and play it at the host's position, with their
+  music ducked the same way. Guests with Radio DJ turned off hear the party
+  music only; they never get a different voice. Guests do not generate their
+  own breaks, and the voice stays shared only while both users are in the same
+  active party.
 
 ## Environment variables
 

@@ -82,6 +82,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
         loopJob?.cancel()
         loopJob = null
         state = null
+        vm.player.partyMembershipDidChange(isFollowing = false)
         handledRequests.clear()
         handledCommands.clear()
         errorMessage = null
@@ -233,6 +234,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
         val changed = state?.id != next?.id
         state = next
         if (!changed) return
+        vm.player.partyMembershipDidChange(isFollowing)
         handledRequests.clear()
         handledCommands.clear()
         loopJob?.cancel()
@@ -255,6 +257,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
         val player = vm.player
         val playing = player.isPlaying && !player.isRadio
         val leadSeconds = if (playing) minOf(1500.0, publishLeadMs) / 1000.0 else 0.0
+        val radioDj = player.partyRadioDjSnapshot()
         val body = buildJsonObject {
             val songId = if (player.isRadio) null else player.currentSong?.id
             if (songId != null) put("songId", songId)
@@ -268,6 +271,18 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
             put("queueName", if (player.isRadio) "Radio" else "")
             put("positionSeconds", player.position + leadSeconds)
             put("isPlaying", playing)
+            put("radioDjActive", radioDj != null)
+            if (radioDj != null) {
+                put(
+                    "radioDj",
+                    buildJsonObject {
+                        put("clipId", radioDj.clipId)
+                        put("script", radioDj.script)
+                        put("voiceLabel", radioDj.voiceLabel)
+                        put("positionSeconds", radioDj.positionSeconds)
+                    },
+                )
+            }
         }.toString()
         try {
             val updated = vm.withApi { api, token ->
@@ -425,6 +440,7 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
             index = index,
             position = state.positionSeconds,
             isPlaying = state.isPlaying,
+            radioDj = state.radioDj,
             receivedAtMillis = receivedAt,
         )
     }

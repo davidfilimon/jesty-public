@@ -564,6 +564,20 @@ enum PartyCommandAction: String {
     case queueMove
 }
 
+struct PartyRadioDjInfo: Codable, Equatable {
+    let clipId: UUID
+    let script: String
+    let voiceLabel: String
+    let positionSeconds: Double
+}
+
+struct PartyRadioDjUpdate: Codable, Equatable {
+    let clipId: UUID
+    let script: String
+    let voiceLabel: String
+    let positionSeconds: Double
+}
+
 struct PartyState: Codable, Identifiable {
     let id: UUID
     let code: String
@@ -582,6 +596,8 @@ struct PartyState: Codable, Identifiable {
     /// Optional so a client can still talk to a server from before playback
     /// commands existed; a missing value means no pending transport changes.
     let commands: [PartyCommandInfo]?
+    /// The host's Radio DJ clip while it is speaking, shared with the party.
+    let radioDj: PartyRadioDjInfo?
 }
 
 struct PartyPlaybackUpdate: Codable {
@@ -591,6 +607,8 @@ struct PartyPlaybackUpdate: Codable {
     let queueName: String?
     let positionSeconds: Double
     let isPlaying: Bool
+    let radioDjActive: Bool?
+    let radioDj: PartyRadioDjUpdate?
 }
 
 enum PartySongMode: String {

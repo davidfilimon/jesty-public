@@ -332,6 +332,51 @@ public sealed class PartyServiceTests
         Assert.NotNull(parties.Create(guestId, "ana", hasAvatar: false, "guest-client"));
     }
 
+    [Fact]
+    public void RadioDjClipIsPublishedToThePartyAndClearedWhenItEnds()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+        var outsiderId = Guid.NewGuid();
+        var clipId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
+        parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _);
+        Assert.True(parties.ShareActiveParty(hostId, guestId));
+        Assert.False(parties.ShareActiveParty(hostId, outsiderId));
+
+        var playing = parties.UpdateState(
+            created.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(
+                null, null, null, null, null, null,
+                RadioDjActive: true,
+                RadioDj: new PartyRadioDjUpdate(clipId, "Good evening!", "Jesty FM", 2.5)),
+            out var updateError);
+        Assert.Null(updateError);
+        Assert.NotNull(playing?.RadioDj);
+        Assert.Equal(clipId, playing!.RadioDj!.ClipId);
+        Assert.Equal("Good evening!", playing.RadioDj.Script);
+        Assert.Equal("Jesty FM", playing.RadioDj.VoiceLabel);
+
+        clock.Advance(TimeSpan.FromSeconds(2));
+        var guestView = parties.Get(created.Id, guestId);
+        Assert.NotNull(guestView?.RadioDj);
+        Assert.Equal(4.5, guestView!.RadioDj!.PositionSeconds, precision: 2);
+
+        var cleared = parties.UpdateState(
+            created.Id,
+            hostId,
+            "host-client",
+            new PartyPlaybackUpdate(null, null, null, null, null, null, RadioDjActive: false),
+            out _);
+        Assert.NotNull(cleared);
+        Assert.Null(cleared!.RadioDj);
+    }
+
     private sealed class TestClock(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset now = start;

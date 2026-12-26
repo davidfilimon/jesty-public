@@ -3780,10 +3780,43 @@ describe('Jesty UI', () => {
     fireEvent.play(audio)
     expect(pause).toHaveBeenCalledTimes(3)
 
-    // An explicit Play clears the guard, so the listener still gets playback.
+    // An explicit Play clears the guard and reloads the stream, so the listener
+    // still gets playback after sleep.
     play.mockClear()
+    vi.mocked(getPlaybackTicket).mockClear()
     Object.defineProperty(audio, 'paused', { configurable: true, value: true })
     fireEvent.keyDown(document, { code: 'Space', key: ' ' })
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1))
+    expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
+  })
+
+  it('reloads the deck with a fresh ticket when play resumes after sleep', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1'))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+
+    vi.mocked(getPlaybackTicket).mockClear()
+    load.mockClear()
+    play.mockClear()
+    const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+    bridge.__jestySystemEvent?.('sleep')
+    bridge.__jestySystemEvent?.('wake')
+
+    Object.defineProperty(audio, 'paused', { configurable: true, value: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }))
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
+    expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
     expect(play).toHaveBeenCalledTimes(1)
   })
 

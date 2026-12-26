@@ -535,16 +535,33 @@ public sealed partial class RadioDjService
 
     public bool TryGetClip(Guid userId, Guid clipId, out byte[] audioBytes, out string contentType)
     {
+        if (TryGetClip(clipId, out var ownerId, out audioBytes, out contentType))
+        {
+            return ownerId == userId;
+        }
+
+        audioBytes = [];
+        contentType = "audio/wav";
+        return false;
+    }
+
+    public bool TryGetClip(
+        Guid clipId,
+        out Guid ownerId,
+        out byte[] audioBytes,
+        out string contentType)
+    {
         PruneExpiredClips();
         if (clips.TryGetValue(clipId, out var clip)
-            && clip.UserId == userId
             && clip.ExpiresAt > DateTimeOffset.UtcNow)
         {
+            ownerId = clip.UserId;
             audioBytes = clip.AudioBytes;
             contentType = clip.ContentType;
             return true;
         }
 
+        ownerId = Guid.Empty;
         audioBytes = [];
         contentType = "audio/wav";
         return false;

@@ -4346,7 +4346,8 @@ app.MapPost("/api/radio-dj/preview", async (
 app.MapGet("/api/radio-dj/clips/{clipId:guid}", (
     Guid clipId,
     ClaimsPrincipal user,
-    RadioDjService radioDj) =>
+    RadioDjService radioDj,
+    PartyService parties) =>
 {
     var userId = user.GetUserId();
     if (userId is null)
@@ -4354,7 +4355,8 @@ app.MapGet("/api/radio-dj/clips/{clipId:guid}", (
         return Results.Unauthorized();
     }
 
-    if (!radioDj.TryGetClip(userId.Value, clipId, out var bytes, out var contentType))
+    if (!radioDj.TryGetClip(clipId, out var ownerId, out var bytes, out var contentType)
+        || (ownerId != userId.Value && !parties.ShareActiveParty(userId.Value, ownerId)))
     {
         return Results.NotFound();
     }

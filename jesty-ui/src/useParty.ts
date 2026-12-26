@@ -16,6 +16,7 @@ import {
   type PartyCommandInfo,
   type PartyCommandInput,
   type PartyPlaybackState,
+  type PartyRadioDjInfo,
   type PartySongMode,
   type PartyState,
   type Song,
@@ -29,6 +30,8 @@ export interface PartyFollow {
   name: string
   position: number
   isPlaying: boolean
+  /** Host Radio DJ clip currently speaking, if any. */
+  radioDj: PartyRadioDjInfo | null
   /** Client clock when the host's snapshot was received, for extrapolating. */
   receivedAt: number
 }
@@ -150,6 +153,7 @@ export function useParty({
       name: state.queueName ?? 'Listening party',
       position: state.positionSeconds,
       isPlaying: state.isPlaying,
+      radioDj: state.radioDj ?? null,
       // The host keeps playing while the snapshot travels and this client
       // loads the stream, so the followers extrapolate from this moment. The
       // snapshot position was taken when the server answered, so subtract the

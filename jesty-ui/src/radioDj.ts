@@ -5,6 +5,8 @@ export interface ActiveDjPlayback {
 export interface PlayRadioDjOptions {
   blobUrl: string
   volume: number
+  /** Start partway through the clip to stay aligned with the party host. */
+  startAtSeconds?: number
   onDone: () => void
 }
 
@@ -95,6 +97,21 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   const element = new Audio(options.blobUrl)
   element.volume = safeVolume
   audio = element
+  const startAt = Math.max(0, options.startAtSeconds ?? 0)
+  if (startAt > 0) {
+    const applyStart = () => {
+      try {
+        element.currentTime = startAt
+      } catch {
+        // Metadata is not ready yet; the listener set below will retry.
+      }
+    }
+    if (typeof element.readyState === 'number' && element.readyState >= 1) {
+      applyStart()
+    } else if (typeof element.addEventListener === 'function') {
+      element.addEventListener('loadedmetadata', applyStart, { once: true })
+    }
+  }
 
   try {
     const Ctx = window.AudioContext

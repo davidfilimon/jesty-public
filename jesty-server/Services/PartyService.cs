@@ -55,6 +55,9 @@ public sealed class PartyService(TimeProvider clock)
     private const int MaxPendingRequests = 50;
     private const int MaxPendingCommands = 30;
     private const int MaxPartyNameLength = 200;
+    private const int MaxRadioDjScriptLength = 1000;
+    private const int MaxRadioDjVoiceLabelLength = 120;
+    private const double MaxRadioDjPositionSeconds = 300;
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromHours(8);
     // Guests poll every half second while a party is open. A guest that stopped
     // polling (the app was closed or crashed, or an old client left without a
@@ -420,6 +423,42 @@ public sealed class PartyService(TimeProvider clock)
                 party.IsPlaying = isPlaying;
             }
 
+            if (update.RadioDjActive == false)
+            {
+                if (party.RadioDj is not null)
+                {
+                    party.RadioDj = null;
+                    party.Revision++;
+                }
+            }
+            else if (update.RadioDjActive == true
+                && update.RadioDj is { } radio
+                && radio.ClipId != Guid.Empty)
+            {
+                var script = (radio.Script ?? string.Empty).Trim();
+                if (script.Length > MaxRadioDjScriptLength)
+                {
+                    script = script[..MaxRadioDjScriptLength];
+                }
+
+                var voiceLabel = (radio.VoiceLabel ?? string.Empty).Trim();
+                if (voiceLabel.Length > MaxRadioDjVoiceLabelLength)
+                {
+                    voiceLabel = voiceLabel[..MaxRadioDjVoiceLabelLength];
+                }
+
+                var radioPosition = double.IsFinite(radio.PositionSeconds)
+                    ? Math.Clamp(radio.PositionSeconds, 0, MaxRadioDjPositionSeconds)
+                    : 0;
+                party.RadioDj = new RadioDjState(
+                    radio.ClipId,
+                    script,
+                    voiceLabel,
+                    radioPosition,
+                    now);
+                party.Revision++;
+            }
+
             // PublishedAt is when this position was true; readers add the elapsed
             // time so a guest joining mid-song starts in the right place.
             party.PublishedAt = now;
@@ -755,6 +794,17 @@ public sealed class PartyService(TimeProvider clock)
             position += Math.Max(0, (now - party.PublishedAt).TotalSeconds);
         }
 
+        var radioDj = party.RadioDj is { } radio
+            ? new PartyRadioDjInfo(
+                radio.ClipId,
+                radio.Script,
+                radio.VoiceLabel,
+                Math.Clamp(
+                    radio.PositionSeconds + Math.Max(0, (now - radio.PublishedAt).TotalSeconds),
+                    0,
+                    MaxRadioDjPositionSeconds))
+            : null;
+
         return new PartyState(
             party.Id,
             party.Code,
@@ -800,7 +850,35 @@ public sealed class PartyService(TimeProvider clock)
                     command.RequestedByUserId,
                     command.RequestedByUsername,
                     command.CreatedAt))
-                .ToArray());
+                .ToArray(),
+            radioDj);
+    }
+
+    /// <summary>
+    /// A Radio DJ clip belongs to the listener who generated it, but members of
+    /// that listener's active party may fetch it so everyone hears the host.
+    /// </summary>
+    public bool ShareActiveParty(Guid firstUserId, Guid secondUserId)
+    {
+        if (firstUserId == secondUserId)
+        {
+            return true;
+        }
+
+        foreach (var party in parties.Values)
+        {
+            lock (party.Gate)
+            {
+                if (!party.Ended
+                    && party.Members.ContainsKey(firstUserId)
+                    && party.Members.ContainsKey(secondUserId))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private string NewCode()
@@ -855,6 +933,7 @@ public sealed class PartyService(TimeProvider clock)
         public string? QueueName { get; set; }
         public double PositionSeconds { get; set; }
         public bool IsPlaying { get; set; }
+        public RadioDjState? RadioDj { get; set; }
         public DateTimeOffset PublishedAt { get; set; } = createdAt;
         public DateTimeOffset UpdatedAt { get; set; } = createdAt;
         public long Revision { get; set; }
@@ -876,6 +955,13 @@ public sealed class PartyService(TimeProvider clock)
         public DateTimeOffset JoinedAt { get; } = joinedAt;
         public DateTimeOffset LastSeenAt { get; set; } = joinedAt;
     }
+
+    private sealed record RadioDjState(
+        Guid ClipId,
+        string Script,
+        string VoiceLabel,
+        double PositionSeconds,
+        DateTimeOffset PublishedAt);
 
     private sealed record Request(
         Guid Id,

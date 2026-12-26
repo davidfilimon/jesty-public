@@ -108,6 +108,7 @@ final class PartyStore: ObservableObject {
         let changed = party?.id != state?.id
         party = state
         guard changed else { return }
+        player?.partyMembershipDidChange(isFollowing: isFollowing)
 
         handledRequests.removeAll()
         handledCommands.removeAll()
@@ -142,13 +143,16 @@ final class PartyStore: ObservableObject {
             ? min(Self.maxLatencyCompensationMs, publishLeadMs) / 1000
             : 0
 
+        let radioDj = player.partyRadioDjSnapshot
         let snapshot = PartyPlaybackUpdate(
             songId: player.isRadio ? nil : player.currentSong?.id,
             queue: player.isRadio ? [] : player.queue.map(\.song.id),
             queueIndex: player.isRadio ? 0 : player.queueIndex,
             queueName: player.isRadio ? "Radio" : nil,
             positionSeconds: player.clock.position + leadSeconds,
-            isPlaying: playing
+            isPlaying: playing,
+            radioDjActive: radioDj != nil,
+            radioDj: radioDj
         )
 
         do {
@@ -427,6 +431,7 @@ final class PartyStore: ObservableObject {
             index: index,
             position: state.positionSeconds,
             isPlaying: state.isPlaying,
+            radioDj: state.radioDj,
             receivedAt: receivedAt
         )
     }

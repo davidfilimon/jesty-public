@@ -389,6 +389,13 @@ export interface PartyRequestInfo {
   createdAt: string
 }
 
+export interface PartyRadioDjInfo {
+  clipId: string
+  script: string
+  voiceLabel: string
+  positionSeconds: number
+}
+
 export interface PartyState {
   id: string
   code: string
@@ -406,6 +413,8 @@ export interface PartyState {
   updatedAt: string
   /** Missing on a server from before shared transport commands existed. */
   commands?: PartyCommandInfo[]
+  /** The host's current Radio DJ clip, when the host is speaking. */
+  radioDj?: PartyRadioDjInfo | null
 }
 
 export interface PartyPlaybackState {
@@ -415,6 +424,8 @@ export interface PartyPlaybackState {
   queueName: string | null
   positionSeconds: number
   isPlaying: boolean
+  radioDjActive?: boolean
+  radioDj?: PartyRadioDjInfo | null
 }
 
 /** The URL the player uses for a ticketed stream. */

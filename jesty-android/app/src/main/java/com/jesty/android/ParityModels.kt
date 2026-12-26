@@ -180,6 +180,22 @@ data class PartyCommandInfo(
 )
 
 @Serializable
+data class PartyRadioDjInfo(
+    val clipId: String = "",
+    val script: String = "",
+    val voiceLabel: String = "",
+    val positionSeconds: Double = 0.0,
+)
+
+@Serializable
+data class PartyRadioDjUpdate(
+    val clipId: String = "",
+    val script: String = "",
+    val voiceLabel: String = "",
+    val positionSeconds: Double = 0.0,
+)
+
+@Serializable
 data class PartyState(
     val id: String,
     val code: String = "",
@@ -196,6 +212,7 @@ data class PartyState(
     val requests: List<PartyRequestInfo> = emptyList(),
     val updatedAt: String = "",
     val commands: List<PartyCommandInfo>? = null,
+    val radioDj: PartyRadioDjInfo? = null,
 )
 
 @Serializable

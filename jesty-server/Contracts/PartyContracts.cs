@@ -34,7 +34,22 @@ public sealed record PartyState(
     bool IsPlaying,
     PartyRequestInfo[] Requests,
     DateTimeOffset UpdatedAt,
-    PartyCommandInfo[] Commands);
+    PartyCommandInfo[] Commands,
+    PartyRadioDjInfo? RadioDj);
+
+/// <summary>The host's current Radio DJ clip, shared with the party.</summary>
+public sealed record PartyRadioDjInfo(
+    Guid ClipId,
+    string Script,
+    string VoiceLabel,
+    double PositionSeconds);
+
+/// <summary>The host's serialized Radio DJ clip while it is speaking.</summary>
+public sealed record PartyRadioDjUpdate(
+    Guid ClipId,
+    string? Script,
+    string? VoiceLabel,
+    double PositionSeconds);
 
 /// <summary>The host publishes this snapshot of its own player.</summary>
 public sealed record PartyPlaybackUpdate(
@@ -43,7 +58,9 @@ public sealed record PartyPlaybackUpdate(
     int? QueueIndex,
     string? QueueName,
     double? PositionSeconds,
-    bool? IsPlaying);
+    bool? IsPlaying,
+    bool? RadioDjActive = null,
+    PartyRadioDjUpdate? RadioDj = null);
 
 /// <summary>
 /// A transport change any member can ask for. The host client applies it, so the

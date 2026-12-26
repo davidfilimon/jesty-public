@@ -1900,12 +1900,21 @@ function LibraryScreen({
   // not pause this one: the party is what keeps the two in sync.
   const partyActiveRef = useRef(false)
   const songsRef = useRef(songs)
+  const currentSongRef = useRef(currentSong)
   const pendingSeekRef = useRef<{ position: number; at: number; playing: boolean } | null>(null)
   // A late WebKit/OS resume can arrive seconds after the wake, once the audio
   // device or the Bluetooth route is back. Until this timestamp, an unsolicited
   // play() is paused again; every deliberate play clears the guard first.
   const playGuardUntilRef = useRef(0)
   const playGuardTimersRef = useRef<number[]>([])
+  // After sleep, the WebView can keep an <audio> element whose stream/ticket or
+  // audio pipeline is dead: play() then runs silently until the source is
+  // reloaded. The next explicit play refreshes the ticket and reloads the deck.
+  const playbackUrlRef = useRef(playbackUrl)
+  const audioNeedsRecoveryRef = useRef(false)
+  const audioRecoveryRef = useRef<Promise<void> | null>(null)
+  const hiddenAtRef = useRef<number | null>(null)
+  const resumePlaybackRef = useRef<() => void>(() => {})
   // A guest that skipped locally keeps the new track until the host confirms it;
   // until then the published state still names the song that was skipped.
   const optimisticSkipRef = useRef<{ fromId: string; at: number } | null>(null)
@@ -2361,10 +2370,8 @@ function LibraryScreen({
         return
       }
 
-      const audio = audioRef.current
-      if (audio?.src) {
-        playGuardUntilRef.current = 0
-        void audio.play().catch(() => undefined)
+      if (audioRef.current?.src) {
+        resumePlaybackRef.current()
       }
     }
 
@@ -2463,6 +2470,7 @@ function LibraryScreen({
   normalizeLoudnessRef.current = playbackSettings.normalizeLoudness
   playbackGainDbRef.current = playbackGainDb
   playbackRevisionRef.current = playbackRevision
+  playbackUrlRef.current = playbackUrl
   queueRef.current = playbackQueue
   queueIndexRef.current = playbackQueueIndex
   const crossfadeSecondsRef = useRef(playbackSettings.crossfadeSeconds)
@@ -2485,10 +2493,29 @@ function LibraryScreen({
     script: string
     voiceLabel: string
     blobUrl: string
+    clipId: string | null
   } | null>(null)
   const activeDjRef = useRef<ActiveDjPlayback | null>(null)
   const activeDjSongIdRef = useRef<string | null>(null)
   const djDuckingRef = useRef(false)
+  // Host: the clip currently spoken, published in the party snapshot so
+  // guests can play the same voice. Guest: the clip id already handled plus
+  // the peer's latest state and the downloaded blob URL to clean up.
+  const partyRadioDjRef = useRef<{
+    clipId: string
+    script: string
+    voiceLabel: string
+    startedAt: number
+  } | null>(null)
+  const guestRadioDjFollowRef = useRef<{
+    clipId: string
+    script: string
+    voiceLabel: string
+    positionSeconds: number
+    receivedAt: number
+  } | null>(null)
+  const guestRadioDjKeyRef = useRef<string | null>(null)
+  const guestRadioDjBlobUrlRef = useRef<string | null>(null)
   const [djBanner, setDjBanner] = useState<{ voiceLabel: string; script: string } | null>(null)
 
   const deckForKey = (key: 'a' | 'b') => (key === 'a' ? deckARef.current : deckBRef.current)
@@ -2508,6 +2535,70 @@ function LibraryScreen({
   }, [])
 
   const clampVolume = (value: number) => Math.min(1, Math.max(0, value))
+
+  const recoverActivePlayback = useCallback(async () => {
+    if (audioRecoveryRef.current) return audioRecoveryRef.current
+    const audio = audioRef.current
+    const url = playbackUrlRef.current
+    if (!audio || !url) return
+    const song = currentSongRef.current
+    const wasRadio = isRadioRef.current
+    const position = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0
+    const run = (async () => {
+      let nextUrl = url
+      if (!wasRadio && song && !url.startsWith('blob:') && !url.startsWith('data:')) {
+        try {
+          const ticket = await withAccessToken((token) => getPlaybackTicket(token, song.id))
+          nextUrl = playbackUrlFor(ticket)
+        } catch {
+          // The existing source may still be buffered; reloading it can revive
+          // a WebView audio pipeline even when the server is unreachable.
+        }
+      }
+      if (audioRef.current !== audio) return
+      playbackUrlRef.current = nextUrl
+      if (!wasRadio) {
+        const key = activeDeckRef.current
+        if (deckLoadedUrlRef.current[key] === url) {
+          deckLoadedUrlRef.current[key] = nextUrl
+        }
+        if (position > 0) {
+          pendingSeekRef.current = { position, at: Date.now(), playing: true }
+        }
+      }
+      resumeEqualizer()
+      audio.src = nextUrl
+      audio.load()
+      if (!volumeFadeRef.current) {
+        audio.volume = djDuckingRef.current
+          ? Math.min(1, Math.max(0, targetVolumeRef.current * RADIO_DJ_DUCK_RATIO))
+          : targetVolumeRef.current
+      }
+      playGuardUntilRef.current = 0
+      await audio.play().catch(() => undefined)
+    })()
+    audioRecoveryRef.current = run
+    try {
+      await run
+    } finally {
+      if (audioRecoveryRef.current === run) audioRecoveryRef.current = null
+    }
+  }, [resumeEqualizer, withAccessToken])
+
+  const resumePlayback = useCallback(() => {
+    const audio = audioRef.current
+    if (!audio || !playbackUrlRef.current) return
+    playGuardUntilRef.current = 0
+    resumeEqualizer()
+    if (audioNeedsRecoveryRef.current) {
+      audioNeedsRecoveryRef.current = false
+      void recoverActivePlayback()
+      return
+    }
+    void audio.play().catch(() => undefined)
+  }, [recoverActivePlayback, resumeEqualizer])
+  resumePlaybackRef.current = resumePlayback
+
   const fadeStepValue = (step: VolumeFadeStep, progress: number) => {
     if (step.curve === 'cosine') {
       // Equal-power fade-out: from * cos(p * pi / 2), generalised to any target.
@@ -3173,13 +3264,11 @@ function LibraryScreen({
     if (!audio || !playbackUrl) return
     if (audio.paused) {
       // The listener asked for playback explicitly, so it wins over any wake guard.
-      playGuardUntilRef.current = 0
-      resumeEqualizer()
-      void audio.play().catch(() => undefined)
+      resumePlayback()
     } else {
       audio.pause()
     }
-  }, [playbackUrl, resumeEqualizer])
+  }, [playbackUrl, resumePlayback])
 
   useEffect(() => {
     const radio = radioRef.current
@@ -3352,13 +3441,16 @@ function LibraryScreen({
     }
   }, [playbackRevision, playbackUrl, currentSong?.id])
 
+  useEffect(() => {
+    if (playbackUrl) audioNeedsRecoveryRef.current = false
+  }, [playbackUrl])
+
   // Keep the newest handlers reachable from the Media Session and native
   // MPRemoteCommandCenter callbacks, which are registered only once.
   const previousTrackRef = useRef(onPlayPrevious)
   const nextTrackRef = useRef(onPlayNext)
   const toggleLikeRef = useRef(onToggleLike)
   const toggleShuffleRef = useRef(onToggleShuffle)
-  const currentSongRef = useRef(currentSong)
   const currentLiked = Boolean(currentSong && !isRadio && likedIds.has(currentSong.id))
   const currentLikedRef = useRef(currentLiked)
   const shuffleEnabledRef = useRef(shuffleEnabled)
@@ -3389,8 +3481,7 @@ function LibraryScreen({
         if (!audio) break
         const shouldPlay = command.action === 'play'
         if (shouldPlay && audio.paused) {
-          playGuardUntilRef.current = 0
-          void audio.play().catch(() => undefined)
+          resumePlayback()
         } else if (!shouldPlay && !audio.paused) {
           audio.pause()
         }
@@ -3447,16 +3538,28 @@ function LibraryScreen({
     tokens,
     withAccessToken,
     songLookup: (songId) => songs.find((song) => song.id === songId),
-    getSnapshot: () => ({
-      songId: isRadio ? null : currentSong?.id ?? null,
-      queue: isRadio ? [] : playbackQueue.map((song) => song.id),
-      queueIndex: isRadio ? 0 : playbackQueueIndex,
-      queueName: isRadio ? 'Radio' : playbackSource,
-      positionSeconds: audioSongRef.current === currentSong?.id
-        ? audioRef.current?.currentTime ?? 0
-        : 0,
-      isPlaying: !isRadio && isPlaying,
-    }),
+    getSnapshot: () => {
+      const radioDj = partyRadioDjRef.current
+      return {
+        songId: isRadio ? null : currentSong?.id ?? null,
+        queue: isRadio ? [] : playbackQueue.map((song) => song.id),
+        queueIndex: isRadio ? 0 : playbackQueueIndex,
+        queueName: isRadio ? 'Radio' : playbackSource,
+        positionSeconds: audioSongRef.current === currentSong?.id
+          ? audioRef.current?.currentTime ?? 0
+          : 0,
+        isPlaying: !isRadio && isPlaying,
+        radioDjActive: Boolean(radioDj),
+        radioDj: radioDj
+          ? {
+            clipId: radioDj.clipId,
+            script: radioDj.script,
+            voiceLabel: radioDj.voiceLabel,
+            positionSeconds: Math.max(0, (Date.now() - radioDj.startedAt) / 1000),
+          }
+          : null,
+      }
+    },
     onFollow: (follow) => {
       // A guest that skipped locally already moved on; ignore the host's stale
       // state for a moment so the track does not snap back before it lands.
@@ -3467,6 +3570,13 @@ function LibraryScreen({
         return
       }
       optimisticSkipRef.current = null
+      guestRadioDjFollowRef.current = follow.radioDj
+        ? { ...follow.radioDj, receivedAt: follow.receivedAt }
+        : null
+      if (!follow.radioDj && guestRadioDjKeyRef.current) {
+        guestRadioDjKeyRef.current = null
+        stopActiveDj(true)
+      }
       const audio = audioRef.current
       if (currentSongRef.current?.id !== follow.song.id) {
         pendingSeekRef.current = {
@@ -3492,8 +3602,7 @@ function LibraryScreen({
         if (follow.isPlaying && audio.paused && !audio.ended) {
           // A blocked autoplay needs no message: the play button already shows
           // that the guest is paused.
-          playGuardUntilRef.current = 0
-          void audio.play().catch(() => undefined)
+          resumePlayback()
         } else if (!follow.isPlaying && !audio.paused) {
           audio.pause()
         }
@@ -3507,6 +3616,7 @@ function LibraryScreen({
         || playbackSource !== follow.name) {
         onSyncQueue(follow.queue, follow.index, follow.name)
       }
+      syncPartyRadioDj()
     },
     onApplyRequest: (song, mode) => {
       if (!currentSong || playbackQueue.length === 0) return false
@@ -3791,6 +3901,11 @@ function LibraryScreen({
   }
 
   function stopActiveDj(restoreVolume: boolean) {
+    partyRadioDjRef.current = null
+    if (guestRadioDjBlobUrlRef.current) {
+      URL.revokeObjectURL(guestRadioDjBlobUrlRef.current)
+      guestRadioDjBlobUrlRef.current = null
+    }
     const wasDucking = djDuckingRef.current
     djDuckingRef.current = false
     activeDjSongIdRef.current = null
@@ -3802,6 +3917,77 @@ function LibraryScreen({
       const deck = activeDeck()
       if (deck) restoreDeckVolume(deck, 500)
     }
+  }
+
+  /// Plays the host's shared Radio DJ clip for a party guest. The guest's own
+  /// Radio DJ preference is respected: turning it off keeps the party music only.
+  function syncPartyRadioDj() {
+    if (!partyFollowing) return
+    const current = guestRadioDjFollowRef.current
+    if (!radioDjEnabledRef.current || !current) {
+      if (guestRadioDjKeyRef.current) {
+        guestRadioDjKeyRef.current = null
+        stopActiveDj(true)
+      }
+      return
+    }
+    if (guestRadioDjKeyRef.current === current.clipId) return
+    const playbackKey = current.clipId
+    guestRadioDjKeyRef.current = playbackKey
+    stopActiveDj(true)
+    void withAccessToken((accessToken) =>
+      fetchRadioDjClipUrl(accessToken, `/api/radio-dj/clips/${encodeURIComponent(playbackKey)}`),
+    )
+      .then((blobUrl) => {
+        if (!blobUrl) {
+          if (guestRadioDjKeyRef.current === playbackKey) guestRadioDjKeyRef.current = null
+          return
+        }
+        if (!radioDjEnabledRef.current || guestRadioDjKeyRef.current !== playbackKey) {
+          URL.revokeObjectURL(blobUrl)
+          return
+        }
+        const audio = activeDeck()
+        if (!audio) {
+          URL.revokeObjectURL(blobUrl)
+          guestRadioDjKeyRef.current = null
+          return
+        }
+        guestRadioDjBlobUrlRef.current = blobUrl
+        djDuckingRef.current = true
+        activeDjSongIdRef.current = currentSongRef.current?.id ?? null
+        const duckedVolume = clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
+        if (!volumeFadeRef.current) {
+          startVolumeFade(
+            [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine' }],
+            180,
+          )
+        }
+        setDjBanner({ voiceLabel: current.voiceLabel, script: current.script })
+        const startAt = Math.max(0, current.positionSeconds + (Date.now() - current.receivedAt) / 1000)
+        const playback = playRadioDjClip({
+          blobUrl,
+          volume: radioDjHostVolume(volumeRef.current, playbackGainDbRef.current),
+          startAtSeconds: startAt,
+          onDone: () => {
+            if (activeDjRef.current !== playback) return
+            activeDjRef.current = null
+            activeDjSongIdRef.current = null
+            djDuckingRef.current = false
+            setDjBanner(null)
+            if (guestRadioDjBlobUrlRef.current === blobUrl) {
+              URL.revokeObjectURL(blobUrl)
+              guestRadioDjBlobUrlRef.current = null
+            }
+            const deck = activeDeck()
+            if (deck) restoreDeckVolume(deck, 1100)
+          },
+        })
+        activeDjRef.current = playback
+      })
+      .catch(() => {
+        if (guestRadioDjKeyRef.current === playbackKey) guestRadioDjKeyRef.current = null
+      })
   }
 
   function maybePrefetchRadioDj(
@@ -3865,6 +4051,7 @@ function LibraryScreen({
           script: intro.script,
           voiceLabel: intro.voiceLabel,
           blobUrl,
+          clipId: intro.clipId ?? null,
         }
         djPrefetchRetryKeyRef.current = ''
       })
@@ -3899,12 +4086,21 @@ function LibraryScreen({
       )
     }
     setDjBanner({ voiceLabel: prepared.voiceLabel, script: prepared.script })
+    partyRadioDjRef.current = prepared.clipId
+      ? {
+        clipId: prepared.clipId,
+        script: prepared.script,
+        voiceLabel: prepared.voiceLabel,
+        startedAt: Date.now(),
+      }
+      : null
 
     const playback = playRadioDjClip({
       blobUrl: prepared.blobUrl,
       volume: radioDjHostVolume(volumeRef.current, gainDb),
       onDone: () => {
         URL.revokeObjectURL(prepared.blobUrl)
+        if (partyRadioDjRef.current?.clipId === prepared.clipId) partyRadioDjRef.current = null
         if (activeDjRef.current !== playback) return
         activeDjRef.current = null
         activeDjSongIdRef.current = null
@@ -4052,8 +4248,12 @@ function LibraryScreen({
     if (audio !== activeDeck()) return
     // Starting playback is the point where the next crossfade may be scheduled;
     // before this the track is still buffering and its duration may be unknown.
+    audioNeedsRecoveryRef.current = false
     if (audioSongRef.current) {
       maybeSpeakRadioDj(audio, audioSongRef.current)
+    }
+    if (partyFollowingRef.current) {
+      syncPartyRadioDj()
     }
     if (!volumeFadeRef.current) {
       audio.volume = djDuckingRef.current
@@ -4320,11 +4520,15 @@ function LibraryScreen({
       const audio = audioRef.current
       if (!audio) return
       if (action === 'sleep') {
+        audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
         if (!audio.paused) audio.pause()
         return
       }
       if (action === 'wake') {
         // The device stack can resume the element once it is back; keep it still.
+        // The stream/decoder may also be dead, so the next explicit play reloads
+        // it with a fresh ticket instead of running silently.
+        audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
         audio.pause()
         armGuard()
         return
@@ -4333,14 +4537,27 @@ function LibraryScreen({
         // Only the display woke (the machine stayed awake). If the player was
         // paused, a late resume must not start it; if it was playing, the music
         // continues and the guard would break that.
+        audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
         armGuard()
       }
     }
 
-    // Coming back to a hidden tab can also trigger a late resume in WebKit.
+    // Coming back to a hidden tab can also trigger a late resume in WebKit, and
+    // a long hidden stretch (sleep without desktop power events) can leave the
+    // stream ticket expired; the next play reloads it.
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && audioRef.current?.paused) {
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now()
+        return
+      }
+      if (document.visibilityState !== 'visible') return
+      const hiddenFor = hiddenAtRef.current === null ? 0 : Date.now() - hiddenAtRef.current
+      hiddenAtRef.current = null
+      if (audioRef.current?.paused) {
         armGuard()
+        if (hiddenFor >= 10_000 && playbackUrlRef.current) {
+          audioNeedsRecoveryRef.current = true
+        }
       }
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -4372,7 +4589,7 @@ function LibraryScreen({
           partyTransportRef.current({ action: 'play' })
           return
         }
-        void audioRef.current?.play()
+        resumePlaybackRef.current()
       }),
       pause: () => once('pause', () => {
         if (partyFollowingRef.current) {
@@ -4564,6 +4781,8 @@ function LibraryScreen({
 
   useEffect(() => {
     if (!playbackSettings.radioDjEnabled) {
+      guestRadioDjKeyRef.current = null
+      guestRadioDjFollowRef.current = null
       stopActiveDj(true)
       clearPreparedDj()
       djPrefetchKeyRef.current = ''
@@ -4572,6 +4791,14 @@ function LibraryScreen({
       djEligibleTransitionRef.current = null
     }
   }, [playbackSettings.radioDjEnabled])
+
+  useEffect(() => {
+    guestRadioDjFollowRef.current = null
+    if (guestRadioDjKeyRef.current || partyFollowing) {
+      guestRadioDjKeyRef.current = null
+      stopActiveDj(true)
+    }
+  }, [partyFollowing])
 
   useEffect(() => {
     const nextId = currentSong?.id ?? null
@@ -5027,8 +5254,7 @@ function LibraryScreen({
           partyTransport({ action: 'play' })
           return
         }
-        playGuardUntilRef.current = 0
-        void audioRef.current?.play().catch(() => undefined)
+        resumePlayback()
       },
       pause: () => {
         if (partyFollowing) {

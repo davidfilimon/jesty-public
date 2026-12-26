@@ -133,8 +133,9 @@ export function createEqualizerGraph(): DesktopEqualizerGraph | null {
     if (!context || disposed) return
     if (context.state === 'running') {
       connectWanted()
-    } else if (context.state === 'suspended' && connectedCount > 0) {
-      // Something outside the app suspended the context; try to keep the
+    } else if (context.state !== 'closed' && connectedCount > 0) {
+      // Something outside the app suspended the context (WebKit also uses its
+      // non-standard "interrupted" state after sleep); try to keep the
       // already-routed audio alive.
       try {
         void context.resume().catch(() => undefined)

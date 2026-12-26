@@ -434,7 +434,10 @@ flowchart TB
   the shared queue. Every client shall prefetch the party queue like any other queue, as host
   or as guest. A follower shall extrapolate the host's position from the moment the snapshot
   arrived, use it when the stream opens, and correct drift above about a second on every poll,
-  so a slow load no longer leaves a guest behind the party.
+  so a slow load no longer leaves a guest behind the party. When the host's Radio DJ is
+  speaking, the host's active clip and elapsed position shall be published in the party state;
+  guests with Radio DJ enabled shall play the same clip in sync, while guests with Radio DJ off
+  shall hear only the music.
 
 **Search, filters and navigation**
 - **FR-SEARCH-01** Library search shall filter the loaded library instantly as the listener

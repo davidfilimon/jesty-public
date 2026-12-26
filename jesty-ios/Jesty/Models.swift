@@ -676,8 +676,30 @@ struct ArtistSearchResult: Codable, Identifiable, Hashable {
     let songCount: Int
     let coverSongId: UUID?
     let pictureUrl: String?
+    let popularity: Int?
 
     var id: String { name }
+}
+
+extension Int {
+    /// Deezer popularity and fan counts: 912K instead of an exact rank.
+    var compactCount: String {
+        let value = Swift.max(0, self)
+        if value < 1_000 { return "\(value)" }
+        let units: [(Int, String)] = [
+            (1_000_000_000, "B"),
+            (1_000_000, "M"),
+            (1_000, "K"),
+        ]
+        for (threshold, suffix) in units where value >= threshold {
+            let scaled = Double(value) / Double(threshold)
+            let digits = scaled >= 10 ? 0 : 1
+            let formatted = String(format: digits == 0 ? "%.0f" : "%.1f", scaled)
+            let trimmed = formatted.hasSuffix(".0") ? String(formatted.dropLast(2)) : formatted
+            return "\(trimmed)\(suffix)"
+        }
+        return "\(value)"
+    }
 }
 
 struct FavoriteArtist: Codable, Hashable {

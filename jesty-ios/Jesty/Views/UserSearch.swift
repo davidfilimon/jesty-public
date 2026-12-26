@@ -68,16 +68,22 @@ final class UserSearchModel: ObservableObject {
     private static func localArtistMatches(query: String, songs: [Song]) -> [ArtistSearchResult] {
         let needle = fold(query)
         guard needle.count >= 2 else { return [] }
-        var grouped: [String: (name: String, count: Int, coverId: UUID?)] = [:]
+        var grouped: [String: (name: String, count: Int, coverId: UUID?, popularity: Int)] = [:]
         for song in songs {
             let lead = ArtistMatching.primary(song.artist)
             guard !lead.isEmpty else { continue }
             let key = fold(lead)
             guard key.contains(needle) else { continue }
+            let popularity = max(0, song.externalPopularity ?? 0)
             if let existing = grouped[key] {
-                grouped[key] = (existing.name, existing.count + 1, existing.coverId ?? song.id)
+                grouped[key] = (
+                    existing.name,
+                    existing.count + 1,
+                    existing.coverId ?? song.id,
+                    existing.popularity + popularity
+                )
             } else {
-                grouped[key] = (lead, 1, song.id)
+                grouped[key] = (lead, 1, song.id, popularity)
             }
         }
         return grouped
@@ -86,6 +92,9 @@ final class UserSearchModel: ObservableObject {
                 let rankR = rhs.key == needle ? 0 : (rhs.key.hasPrefix(needle) ? 1 : 2)
                 if rankL != rankR { return rankL < rankR }
                 if lhs.value.count != rhs.value.count { return lhs.value.count > rhs.value.count }
+                if lhs.value.popularity != rhs.value.popularity {
+                    return lhs.value.popularity > rhs.value.popularity
+                }
                 return lhs.value.name.localizedCaseInsensitiveCompare(rhs.value.name) == .orderedAscending
             }
             .prefix(8)
@@ -94,7 +103,8 @@ final class UserSearchModel: ObservableObject {
                     name: $0.value.name,
                     songCount: $0.value.count,
                     coverSongId: $0.value.coverId,
-                    pictureUrl: nil
+                    pictureUrl: nil,
+                    popularity: $0.value.popularity
                 )
             }
     }
@@ -180,7 +190,7 @@ struct ArtistSearchSection: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(Theme.text)
                                 .lineLimit(1)
-                            Text("Artist · \(artist.songCount) \(artist.songCount == 1 ? "song" : "songs")")
+                            Text("Artist · \(artist.songCount) \(artist.songCount == 1 ? "song" : "songs")\((artist.popularity ?? 0) > 0 ? " · \((artist.popularity ?? 0).compactCount)" : "")")
                                 .font(.caption)
                                 .foregroundStyle(Theme.secondary)
                         }

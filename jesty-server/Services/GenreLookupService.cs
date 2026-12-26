@@ -29,6 +29,8 @@ public sealed class GenreLookupService(
     private static readonly TimeSpan FinishedDisplayWindow = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan CoverMissLifetime = TimeSpan.FromHours(6);
     private const int MatchLimit = 40;
+    /// <summary>Recent tracks may still be climbing Deezer's chart, so their rank is refreshed.</summary>
+    private const int PopularityRefreshWindowDays = 180;
 
     private readonly object _gate = new();
     private readonly ConcurrentDictionary<Guid, Lazy<Task<string?>>> coverLookups = new();
@@ -172,10 +174,15 @@ public sealed class GenreLookupService(
                 // Deezer's rank rides along with the same search, so existing
                 // libraries get a one-time popularity backfill without an extra
                 // request once their metadata has already been resolved.
+                var popularityStale = song.PopularityLookupAt is null
+                    || (lookupCutoff is { } popularityCutoff
+                        && song.PopularityLookupAt < popularityCutoff);
+                // A song with no rank is retried forever; a known rank is only
+                // refreshed while the track is recent, so future hits can climb.
                 var popularityDue = song.ExternalPopularity is null
-                    && (song.PopularityLookupAt is null
-                        || (lookupCutoff is { } popularityCutoff
-                            && song.PopularityLookupAt < popularityCutoff));
+                    ? popularityStale
+                    : popularityStale
+                        && song.IndexedAt >= DateTimeOffset.UtcNow.AddDays(-PopularityRefreshWindowDays);
                 // Opening every file is the expensive part, so it only happens when
                 // Deezer was not asked recently about this song.
                 var coverMissing = lookupDue

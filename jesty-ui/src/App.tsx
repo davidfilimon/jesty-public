@@ -172,6 +172,7 @@ import {
 } from './nativeMedia'
 import { useMiniPlayerHost } from './miniPlayerHost'
 import { PartyDialog } from './PartyDialog'
+import { formatCompactPopularity } from './popularity'
 import { useParty } from './useParty'
 import { useOfflineDownloads } from './offlineDownloads'
 import { useDismissableMenus } from './menus'
@@ -2150,16 +2151,25 @@ function LibraryScreen({
         const existing = grouped.get(key)
         if (existing) {
           existing.songCount += 1
+          existing.popularity = (existing.popularity ?? 0) + Math.max(0, song.externalPopularity ?? 0)
           if (!existing.coverSongId && song.id) existing.coverSongId = song.id
         } else {
-          grouped.set(key, { name: lead, songCount: 1, coverSongId: song.id })
+          grouped.set(key, {
+            name: lead,
+            songCount: 1,
+            coverSongId: song.id,
+            popularity: Math.max(0, song.externalPopularity ?? 0),
+          })
         }
       }
       return [...grouped.entries()]
         .sort(([keyA, a], [keyB, b]) => {
           const rankA = keyA === normalized ? 0 : keyA.startsWith(normalized) ? 1 : 2
           const rankB = keyB === normalized ? 0 : keyB.startsWith(normalized) ? 1 : 2
-          return rankA - rankB || b.songCount - a.songCount || a.name.localeCompare(b.name)
+          return rankA - rankB
+            || b.songCount - a.songCount
+            || (b.popularity ?? 0) - (a.popularity ?? 0)
+            || a.name.localeCompare(b.name)
         })
         .slice(0, 8)
         .map(([, entry]) => entry)
@@ -3035,12 +3045,14 @@ function LibraryScreen({
     setPagedLoading(true)
     setPagedError('')
     try {
+      const searching = deferredQuery.trim().length > 0
+      const usePopularity = searching && sortField === 'title' && sortDirection === 'asc'
       const result = await withAccessToken((accessToken) => getSongsPage(accessToken, {
         page: targetPage,
         pageSize: 60,
         q: deferredQuery,
-        sort: sortField,
-        direction: sortDirection,
+        sort: usePopularity ? 'popularity' : sortField,
+        direction: usePopularity ? 'desc' : sortDirection,
       }))
       if (pagedRequestSeq.current !== seq) return
       pagedPageRef.current = result.page
@@ -3143,7 +3155,8 @@ function LibraryScreen({
       .filter((item) => item.score > 0)
       .sort((left, right) => left.score !== right.score
         ? right.score - left.score
-        : compareBySort(left.song, right.song))
+        : (right.song.externalPopularity ?? -1) - (left.song.externalPopularity ?? -1)
+          || compareBySort(left.song, right.song))
       .map((item) => item.song)
   }, [
     orderedCollectionSongs,
@@ -3165,7 +3178,9 @@ function LibraryScreen({
         score: scoreSongSearch(songSearchIndex.get(song.id) ?? searchRecordFor(song), searchQuery),
       }))
       .filter((item) => item.score > 0)
-      .sort((left, right) => right.score - left.score || compareSongs(left.song, right.song))
+      .sort((left, right) => right.score - left.score
+        || (right.song.externalPopularity ?? -1) - (left.song.externalPopularity ?? -1)
+        || compareSongs(left.song, right.song))
       .map((item) => item.song)
   }, [
     deferredAddSongQuery,
@@ -5716,8 +5731,16 @@ function LibraryScreen({
                         </span>
                         <span className="search-account__text">
                           <span className="search-account__name">{artist.name}</span>
-                          <span className="search-account__meta">
+                          <span
+                            className="search-account__meta"
+                            title={formatCompactPopularity(artist.popularity)
+                              ? 'Combined Deezer track popularity'
+                              : undefined}
+                          >
                             Artist · {artist.songCount} {artist.songCount === 1 ? 'song' : 'songs'}
+                            {formatCompactPopularity(artist.popularity)
+                              ? ` · ${formatCompactPopularity(artist.popularity)}`
+                              : ''}
                           </span>
                         </span>
                       </button>
@@ -6095,8 +6118,16 @@ function LibraryScreen({
                             </span>
                             <span className="search-account__text">
                               <span className="search-account__name">{artist.name}</span>
-                              <span className="search-account__meta">
+                              <span
+                                className="search-account__meta"
+                                title={formatCompactPopularity(artist.popularity)
+                                  ? 'Combined Deezer track popularity'
+                                  : undefined}
+                              >
                                 Artist · {artist.songCount} {artist.songCount === 1 ? 'song' : 'songs'}
+                                {formatCompactPopularity(artist.popularity)
+                                  ? ` · ${formatCompactPopularity(artist.popularity)}`
+                                  : ''}
                               </span>
                             </span>
                           </button>
@@ -6124,6 +6155,9 @@ function LibraryScreen({
                               <span>
                                 {song.artist || 'Unknown artist'}
                                 {song.album ? ` · ${song.album}` : ''}
+                                {formatCompactPopularity(song.externalPopularity)
+                                  ? ` · ${formatCompactPopularity(song.externalPopularity)}`
+                                  : ''}
                               </span>
                             </span>
                             <Icon name="play" size={14} />
@@ -6692,6 +6726,14 @@ function LibraryScreen({
                               )
                               : <span key={creditIndex}>{part.text}</span>))}
                           {byline.slice((song.artist || 'Unknown artist').length)}
+                          {formatCompactPopularity(song.externalPopularity) && (
+                            <span
+                              className="song-popularity"
+                              title={`Deezer popularity rank ${(song.externalPopularity ?? 0).toLocaleString()}`}
+                            >
+                              {' · '}{formatCompactPopularity(song.externalPopularity)}
+                            </span>
+                          )}
                         </span>
                         {song.album && (
                           <button

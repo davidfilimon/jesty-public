@@ -1036,6 +1036,8 @@ export interface ArtistSearchResult {
   songCount: number
   coverSongId: string | null
   pictureUrl?: string | null
+  /** Sum of the local tracks' Deezer popularity ranks. */
+  popularity?: number
 }
 
 export function searchArtists(
@@ -1485,7 +1487,7 @@ export interface SongsQuery {
   page?: number
   pageSize?: number
   q?: string
-  sort?: 'title' | 'album' | 'added' | 'artist'
+  sort?: 'title' | 'album' | 'added' | 'artist' | 'popularity'
   direction?: 'asc' | 'desc'
   artist?: string
   album?: string

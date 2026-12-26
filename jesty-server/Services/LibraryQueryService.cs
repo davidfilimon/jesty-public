@@ -23,7 +23,8 @@ public sealed record ArtistSearchResult(
     string Name,
     int SongCount,
     Guid? CoverSongId,
-    string? PictureUrl = null);
+    string? PictureUrl = null,
+    long Popularity = 0);
 
 public sealed record LibrarySongsQuery(
     string? Search = null,
@@ -129,10 +130,16 @@ public sealed class LibraryQueryService
             .Where(song =>
                 song.Artist != null
                 && MusicDbContext.Unaccent(song.Artist).ToLower().Contains(normalized))
-            .Select(song => new { song.Id, song.Artist, song.CoverSourceUrl })
+            .Select(song => new
+            {
+                song.Id,
+                song.Artist,
+                song.CoverSourceUrl,
+                song.ExternalPopularity
+            })
             .ToListAsync(cancellationToken);
 
-        var grouped = new Dictionary<string, (string Name, int Count, Guid? CoverSongId, bool HasArt)>(
+        var grouped = new Dictionary<string, (string Name, int Count, Guid? CoverSongId, bool HasArt, long Popularity)>(
             StringComparer.Ordinal);
         foreach (var row in rows)
         {
@@ -149,6 +156,7 @@ public sealed class LibraryQueryService
             }
 
             var hasArt = !string.IsNullOrWhiteSpace(row.CoverSourceUrl);
+            var popularity = Math.Max(0, row.ExternalPopularity ?? 0);
             if (grouped.TryGetValue(key, out var existing))
             {
                 var coverId = existing.HasArt ? existing.CoverSongId : (hasArt ? row.Id : existing.CoverSongId);
@@ -156,11 +164,12 @@ public sealed class LibraryQueryService
                     existing.Name,
                     existing.Count + 1,
                     coverId,
-                    existing.HasArt || hasArt);
+                    existing.HasArt || hasArt,
+                    existing.Popularity + popularity);
             }
             else
             {
-                grouped[key] = (lead, 1, row.Id, hasArt);
+                grouped[key] = (lead, 1, row.Id, hasArt, popularity);
             }
         }
 
@@ -168,12 +177,14 @@ public sealed class LibraryQueryService
             .OrderBy(pair =>
                 pair.Key == normalized ? 0 : pair.Key.StartsWith(normalized, StringComparison.Ordinal) ? 1 : 2)
             .ThenByDescending(pair => pair.Value.Count)
+            .ThenByDescending(pair => pair.Value.Popularity)
             .ThenBy(pair => pair.Value.Name, StringComparer.OrdinalIgnoreCase)
             .Take(maxResults)
             .Select(pair => new ArtistSearchResult(
                 pair.Value.Name,
                 pair.Value.Count,
-                pair.Value.CoverSongId))
+                pair.Value.CoverSongId,
+                Popularity: pair.Value.Popularity))
             .ToArray();
     }
 
@@ -356,6 +367,13 @@ public sealed class LibraryQueryService
                     .ThenByDescending(song => song.Title)
                     .ThenByDescending(song => song.Id)
                 : source.OrderBy(song => song.Artist ?? "")
+                    .ThenBy(song => song.Title)
+                    .ThenBy(song => song.Id),
+            "popularity" => descending
+                ? source.OrderByDescending(song => song.ExternalPopularity ?? -1)
+                    .ThenByDescending(song => song.Title)
+                    .ThenByDescending(song => song.Id)
+                : source.OrderBy(song => song.ExternalPopularity ?? -1)
                     .ThenBy(song => song.Title)
                     .ThenBy(song => song.Id),
             _ => descending

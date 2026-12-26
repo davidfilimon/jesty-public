@@ -117,6 +117,36 @@ fun formatDuration(seconds: Double): String {
     return "%d:%02d".format(total / 60, total % 60)
 }
 
+/// Deezer popularity and fan counts: 912K instead of an exact rank.
+fun formatCompactCount(value: Long): String {
+    val amount = maxOf(0L, value)
+    if (amount < 1_000) return amount.toString()
+    val units = listOf(
+        1_000_000_000L to "B",
+        1_000_000L to "M",
+        1_000L to "K",
+    )
+    for ((threshold, suffix) in units) {
+        if (amount >= threshold) {
+            val scaled = amount.toDouble() / threshold
+            val digits = if (scaled >= 10) 0 else 1
+            val text = String.format(
+                java.util.Locale.US,
+                if (digits == 0) "%.0f" else "%.1f",
+                scaled,
+            ).removeSuffix(".0")
+            return "$text$suffix"
+        }
+    }
+    return amount.toString()
+}
+
+fun Int?.compactPopularity(): String? =
+    this?.takeIf { it > 0 }?.let { formatCompactCount(it.toLong()) }
+
+fun Long.compactPopularity(): String? =
+    takeIf { it > 0 }?.let { formatCompactCount(it) }
+
 fun RadioStation.metaLine(): String {
     val parts = mutableListOf<String>()
     if (!country.isNullOrBlank()) parts.add(country)
@@ -485,6 +515,14 @@ fun SongRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        song.externalPopularity.compactPopularity()?.let { popularity ->
+            Text(
+                text = popularity,
+                color = JestyColors.Muted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
         }
         if (rating > 0) {
             Text("★".repeat(rating), color = JestyColors.Star, fontSize = 11.sp)

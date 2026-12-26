@@ -132,6 +132,11 @@ struct LibraryView: View {
                 .filter { $0.score > 0 }
                 .sorted { left, right in
                     if left.score != right.score { return left.score > right.score }
+                    let leftPopularity = left.entry.song.externalPopularity ?? -1
+                    let rightPopularity = right.entry.song.externalPopularity ?? -1
+                    if leftPopularity != rightPopularity {
+                        return leftPopularity > rightPopularity
+                    }
                     return left.entry.song.title.localizedCaseInsensitiveCompare(right.entry.song.title) == .orderedAscending
                 }
                 .prefix(searchLimit)
@@ -265,13 +270,14 @@ struct LibraryView: View {
                 defer { pagedLoading = false }
                 do {
                     let result = try await session.authorized { api, token in
-                        try await api.songsPage(
+                        let usePopularity = !query.isEmpty && sortField == .title && sortAscending
+                        return try await api.songsPage(
                             token: token,
                             page: 1,
                             pageSize: 60,
                             query: query,
-                            sort: sortField.apiKey,
-                            direction: sortAscending ? "asc" : "desc",
+                            sort: usePopularity ? "popularity" : sortField.apiKey,
+                            direction: usePopularity ? "desc" : (sortAscending ? "asc" : "desc"),
                             likedOnly: showLikedOnly
                         )
                     }
@@ -702,14 +708,15 @@ struct LibraryView: View {
         pagedLoading = true
         defer { pagedLoading = false }
         do {
+            let usePopularity = !query.isEmpty && field == .title && ascending
             let next = try await session.authorized { api, token in
-                try await api.songsPage(
+                return try await api.songsPage(
                     token: token,
                     page: pagedPage + 1,
                     pageSize: 60,
                     query: query,
-                    sort: field.apiKey,
-                    direction: ascending ? "asc" : "desc",
+                    sort: usePopularity ? "popularity" : field.apiKey,
+                    direction: usePopularity ? "desc" : (ascending ? "asc" : "desc"),
                     likedOnly: likedOnly
                 )
             }

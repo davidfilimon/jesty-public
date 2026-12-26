@@ -958,11 +958,16 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         artist: String? = null,
         album: String? = null,
     ): PagedSongs {
+        val usePopularity = query.isNotBlank() &&
+            sort.equals("title", ignoreCase = true) &&
+            direction.equals("asc", ignoreCase = true)
+        val effectiveSort = if (usePopularity) "popularity" else sort
+        val effectiveDirection = if (usePopularity) "desc" else direction
         val params = mutableListOf(
             "page=$page",
             "pageSize=$pageSize",
-            "sort=${Uri.encode(sort)}",
-            "direction=${Uri.encode(direction)}",
+            "sort=${Uri.encode(effectiveSort)}",
+            "direction=${Uri.encode(effectiveDirection)}",
         )
         if (query.isNotBlank()) params.add("q=${Uri.encode(query.trim())}")
         if (!artist.isNullOrBlank()) params.add("artist=${Uri.encode(artist.trim())}")
@@ -1541,32 +1546,43 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private fun searchArtistsLocally(query: String, limit: Int): List<ArtistSearchResult> {
         val needle = normalizeSearchText(query)
         if (needle.length < 2) return emptyList()
-        val grouped = linkedMapOf<String, Triple<String, Int, String?>>()
+        val grouped = linkedMapOf<String, ArtistSearchResult>()
         for (song in songs) {
             val lead = primaryArtistName(song.artist)
             if (lead.isEmpty()) continue
             val key = normalizeSearchText(lead)
             if (!key.contains(needle)) continue
+            val popularity = maxOf(0, song.externalPopularity ?: 0).toLong()
             val existing = grouped[key]
             grouped[key] = if (existing != null) {
-                Triple(existing.first, existing.second + 1, existing.third ?: song.id)
+                existing.copy(
+                    songCount = existing.songCount + 1,
+                    coverSongId = existing.coverSongId ?: song.id,
+                    popularity = existing.popularity + popularity,
+                )
             } else {
-                Triple(lead, 1, song.id)
+                ArtistSearchResult(
+                    name = lead,
+                    songCount = 1,
+                    coverSongId = song.id,
+                    popularity = popularity,
+                )
             }
         }
         return grouped.entries
             .sortedWith(
-                compareBy<Map.Entry<String, Triple<String, Int, String?>>> {
+                compareBy<Map.Entry<String, ArtistSearchResult>> {
                     when {
                         it.key == needle -> 0
                         it.key.startsWith(needle) -> 1
                         else -> 2
                     }
-                }.thenByDescending { it.value.second }
-                    .thenBy { it.value.first.lowercase() },
+                }.thenByDescending { it.value.songCount }
+                    .thenByDescending { it.value.popularity }
+                    .thenBy { it.value.name.lowercase() },
             )
             .take(limit)
-            .map { ArtistSearchResult(it.value.first, it.value.second, it.value.third) }
+            .map { it.value }
     }
 
     suspend fun fetchMessagePlaylist(messageId: String): PlaylistDetails =

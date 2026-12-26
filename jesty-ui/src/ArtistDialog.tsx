@@ -3,6 +3,7 @@ import { getArtist, blockArtist, getBlockedArtists, unblockArtist, type ArtistPr
 import { CoverArt } from './CoverArt'
 import { Icon } from './Icon'
 import { artistNames, primaryArtist } from './artists'
+import { formatCompactPopularity } from './popularity'
 
 function albumKey(value: string): string {
   return value
@@ -154,6 +155,11 @@ export function ArtistDialog({
       .map(({ song }) => song)
   }, [artist, songs])
 
+  const localPopularity = useMemo(
+    () => localSongs.reduce((sum, song) => sum + Math.max(0, song.externalPopularity ?? 0), 0),
+    [localSongs],
+  )
+
   const localAlbums = useMemo(() => {
     const groups = new Map<string, LocalAlbum>()
     for (const song of localSongs) {
@@ -245,13 +251,16 @@ export function ArtistDialog({
                 {localSongs.length} {localSongs.length === 1 ? 'song' : 'songs'} in your library
                 {' · '}
                 {localAlbums.length} {localAlbums.length === 1 ? 'album' : 'albums'}
+                {formatCompactPopularity(localPopularity)
+                  ? ` · ${formatCompactPopularity(localPopularity)} popularity`
+                  : ''}
               </p>
               {loading && <p className="artist-dialog__note" role="status">Looking up the artist…</p>}
               {!loading && profile && profile.albums.length > 0 && (
                 <p className="artist-dialog__note">
                   {profile.albums.length} releases on Deezer
                   {typeof profile.fans === 'number'
-                    ? ` · ${profile.fans.toLocaleString()} fans`
+                    ? ` · ${formatCompactPopularity(profile.fans) ?? profile.fans.toLocaleString()} fans`
                     : ''}
                 </p>
               )}
@@ -411,7 +420,17 @@ export function ArtistDialog({
                       <strong title={song.title}>{song.title}</strong>
                       <small>{songSubtitle(song)}</small>
                     </span>
-                    <span className="artist-song__time">{formatDuration(song.durationSeconds)}</span>
+                    <span
+                      className="artist-song__time"
+                      title={formatCompactPopularity(song.externalPopularity)
+                        ? `Deezer popularity rank ${(song.externalPopularity ?? 0).toLocaleString()}`
+                        : undefined}
+                    >
+                      {formatCompactPopularity(song.externalPopularity)
+                        ? `${formatCompactPopularity(song.externalPopularity)} · `
+                        : ''}
+                      {formatDuration(song.durationSeconds)}
+                    </span>
                   </button>
                 </li>
               ))}

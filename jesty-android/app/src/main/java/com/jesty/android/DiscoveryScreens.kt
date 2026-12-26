@@ -585,7 +585,7 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                             Text(it, color = JestyColors.Muted, fontSize = 11.sp)
                         }
                         profile?.fans?.takeIf { it > 0 }?.let {
-                            Text("${String.format(Locale.US, "%,d", it)} fans on Deezer", color = JestyColors.Secondary, fontSize = 11.sp)
+                            Text("${formatCompactCount(it.toLong())} fans on Deezer", color = JestyColors.Secondary, fontSize = 11.sp)
                         }
                         profile?.deezerUrl?.takeIf { isWebUrl(it) }?.let { url ->
                             Text(
@@ -1338,7 +1338,11 @@ fun AddSongsDialog(
                         val score = scoreSongSearch(song, searchQuery)
                         if (score > 0) song to score else null
                     }
-                    .sortedByDescending { it.second }
+                    .sortedWith(
+                        compareByDescending<Pair<Song, Int>> { it.second }
+                            .thenByDescending { it.first.externalPopularity ?: -1 }
+                            .thenBy { it.first.title.lowercase() },
+                    )
                     .map { it.first }
                     .toList()
             }

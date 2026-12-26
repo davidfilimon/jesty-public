@@ -1536,7 +1536,11 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                     songEntries.asSequence()
                         .map { entry -> entry to scoreSongSearch(entry, searchQuery) }
                         .filter { it.second > 0 }
-                        .sortedByDescending { it.second }
+                        .sortedWith(
+                            compareByDescending<Pair<SongSearchEntry, Int>> { it.second }
+                                .thenByDescending { it.first.song.externalPopularity ?: -1 }
+                                .thenBy { it.first.titleKey },
+                        )
                         .take(20)
                         .map { it.first.song }
                         .toList()
@@ -1578,6 +1582,10 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             if (artistResults.isNotEmpty()) {
                 SectionTitle("Artists")
                 artistResults.forEach { artist ->
+                    val meta = buildString {
+                        append("Artist · ${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"}")
+                        artist.popularity.compactPopularity()?.let { append(" · $it") }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1593,7 +1601,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                             Text(
-                                "Artist · ${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"}",
+                                meta,
                                 color = JestyColors.Secondary,
                                 fontSize = 11.sp,
                             )
@@ -1848,6 +1856,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                     .filter { it.second > 0 }
                     .sortedWith(
                         compareByDescending<Pair<SongSearchEntry, Int>> { it.second }
+                            .thenByDescending { it.first.song.externalPopularity ?: -1 }
                             .thenBy { it.first.titleKey },
                     )
                     .take(20)
@@ -1999,6 +2008,10 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                 if (artistResults.isNotEmpty()) {
                     item { SectionTitle("Artists") }
                     items(artistResults, key = { "artist-${it.name}" }) { artist ->
+                        val meta = buildString {
+                            append("Artist · ${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"}")
+                            artist.popularity.compactPopularity()?.let { append(" · $it") }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2014,7 +2027,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                             Column(Modifier.weight(1f)) {
                                 Text(artist.name, color = JestyColors.Text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                 Text(
-                                    "Artist · ${artist.songCount} ${if (artist.songCount == 1) "song" else "songs"}",
+                                    meta,
                                     color = JestyColors.Secondary,
                                     fontSize = 11.sp,
                                 )
@@ -2382,7 +2395,11 @@ fun PlaylistDetailScreen(
             songEntries.asSequence()
                 .map { entry -> entry to scoreSongSearch(entry, searchQuery) }
                 .filter { it.second > 0 }
-                .sortedByDescending { it.second }
+                .sortedWith(
+                    compareByDescending<Pair<SongSearchEntry, Int>> { it.second }
+                        .thenByDescending { it.first.song.externalPopularity ?: -1 }
+                        .thenBy { it.first.titleKey },
+                )
                 .map { it.first.song }
                 .toList()
         }

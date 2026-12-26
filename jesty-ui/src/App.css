@@ -3958,6 +3958,11 @@ button,
   white-space: nowrap;
 }
 
+.song-popularity {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .song-album__open {
   display: block;
   width: 100%;

@@ -51,6 +51,7 @@ data class ArtistSearchResult(
     val songCount: Int = 0,
     val coverSongId: String? = null,
     val pictureUrl: String? = null,
+    val popularity: Long = 0,
 )
 
 @Serializable

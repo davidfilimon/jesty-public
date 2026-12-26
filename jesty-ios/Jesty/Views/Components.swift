@@ -323,6 +323,12 @@ struct SongRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
+            if let popularity = song.externalPopularity, popularity > 0 {
+                Text(popularity.compactCount)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityLabel("Deezer popularity \(popularity)")
+            }
             if isLiked {
                 Image(systemName: "heart.fill")
                     .font(.system(size: 11))

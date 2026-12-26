@@ -221,7 +221,7 @@ struct ArtistView: View {
             } else {
                 VStack(spacing: 2) {
                     if let fans = profile?.fans, fans > 0 {
-                        Text("\(fans.formatted()) fans on Deezer")
+                        Text("\(fans.compactCount) fans on Deezer")
                             .font(.caption2)
                             .foregroundStyle(Theme.muted)
                     }
@@ -387,6 +387,12 @@ struct ArtistView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            if let popularity = song.externalPopularity, popularity > 0 {
+                Text(popularity.compactCount)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                    .accessibilityLabel("Deezer popularity \(popularity)")
+            }
             if let seconds = song.durationSeconds {
                 Text(durationText(Double(seconds)))
                     .font(.caption2.monospacedDigit())

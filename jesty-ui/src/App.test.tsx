@@ -3780,6 +3780,13 @@ describe('Jesty UI', () => {
     fireEvent.play(audio)
     expect(pause).toHaveBeenCalledTimes(3)
 
+    // The OS can bring the element back long after the short guard window; it
+    // must still stay paused until the listener asks for playback.
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
+    fireEvent.play(audio)
+    expect(pause).toHaveBeenCalledTimes(4)
+    later.mockRestore()
+
     // An explicit Play clears the guard and reloads the stream, so the listener
     // still gets playback after sleep.
     play.mockClear()

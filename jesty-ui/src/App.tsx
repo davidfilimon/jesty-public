@@ -1909,6 +1909,11 @@ function LibraryScreen({
   // play() is paused again; every deliberate play clears the guard first.
   const playGuardUntilRef = useRef(0)
   const playGuardTimersRef = useRef<number[]>([])
+  // The OS can bring an old media element back much later than the short guard
+  // window. This stays set from sleep/wake until the listener plays explicitly,
+  // so opening the lid never starts music by itself.
+  const autoResumeBlockedRef = useRef(false)
+  const playGuardIntervalRef = useRef<number | null>(null)
   // After sleep, the WebView can keep an <audio> element whose stream/ticket or
   // audio pipeline is dead: play() then runs silently until the source is
   // reloaded. The next explicit play refreshes the ticket and reloads the deck.
@@ -1916,6 +1921,7 @@ function LibraryScreen({
   const audioNeedsRecoveryRef = useRef(false)
   const audioRecoveryRef = useRef<Promise<void> | null>(null)
   const hiddenAtRef = useRef<number | null>(null)
+  const audioPausedOnHideRef = useRef(false)
   const resumePlaybackRef = useRef<() => void>(() => {})
   // A guest that skipped locally keeps the new track until the host confirms it;
   // until then the published state still names the song that was skipped.
@@ -2595,6 +2601,7 @@ function LibraryScreen({
   const resumePlayback = useCallback(() => {
     const audio = audioRef.current
     if (!audio || !playbackUrlRef.current) return
+    autoResumeBlockedRef.current = false
     playGuardUntilRef.current = 0
     resumeEqualizer()
     if (audioNeedsRecoveryRef.current) {
@@ -3274,7 +3281,7 @@ function LibraryScreen({
   const togglePlayback = useCallback(() => {
     const audio = audioRef.current
     if (!audio || !playbackUrl) return
-    if (audio.paused) {
+    if (audio.paused || autoResumeBlockedRef.current) {
       // The listener asked for playback explicitly, so it wins over any wake guard.
       resumePlayback()
     } else {
@@ -3346,6 +3353,7 @@ function LibraryScreen({
         partyPauseAfterLoadRef.current = false
         pauseIfPlaying(radio)
       } else {
+        autoResumeBlockedRef.current = false
         playGuardUntilRef.current = 0
         void radio.play().catch(() => undefined)
       }
@@ -3413,6 +3421,7 @@ function LibraryScreen({
       setIsPlaying(true)
       setMediaSessionPlaybackState('playing')
       syncNativeMediaState(buildNativeMediaState(true, true))
+      autoResumeBlockedRef.current = false
       playGuardUntilRef.current = 0
       void next.play().catch(() => undefined)
       scheduleCrossfadeCheck()
@@ -3448,6 +3457,7 @@ function LibraryScreen({
       partyPauseAfterLoadRef.current = false
       pauseIfPlaying(next)
     } else {
+      autoResumeBlockedRef.current = false
       playGuardUntilRef.current = 0
       void next.play().catch(() => undefined)
     }
@@ -4256,15 +4266,15 @@ function LibraryScreen({
   }
 
   function handleAudioPlay(audio: HTMLAudioElement) {
-    if (retiringDeckRef.current === audio) return
-    if (crossfadePendingRef.current?.incoming === audio) return
-    if (audio !== activeDeck()) return
-    if (Date.now() < playGuardUntilRef.current) {
+    if (autoResumeBlockedRef.current || Date.now() < playGuardUntilRef.current) {
       // A late resume from WebKit/the OS after sleep or a hidden tab.
       // Deliberate plays clear the guard before calling play().
       audio.pause()
       return
     }
+    if (retiringDeckRef.current === audio) return
+    if (crossfadePendingRef.current?.incoming === audio) return
+    if (audio !== activeDeck()) return
     resumeEqualizer()
     setIsPlaying(true)
     setMediaSessionPlaybackState('playing')
@@ -4272,6 +4282,10 @@ function LibraryScreen({
   }
 
   function handleAudioPlaying(audio: HTMLAudioElement) {
+    if (autoResumeBlockedRef.current || Date.now() < playGuardUntilRef.current) {
+      audio.pause()
+      return
+    }
     const pending = crossfadePendingRef.current
     if (pending?.incoming === audio) {
       promoteCrossfade(pending, false)
@@ -4537,21 +4551,45 @@ function LibraryScreen({
   // resume can land seconds after the wake, so a short guard window catches it.
   useEffect(() => {
     const target = window as Window & { __jestySystemEvent?: (action: string) => void }
+    const stopGuardInterval = () => {
+      if (playGuardIntervalRef.current !== null) {
+        window.clearInterval(playGuardIntervalRef.current)
+        playGuardIntervalRef.current = null
+      }
+    }
+    const pauseDecks = () => {
+      for (const element of [deckARef.current, deckBRef.current, radioRef.current]) {
+        if (element && !element.paused) element.pause()
+      }
+    }
     const armGuard = () => {
+      autoResumeBlockedRef.current = true
       playGuardUntilRef.current = Date.now() + 3_500
       // WebKit can resume the media element without a DOM play event when the
       // audio route is back, so timers pause the guard window too.
       for (const timer of playGuardTimersRef.current) window.clearTimeout(timer)
       playGuardTimersRef.current = [150, 600, 1_500, 2_600, 3_500].map((delay) =>
         window.setTimeout(() => {
-          if (Date.now() < playGuardUntilRef.current) audioRef.current?.pause()
+          if (autoResumeBlockedRef.current) pauseDecks()
         }, delay))
+      // A Bluetooth route or audio device can come back much later than the
+      // short guard window. Keep the element still until the listener plays.
+      if (playGuardIntervalRef.current === null) {
+        playGuardIntervalRef.current = window.setInterval(() => {
+          if (!autoResumeBlockedRef.current) {
+            stopGuardInterval()
+            return
+          }
+          pauseDecks()
+        }, 250)
+      }
     }
 
     target.__jestySystemEvent = (action) => {
       const audio = audioRef.current
       if (!audio) return
       if (action === 'sleep') {
+        autoResumeBlockedRef.current = Boolean(playbackUrlRef.current)
         audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
         if (!audio.paused) audio.pause()
         return
@@ -4580,12 +4618,16 @@ function LibraryScreen({
     const onVisible = () => {
       if (document.visibilityState === 'hidden') {
         hiddenAtRef.current = Date.now()
+        audioPausedOnHideRef.current = audioRef.current?.paused ?? true
         return
       }
       if (document.visibilityState !== 'visible') return
       const hiddenFor = hiddenAtRef.current === null ? 0 : Date.now() - hiddenAtRef.current
       hiddenAtRef.current = null
-      if (audioRef.current?.paused) {
+      const pausedBefore = audioPausedOnHideRef.current
+      if (audioRef.current?.paused || pausedBefore) {
+        // If it was paused when hidden and is playing now, WebKit resumed it.
+        if (pausedBefore) audioRef.current?.pause()
         armGuard()
         if (hiddenFor >= 10_000 && playbackUrlRef.current) {
           audioNeedsRecoveryRef.current = true
@@ -4599,6 +4641,7 @@ function LibraryScreen({
       document.removeEventListener('visibilitychange', onVisible)
       for (const timer of playGuardTimersRef.current) window.clearTimeout(timer)
       playGuardTimersRef.current = []
+      stopGuardInterval()
     }
   }, [])
 

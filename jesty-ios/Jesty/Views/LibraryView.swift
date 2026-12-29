@@ -48,6 +48,7 @@ struct LibraryView: View {
     @State private var pagedLoaded = false
     @State private var pagedError: String?
     @State private var pagedReloadNonce = 0
+    @State private var pagedToken = 0
 
     private struct SearchFilterKey: Equatable {
         let query: String
@@ -67,6 +68,7 @@ struct LibraryView: View {
         let paged: Bool
         let metaVersion: String
         let reload: Int
+        let likedVersion: Int
     }
 
     /// A phone renders only one chunk at a time: a 3000-song library otherwise
@@ -106,6 +108,10 @@ struct LibraryView: View {
             return pagedSongs
         }
         return Array(displayedSongs.prefix(visibleCount))
+    }
+
+    private var hasAccountResults: Bool {
+        !accountSearch.results.isEmpty || !accountSearch.artistResults.isEmpty
     }
 
     /// Filters and sorts the pre-normalised search index away from the main
@@ -250,45 +256,54 @@ struct LibraryView: View {
                 ascending: sortAscending,
                 paged: library.isPaged,
                 metaVersion: library.libraryMeta?.libraryVersion ?? "",
-                reload: pagedReloadNonce
+                reload: pagedReloadNonce,
+                likedVersion: showLikedOnly ? library.likedVersion : 0
             )) {
+                pagedToken += 1
+                let requestToken = pagedToken
                 guard library.isPaged else {
                     pagedSongs = []
                     pagedTotal = 0
                     pagedHasMore = false
                     pagedLoaded = false
                     pagedError = nil
+                    pagedLoading = false
                     return
                 }
                 let query = searchQuery
-                if !query.isEmpty {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    if Task.isCancelled { return }
-                }
+                let likedOnly = showLikedOnly
+                let field = sortField
+                let ascending = sortAscending
                 pagedLoading = true
                 pagedError = nil
-                defer { pagedLoading = false }
+                defer {
+                    if requestToken == pagedToken { pagedLoading = false }
+                }
+                if !query.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard !Task.isCancelled, requestToken == pagedToken else { return }
+                }
                 do {
                     let result = try await session.authorized { api, token in
-                        let usePopularity = !query.isEmpty && sortField == .title && sortAscending
+                        let usePopularity = !query.isEmpty && field == .title && ascending
                         return try await api.songsPage(
                             token: token,
                             page: 1,
                             pageSize: 60,
                             query: query,
-                            sort: usePopularity ? "popularity" : sortField.apiKey,
-                            direction: usePopularity ? "desc" : (sortAscending ? "asc" : "desc"),
-                            likedOnly: showLikedOnly
+                            sort: usePopularity ? "popularity" : field.apiKey,
+                            direction: usePopularity ? "desc" : (ascending ? "asc" : "desc"),
+                            likedOnly: likedOnly
                         )
                     }
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, requestToken == pagedToken else { return }
                     pagedSongs = result.songs
                     pagedTotal = result.total
                     pagedHasMore = result.hasMore
                     pagedPage = result.page
                     pagedLoaded = true
                 } catch {
-                    if error is CancellationError { return }
+                    guard requestToken == pagedToken, !(error is CancellationError) else { return }
                     pagedError = error.localizedDescription
                     pagedSongs = []
                     pagedTotal = 0
@@ -332,6 +347,7 @@ struct LibraryView: View {
                             if library.isPaged {
                                 pagedSongs.removeAll { $0.id == song.id }
                                 pagedTotal = max(0, pagedTotal - 1)
+                                await reloadPagedAfterMutation()
                             }
                             if player.currentSong?.id == song.id {
                                 player.stop()
@@ -464,11 +480,12 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var content: some View {
-        if library.isPaged && (!pagedLoaded || (pagedLoading && pagedSongs.isEmpty)) {
+        if library.isPaged && (!pagedLoaded || (pagedLoading && pagedSongs.isEmpty))
+            && !hasAccountResults {
             ProgressView()
                 .tint(Theme.accent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if library.isPaged && pagedSongs.isEmpty {
+        } else if library.isPaged && pagedSongs.isEmpty && !hasAccountResults {
             if let error = pagedError {
                 EmptyStateView(
                     icon: "wifi.exclamationmark",
@@ -592,7 +609,8 @@ struct LibraryView: View {
                                 if library.isPaged {
                                     if song.id == pagedSongs.last?.id,
                                        pagedHasMore,
-                                       !pagedLoading {
+                                       !pagedLoading,
+                                       pagedError == nil {
                                         Task {
                                             await loadMorePaged(
                                                 query: searchQuery,
@@ -712,8 +730,12 @@ struct LibraryView: View {
         ascending: Bool
     ) async {
         guard library.isPaged, !pagedLoading, pagedHasMore else { return }
+        let requestToken = pagedToken
         pagedLoading = true
-        defer { pagedLoading = false }
+        pagedError = nil
+        defer {
+            if requestToken == pagedToken { pagedLoading = false }
+        }
         do {
             let usePopularity = !query.isEmpty && field == .title && ascending
             let next = try await session.authorized { api, token in
@@ -727,15 +749,68 @@ struct LibraryView: View {
                     likedOnly: likedOnly
                 )
             }
+            guard !Task.isCancelled, requestToken == pagedToken else { return }
             let seen = Set(pagedSongs.map(\.id))
             pagedSongs.append(contentsOf: next.songs.filter { !seen.contains($0.id) })
             pagedTotal = next.total
             pagedHasMore = next.hasMore
             pagedPage = next.page
         } catch {
-            if !(error is CancellationError) {
-                pagedError = error.localizedDescription
+            guard requestToken == pagedToken, !(error is CancellationError) else { return }
+            pagedError = error.localizedDescription
+        }
+    }
+
+    /// Refetches every page already on screen after deleting a song, because the
+    /// server's page boundaries shift and the next page would otherwise skip a row.
+    private func reloadPagedAfterMutation() async {
+        guard library.isPaged else { return }
+        pagedToken += 1
+        let requestToken = pagedToken
+        let query = searchQuery
+        let likedOnly = showLikedOnly
+        let field = sortField
+        let ascending = sortAscending
+        let pages = max(1, pagedPage)
+        pagedLoading = true
+        pagedError = nil
+        defer {
+            if requestToken == pagedToken { pagedLoading = false }
+        }
+        do {
+            var collected: [Song] = []
+            var total = 0
+            var hasMore = false
+            var lastPage = 1
+            let usePopularity = !query.isEmpty && field == .title && ascending
+            for target in 1...pages {
+                let result = try await session.authorized { api, token in
+                    try await api.songsPage(
+                        token: token,
+                        page: target,
+                        pageSize: 60,
+                        query: query,
+                        sort: usePopularity ? "popularity" : field.apiKey,
+                        direction: usePopularity ? "desc" : (ascending ? "asc" : "desc"),
+                        likedOnly: likedOnly
+                    )
+                }
+                guard !Task.isCancelled, requestToken == pagedToken else { return }
+                let seen = Set(collected.map(\.id))
+                collected.append(contentsOf: result.songs.filter { !seen.contains($0.id) })
+                total = result.total
+                hasMore = result.hasMore
+                lastPage = result.page
             }
+            guard !Task.isCancelled, requestToken == pagedToken else { return }
+            pagedSongs = collected
+            pagedTotal = total
+            pagedHasMore = hasMore
+            pagedPage = lastPage
+            pagedLoaded = true
+        } catch {
+            guard requestToken == pagedToken, !(error is CancellationError) else { return }
+            pagedError = error.localizedDescription
         }
     }
 

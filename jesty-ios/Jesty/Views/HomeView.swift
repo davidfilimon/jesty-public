@@ -18,6 +18,8 @@ struct HomeView: View {
     @State private var showReleases = false
     @State private var search = ""
     @State private var searchResults: [Song] = []
+    @State private var searchLoading = false
+    @State private var searchGeneration = 0
     @FocusState private var searchFocused: Bool
     @StateObject private var accountSearch = UserSearchModel()
     @State private var selectedAccount: UserSearchResult?
@@ -30,6 +32,7 @@ struct HomeView: View {
     private struct SearchTaskKey: Equatable {
         let query: String
         let version: Int
+        let paged: Bool
     }
 
     private var searchQuery: String {
@@ -199,40 +202,52 @@ struct HomeView: View {
                     fallbackSongs: library.songs
                 )
             }
-            .task(id: SearchTaskKey(query: searchQuery, version: library.songsVersion)) {
+            .task(id: SearchTaskKey(
+                query: searchQuery,
+                version: library.songsVersion,
+                paged: library.isPaged
+            )) {
                 let query = searchQuery
                 guard !query.isEmpty else {
+                    searchGeneration += 1
                     if !searchResults.isEmpty { searchResults = [] }
+                    searchLoading = false
                     return
+                }
+                searchGeneration += 1
+                let generation = searchGeneration
+                searchLoading = true
+                defer {
+                    if generation == searchGeneration { searchLoading = false }
                 }
                 if library.isPaged {
                     // Large libraries search on the server instead of scanning
                     // every song in memory on the phone.
                     try? await Task.sleep(for: .milliseconds(250))
-                    if Task.isCancelled { return }
+                    guard !Task.isCancelled, generation == searchGeneration else { return }
                     let page = try? await session.authorized { api, token in
                         try await api.songsPage(
                             token: token,
                             page: 1,
                             pageSize: Self.searchLimit,
                             query: query,
-                            sort: "title",
-                            direction: "asc"
+                            sort: "popularity",
+                            direction: "desc"
                         )
                     }
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, generation == searchGeneration else { return }
                     searchResults = page?.songs ?? []
                     return
                 }
                 let entries = library.searchEntries
                 // A fast typist should not trigger a full library scan per key.
                 try? await Task.sleep(for: .milliseconds(70))
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, generation == searchGeneration else { return }
                 let limit = Self.searchLimit
                 let found = await Task.detached(priority: .userInitiated) {
                     Self.searchSongs(entries: entries, query: query, limit: limit)
                 }.value
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, generation == searchGeneration else { return }
                 searchResults = found
             }
             .sheet(item: $selectedAccount) { account in
@@ -428,7 +443,14 @@ struct HomeView: View {
     private var searchResultsView: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                if searchResults.isEmpty && accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
+                if searchLoading && searchResults.isEmpty
+                    && accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
+                    Text("Searching…")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.top, 40)
+                } else if searchResults.isEmpty
+                    && accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
                     Text("No songs, artists or accounts match “\(searchQuery)”.")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)

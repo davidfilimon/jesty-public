@@ -601,6 +601,7 @@ private struct AddSongsSheet: View {
     @State private var pagedLoading = false
     @State private var pagedLoaded = false
     @State private var pagedError: String?
+    @State private var pagedToken = 0
 
     private struct PagedKey: Equatable {
         let query: String
@@ -737,7 +738,7 @@ private struct AddSongsSheet: View {
                             .onAppear {
                                 // Infinite scroll over the library candidates.
                                 if library.isPaged {
-                                    if song.id == pagedSongs.last?.id,
+                                    if song.id == visibleCandidates.last?.id,
                                        pagedHasMore,
                                        !pagedLoading {
                                         Task { await loadMorePaged() }
@@ -791,22 +792,27 @@ private struct AddSongsSheet: View {
             metaVersion: library.libraryMeta?.libraryVersion ?? "",
             version: library.songsVersion
         )) {
+            pagedToken += 1
+            let requestToken = pagedToken
             guard library.isPaged else {
                 pagedSongs = []
                 pagedTotal = 0
                 pagedHasMore = false
                 pagedLoaded = false
                 pagedError = nil
+                pagedLoading = false
                 return
             }
             let query = searchQuery
-            if !query.isEmpty {
-                try? await Task.sleep(for: .milliseconds(250))
-                if Task.isCancelled { return }
-            }
             pagedLoading = true
             pagedError = nil
-            defer { pagedLoading = false }
+            defer {
+                if requestToken == pagedToken { pagedLoading = false }
+            }
+            if !query.isEmpty {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, requestToken == pagedToken else { return }
+            }
             do {
                 let result = try await session.authorized { api, token in
                     try await api.songsPage(
@@ -818,14 +824,14 @@ private struct AddSongsSheet: View {
                         direction: "asc"
                     )
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, requestToken == pagedToken else { return }
                 pagedSongs = result.songs
                 pagedTotal = result.total
                 pagedHasMore = result.hasMore
                 pagedPage = result.page
                 pagedLoaded = true
             } catch {
-                if error is CancellationError { return }
+                guard requestToken == pagedToken, !(error is CancellationError) else { return }
                 pagedError = error.localizedDescription
                 pagedSongs = []
                 pagedTotal = 0
@@ -840,8 +846,12 @@ private struct AddSongsSheet: View {
 
     private func loadMorePaged() async {
         guard library.isPaged, !pagedLoading, pagedHasMore else { return }
+        let requestToken = pagedToken
         pagedLoading = true
-        defer { pagedLoading = false }
+        pagedError = nil
+        defer {
+            if requestToken == pagedToken { pagedLoading = false }
+        }
         do {
             let next = try await session.authorized { api, token in
                 try await api.songsPage(
@@ -853,15 +863,15 @@ private struct AddSongsSheet: View {
                     direction: "asc"
                 )
             }
+            guard !Task.isCancelled, requestToken == pagedToken else { return }
             let seen = Set(pagedSongs.map(\.id))
             pagedSongs.append(contentsOf: next.songs.filter { !seen.contains($0.id) })
             pagedTotal = next.total
             pagedHasMore = next.hasMore
             pagedPage = next.page
         } catch {
-            if !(error is CancellationError) {
-                pagedError = error.localizedDescription
-            }
+            guard requestToken == pagedToken, !(error is CancellationError) else { return }
+            pagedError = error.localizedDescription
         }
     }
 

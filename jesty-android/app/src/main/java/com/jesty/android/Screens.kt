@@ -123,8 +123,10 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import java.util.Calendar
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -1119,11 +1121,15 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             delay(250)
             accountResults = try {
                 viewModel.searchUsers(query)
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (_: Exception) {
                 emptyList()
             }
             artistResults = try {
                 viewModel.searchArtists(query)
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (_: Exception) {
                 emptyList()
             }
@@ -1259,6 +1265,7 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                                             artist = mix.subtitle,
                                             coverSongId = mix.songs.firstOrNull()?.id ?: "",
                                             songs = mix.songs,
+                                            fromMix = true,
                                         )
                                     },
                             ) {
@@ -1524,6 +1531,8 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                 delay(250)
                 pagedSearchResults = try {
                     viewModel.fetchSongsPage(query = query, pageSize = 20).songs
+                } catch (failure: CancellationException) {
+                    throw failure
                 } catch (_: Exception) {
                     emptyList()
                 }
@@ -1752,17 +1761,22 @@ fun LibraryScreen(viewModel: JestyViewModel) {
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<Song?>(null) }
     val isAdmin = viewModel.tokens?.role == "admin"
+    val pagedSeq = remember { AtomicLong() }
 
     LaunchedEffect(query) {
         if (query.trim().length >= 2) {
             delay(250)
             accountResults = try {
                 viewModel.searchUsers(query)
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (_: Exception) {
                 emptyList()
             }
             artistResults = try {
                 viewModel.searchArtists(query)
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (_: Exception) {
                 emptyList()
             }
@@ -1777,16 +1791,19 @@ fun LibraryScreen(viewModel: JestyViewModel) {
         pagedQuery = query
     }
 
+    val likedKey = if (showLikedOnly) viewModel.likedIds else emptySet()
     LaunchedEffect(
         pagedMode,
         pagedQuery,
         sortField,
         sortAscending,
         showLikedOnly,
+        likedKey,
         viewModel.libraryMeta?.libraryVersion,
         pagedReloadNonce,
     ) {
         if (!pagedMode) return@LaunchedEffect
+        val seq = pagedSeq.incrementAndGet()
         pagedLoading = true
         pagedError = null
         pagedPage = 1
@@ -1799,22 +1816,27 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                 direction = if (sortAscending) "asc" else "desc",
                 likedOnly = showLikedOnly,
             )
+            if (pagedSeq.get() != seq) return@LaunchedEffect
             pagedSongs = result.songs
             pagedTotal = result.total
             pagedHasMore = result.hasMore
             pagedPage = result.page
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: Exception) {
+            if (pagedSeq.get() != seq) return@LaunchedEffect
             pagedError = failure.message ?: "Could not load the library."
             pagedSongs = emptyList()
             pagedTotal = 0
             pagedHasMore = false
         } finally {
-            pagedLoading = false
+            if (pagedSeq.get() == seq) pagedLoading = false
         }
     }
 
     fun loadMorePaged() {
         if (!pagedMode || pagedLoading || !pagedHasMore) return
+        val seq = pagedSeq.get()
         scope.launch {
             pagedLoading = true
             pagedError = null
@@ -1827,15 +1849,20 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                     direction = if (sortAscending) "asc" else "desc",
                     likedOnly = showLikedOnly,
                 )
+                if (pagedSeq.get() != seq) return@launch
                 val seen = pagedSongs.map { it.id }.toSet()
                 pagedSongs = pagedSongs + next.songs.filter { it.id !in seen }
                 pagedTotal = next.total
                 pagedHasMore = next.hasMore
                 pagedPage = next.page
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: Exception) {
-                pagedError = failure.message ?: "Could not load more songs."
+                if (pagedSeq.get() == seq) {
+                    pagedError = failure.message ?: "Could not load more songs."
+                }
             } finally {
-                pagedLoading = false
+                if (pagedSeq.get() == seq) pagedLoading = false
             }
         }
     }
@@ -1894,8 +1921,10 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
         }
     }
-    LaunchedEffect(shouldLoadMore, pagedMode, pagedHasMore, pagedLoading) {
-        if (pagedMode && shouldLoadMore && pagedHasMore && !pagedLoading) loadMorePaged()
+    LaunchedEffect(shouldLoadMore, pagedMode, pagedHasMore, pagedLoading, pagedError) {
+        if (pagedMode && shouldLoadMore && pagedHasMore && !pagedLoading && pagedError == null) {
+            loadMorePaged()
+        }
     }
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -1949,7 +1978,10 @@ fun LibraryScreen(viewModel: JestyViewModel) {
                     )
                 }
             }
-            IconButton(onClick = { viewModel.refreshLibrary() }) {
+            IconButton(onClick = {
+                viewModel.refreshLibrary()
+                pagedReloadNonce += 1
+            }) {
                 Icon(Icons.Default.Refresh, "Refresh library", tint = JestyColors.Text)
             }
         }
@@ -2126,7 +2158,9 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
-                    viewModel.deleteSong(song.id)
+                    viewModel.deleteSong(song.id) {
+                        pagedReloadNonce += 1
+                    }
                 }) {
                     Text("Delete", color = JestyColors.Accent)
                 }

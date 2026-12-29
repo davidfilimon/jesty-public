@@ -6358,6 +6358,102 @@ describe('Jesty UI', () => {
     ))
   })
 
+  it('keeps add-song selections from earlier searches in a paged library', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    mockPlaylist([])
+    vi.mocked(addSongToPlaylist).mockResolvedValue()
+    vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
+      if (query?.q === 'first') {
+        return { songs: [songs[0]], total: 1, page: 1, pageSize: 100, hasMore: false }
+      }
+      if (query?.q === 'quiet') {
+        return { songs: [songs[1]], total: 1, page: 1, pageSize: 100, hasMore: false }
+      }
+      return { songs, total: songs.length, page: 1, pageSize: 100, hasMore: false }
+    })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Evening mix/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add song' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add songs to Evening mix' })
+    const search = within(dialog).getByLabelText('Search songs to add')
+
+    fireEvent.change(search, { target: { value: 'first' } })
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Select First Train' }))
+    fireEvent.change(search, { target: { value: 'quiet' } })
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: 'Select Quiet Orbit' }))
+    expect(within(dialog).getByRole('button', { name: 'Add 2 songs' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add 2 songs' }))
+
+    await waitFor(() => {
+      expect(addSongToPlaylist).toHaveBeenNthCalledWith(1, authTokens.accessToken, 'playlist-1', 'song-1')
+      expect(addSongToPlaylist).toHaveBeenNthCalledWith(2, authTokens.accessToken, 'playlist-1', 'song-2')
+    })
+  })
+
+  it('stops retrying a failed paged load-more until the user asks again', async () => {
+    type ObserverCallback = (entries: { isIntersecting: boolean }[]) => void
+    const observers: { callback: ObserverCallback; observed: Element[] }[] = []
+    vi.stubGlobal('IntersectionObserver', class {
+      callback: ObserverCallback
+      observed: Element[] = []
+      constructor(callback: ObserverCallback) {
+        this.callback = callback
+        observers.push(this)
+      }
+      observe(target: Element) {
+        this.observed.push(target)
+      }
+      unobserve(target: Element) {
+        this.observed = this.observed.filter((item) => item !== target)
+      }
+      disconnect() {
+        this.observed = []
+      }
+    })
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 120,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    let pageTwoCalls = 0
+    vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
+      if (query?.page === 2) {
+        pageTwoCalls += 1
+        throw new Error('Network down')
+      }
+      return { songs, total: 120, page: 1, pageSize: 60, hasMore: true }
+    })
+    try {
+      render(<App />)
+      openLibrary()
+
+      expect(await screen.findByText('First Train')).toBeTruthy()
+      const loadMoreButton = screen.getByRole('button', { name: 'Load more songs' })
+      let sentinelObserver: { callback: ObserverCallback; observed: Element[] } | undefined
+      await waitFor(() => {
+        sentinelObserver = observers.find((observer) => observer.observed.includes(loadMoreButton))
+        expect(sentinelObserver).toBeDefined()
+      })
+
+      act(() => sentinelObserver?.callback([{ isIntersecting: true }]))
+      expect(await screen.findByText('Network down')).toBeTruthy()
+      await new Promise((resolve) => setTimeout(resolve, 120))
+      expect(pageTwoCalls).toBe(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('loads album suggestions for the artist in a paged library', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getLibraryMeta).mockResolvedValue({

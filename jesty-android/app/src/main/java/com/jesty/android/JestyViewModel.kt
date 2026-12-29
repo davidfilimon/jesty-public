@@ -13,6 +13,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import coil.Coil
 import coil.ImageLoader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -977,10 +978,16 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         return authorized { token -> api.get<PagedSongs>(path, token) }
     }
 
-    suspend fun fetchAlbumSongs(album: String): List<Song> {
+    suspend fun fetchAlbumSongs(album: String, artist: String? = null): List<Song> {
         val trimmed = album.trim()
         if (trimmed.isEmpty()) return emptyList()
         val target = normalizeSearchText(trimmed)
+        val artistFilter = artist?.trim()?.takeIf { it.isNotEmpty() }?.let { primaryArtistName(it) }
+            ?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Various artists", ignoreCase = true) &&
+                    !it.equals("Unknown artist", ignoreCase = true)
+            }
         val collected = mutableListOf<Song>()
         var page = 1
         while (page <= 100) {
@@ -990,15 +997,18 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 sort = "title",
                 direction = "asc",
                 album = trimmed,
+                artist = artistFilter,
             )
             collected += result.songs
             if (!result.hasMore) break
             page = result.page + 1
         }
-        if (target.isEmpty()) return collected
-        return collected
-            .filter { normalizeSearchText(it.album.orEmpty()) == target }
-            .ifEmpty { collected }
+        val matched = if (target.isEmpty()) {
+            collected
+        } else {
+            collected.filter { normalizeSearchText(it.album.orEmpty()) == target }
+        }
+        return matched.ifEmpty { collected }.sortedBy { it.filePath.lowercase() }
     }
 
     suspend fun fetchTasteProfile(): TasteProfile =
@@ -1357,13 +1367,19 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun applyDeviceCommand(command: DeviceCommand) {
+    private suspend fun applyDeviceCommand(command: DeviceCommand) {
         when (command.type) {
             "pause" -> if (player.isPlaying) player.runPartyCommand { player.togglePlayPause() }
             "play" -> {
                 val songId = command.songId
                 if (songId != null) {
-                    val song = songs.firstOrNull { it.id == songId }
+                    val song = songs.firstOrNull { it.id == songId } ?: try {
+                        withApi { api, token -> api.get<Song>("/api/songs/$songId", token) }
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (_: Exception) {
+                        null
+                    }
                     if (song != null) player.playTransferred(song, command.positionSeconds)
                 } else if (!player.isPlaying) {
                     player.runPartyCommand { player.togglePlayPause() }

@@ -1758,7 +1758,11 @@ function LibraryScreen({
   const [pagedAddHasMore, setPagedAddHasMore] = useState(false)
   const [pagedAddLoading, setPagedAddLoading] = useState(false)
   const [pagedAddLoadingMore, setPagedAddLoadingMore] = useState(false)
+  const [pagedAddError, setPagedAddError] = useState('')
+  const [pagedAddReload, setPagedAddReload] = useState(0)
   const pagedAddSeq = useRef(0)
+  const albumRequestSeq = useRef(0)
+  const selectedAddSongsRef = useRef(new Map<string, Song>())
   const [pagedArtistSongs, setPagedArtistSongs] = useState<Song[]>([])
   const pagedArtistRequestSeq = useRef(0)
   const [pagedEditArtistSongs, setPagedEditArtistSongs] = useState<Song[]>([])
@@ -2911,6 +2915,7 @@ function LibraryScreen({
   function openAlbumFor(song: Song) {
     const albumName = song.album?.trim()
     if (!albumName) return
+    const seq = ++albumRequestSeq.current
     // Albums written by different sources differ in punctuation and spacing
     // ("i am > i was" vs a folder's "i am - i was"); the view is the album, not
     // the artist, so every version of the same album is listed.
@@ -2935,14 +2940,17 @@ function LibraryScreen({
       return
     }
     if (!libraryPaged) return
-    void fetchAllPages({ album: albumName })
+    void fetchAllPages({ album: albumName }, () => albumRequestSeq.current === seq)
       .then((result) => {
-        const found = (result ?? [])
+        if (albumRequestSeq.current !== seq || result === null) return
+        const found = result
           .filter((candidate) => albumKey(candidate.album ?? '') === key)
           .sort((left, right) => textCollator.compare(left.filePath, right.filePath))
         open(found.length > 0 ? found : [song])
       })
-      .catch(() => open([song]))
+      .catch(() => {
+        if (albumRequestSeq.current === seq) open([song])
+      })
   }
 
   function cancelSongLongPress() {
@@ -3187,9 +3195,52 @@ function LibraryScreen({
   ])
 
   const loadMorePaged = useCallback(() => {
-    if (!pagedQueryActive || pagedLoading || !pagedHasMore) return
+    if (!pagedQueryActive || pagedLoading || !pagedHasMore || pagedError) return
     void fetchPagedLibrary(pagedPageRef.current + 1, false)
-  }, [fetchPagedLibrary, pagedHasMore, pagedLoading, pagedQueryActive])
+  }, [fetchPagedLibrary, pagedError, pagedHasMore, pagedLoading, pagedQueryActive])
+
+  // Deleting a song shifts every later page on the server, so refetch the pages
+  // already shown instead of leaving the next page off by one.
+  const reloadPagedLibraryAfterMutation = useCallback(async () => {
+    if (!pagedQueryActive) return
+    const seq = pagedRequestSeq.current + 1
+    pagedRequestSeq.current = seq
+    const pages = Math.max(1, pagedPageRef.current)
+    setPagedLoading(true)
+    setPagedError('')
+    try {
+      const searching = deferredQuery.trim().length > 0
+      const usePopularity = searching && sortField === 'title' && sortDirection === 'asc'
+      let collected: Song[] = []
+      let total = 0
+      let hasMore = false
+      let lastPage = 1
+      for (let target = 1; target <= pages; target += 1) {
+        const result = await withAccessToken((accessToken) => getSongsPage(accessToken, {
+          page: target,
+          pageSize: 60,
+          q: deferredQuery,
+          sort: usePopularity ? 'popularity' : sortField,
+          direction: usePopularity ? 'desc' : sortDirection,
+        }))
+        if (pagedRequestSeq.current !== seq) return
+        const seen = new Set(collected.map((song) => song.id))
+        collected = [...collected, ...result.songs.filter((song) => !seen.has(song.id))]
+        total = result.total
+        hasMore = result.hasMore
+        lastPage = result.page
+      }
+      setPagedSongs(collected)
+      setPagedTotal(total)
+      setPagedHasMore(hasMore)
+      pagedPageRef.current = lastPage
+    } catch (error) {
+      if (pagedRequestSeq.current !== seq) return
+      setPagedError(error instanceof Error ? error.message : 'Could not load the library.')
+    } finally {
+      if (pagedRequestSeq.current === seq) setPagedLoading(false)
+    }
+  }, [deferredQuery, pagedQueryActive, sortDirection, sortField, withAccessToken])
 
   const pagedAddPageSize = 100
   useEffect(() => {
@@ -3197,6 +3248,7 @@ function LibraryScreen({
     const seq = ++pagedAddSeq.current
     setPagedAddLoading(true)
     setPagedAddLoadingMore(false)
+    setPagedAddError('')
     void withAccessToken((accessToken) => getSongsPage(accessToken, {
       page: 1,
       pageSize: pagedAddPageSize,
@@ -3210,11 +3262,12 @@ function LibraryScreen({
         setPagedAddPage(result.page)
         setPagedAddHasMore(result.hasMore)
       })
-      .catch(() => {
+      .catch((error) => {
         if (pagedAddSeq.current === seq) {
           setPagedAddSongs([])
           setPagedAddPage(1)
           setPagedAddHasMore(false)
+          setPagedAddError(error instanceof Error ? error.message : 'Could not load the library.')
         }
       })
       .finally(() => {
@@ -3223,6 +3276,7 @@ function LibraryScreen({
   }, [
     deferredAddSongQuery,
     libraryPaged,
+    pagedAddReload,
     showAddSongDialog,
     tokens.userId,
     withAccessToken,
@@ -3231,6 +3285,7 @@ function LibraryScreen({
     if (!libraryPaged || pagedAddLoading || pagedAddLoadingMore || !pagedAddHasMore) return
     const seq = pagedAddSeq.current
     setPagedAddLoadingMore(true)
+    setPagedAddError('')
     void withAccessToken((accessToken) => getSongsPage(accessToken, {
       page: pagedAddPage + 1,
       pageSize: pagedAddPageSize,
@@ -3247,7 +3302,11 @@ function LibraryScreen({
         setPagedAddPage(result.page)
         setPagedAddHasMore(result.hasMore)
       })
-      .catch(() => undefined)
+      .catch((error) => {
+        if (pagedAddSeq.current === seq) {
+          setPagedAddError(error instanceof Error ? error.message : 'Could not load more songs.')
+        }
+      })
       .finally(() => {
         if (pagedAddSeq.current === seq) setPagedAddLoadingMore(false)
       })
@@ -3344,6 +3403,7 @@ function LibraryScreen({
   useEffect(() => {
     const target = loadMoreRef.current
     if (!target || !canLoadMoreSongs) return
+    if (pagedQueryActive && pagedError) return
 
     // The desktop shell scrolls the main column while phones scroll the window.
     // Follow whichever one actually scrolls so the sentinel preloads before the
@@ -3360,7 +3420,7 @@ function LibraryScreen({
       if (requested) return
       requested = true
       if (pagedQueryActive) {
-        if (!pagedLoading && pagedHasMore) loadMorePaged()
+        if (!pagedLoading && pagedHasMore && !pagedError) loadMorePaged()
       } else {
         setPage((current) => current + 1)
       }
@@ -3398,6 +3458,7 @@ function LibraryScreen({
     canLoadMoreSongs,
     filteredSongs.length,
     loadMorePaged,
+    pagedError,
     pagedHasMore,
     pagedLoading,
     pagedQueryActive,
@@ -4617,8 +4678,9 @@ function LibraryScreen({
       partyPlaySong(song, [song], collectionQueueName, 0, orderedCollectionSongs)
       return
     }
-    const queueIndex = queueSongs.indexOf(song)
-    partyPlaySong(song, queueSongs, collectionQueueName, queueIndex >= 0 ? queueIndex : 0)
+    const queue = queueSongs.length > 0 ? queueSongs : [song]
+    const queueIndex = queue.indexOf(song)
+    partyPlaySong(song, queue, collectionQueueName, queueIndex >= 0 ? queueIndex : 0)
   }
 
   // Backwards restarts the track the listener is on; only a press in its first
@@ -5346,12 +5408,29 @@ function LibraryScreen({
     setShowAddSongDialog(false)
     setAddSongQuery('')
     setSelectedAddSongIds(new Set())
+    selectedAddSongsRef.current.clear()
     setAddSongLimit(40)
+    setPagedAddError('')
     setAddingSelectedSongs(false)
   }
 
   function toggleSelectAllAddSongs() {
-    setSelectedAddSongIds(allAddSongsSelected ? new Set() : new Set(selectableAddSongIds))
+    setSelectedAddSongIds((selectedIds) => {
+      const next = new Set(selectedIds)
+      if (allAddSongsSelected) {
+        for (const id of selectableAddSongIds) {
+          next.delete(id)
+          selectedAddSongsRef.current.delete(id)
+        }
+      } else {
+        for (const song of addSongCandidates) {
+          if (playlistSongIds.has(song.id)) continue
+          next.add(song.id)
+          selectedAddSongsRef.current.set(song.id, song)
+        }
+      }
+      return next
+    })
   }
 
   function closeImportDialog() {
@@ -5441,6 +5520,19 @@ function LibraryScreen({
       if (deleted) {
         const deletedId = pendingSongDeletion.id
         setPendingSongDeletion(null)
+        setPagedSongs((current) => current.filter((song) => song.id !== deletedId))
+        setPagedArtistSongs((current) => current.filter((song) => song.id !== deletedId))
+        setPagedAddSongs((current) => current.filter((song) => song.id !== deletedId))
+        setPagedEditArtistSongs((current) => current.filter((song) => song.id !== deletedId))
+        songCacheRef.current.delete(deletedId)
+        selectedAddSongsRef.current.delete(deletedId)
+        setSelectedAddSongIds((current) => {
+          if (!current.has(deletedId)) return current
+          const next = new Set(current)
+          next.delete(deletedId)
+          return next
+        })
+        if (pagedQueryActive) void reloadPagedLibraryAfterMutation()
         setAlbumDialog((current) => {
           if (!current || !current.songs.some((song) => song.id === deletedId)) return current
           const songs = current.songs.filter((song) => song.id !== deletedId)
@@ -5472,12 +5564,15 @@ function LibraryScreen({
 
   function toggleAddSongSelection(songId: string) {
     if (playlistSongIds.has(songId) || addingSelectedSongs) return
+    const song = addSongCandidates.find((candidate) => candidate.id === songId)
     setSelectedAddSongIds((selectedIds) => {
       const nextSelectedIds = new Set(selectedIds)
       if (nextSelectedIds.has(songId)) {
         nextSelectedIds.delete(songId)
+        selectedAddSongsRef.current.delete(songId)
       } else {
         nextSelectedIds.add(songId)
+        if (song) selectedAddSongsRef.current.set(songId, song)
       }
       return nextSelectedIds
     })
@@ -5485,14 +5580,39 @@ function LibraryScreen({
 
   async function submitSelectedSongs() {
     if (!activePlaylist || selectedAddSongIds.size === 0 || addingSelectedSongs) return
-    const selectedSongs = (libraryPaged ? pagedAddSongs : libraryQueueSongs)
-      .filter((song) => selectedAddSongIds.has(song.id))
+    const playlistId = activePlaylist.id
     setAddingSelectedSongs(true)
-    const added = await onAddSongsToPlaylist(selectedSongs, activePlaylist.id)
-    setAddingSelectedSongs(false)
-    if (added) {
-      closeAddSongDialog()
-      await offline.syncPlaylist(activePlaylist.id)
+    try {
+      const pool = libraryPaged ? pagedAddSongs : libraryQueueSongs
+      const songsById = new Map(pool.map((song) => [song.id, song]))
+      const missing = [...selectedAddSongIds].filter((id) => (
+        !selectedAddSongsRef.current.has(id) && !songsById.has(id)
+      ))
+      if (missing.length > 0) {
+        const fetched = await Promise.all(missing.map(async (id) => {
+          try {
+            return await withAccessToken((accessToken) => getSong(accessToken, id))
+          } catch {
+            return null
+          }
+        }))
+        for (const song of fetched) {
+          if (!song) continue
+          selectedAddSongsRef.current.set(song.id, song)
+          songsById.set(song.id, song)
+        }
+      }
+      const selectedSongs = [...selectedAddSongIds]
+        .map((id) => selectedAddSongsRef.current.get(id) ?? songsById.get(id))
+        .filter((song): song is Song => Boolean(song))
+      if (selectedSongs.length === 0) return
+      const added = await onAddSongsToPlaylist(selectedSongs, playlistId)
+      if (added) {
+        closeAddSongDialog()
+        await offline.syncPlaylist(playlistId)
+      }
+    } finally {
+      setAddingSelectedSongs(false)
     }
   }
 
@@ -5557,7 +5677,10 @@ function LibraryScreen({
           q: query,
           sort: 'title',
           direction: 'asc',
-        })).then((result) => result.songs)
+        })).then((result) => {
+          for (const song of result.songs) rememberSong(song)
+          return result.songs
+        })
       }
       const searchQuery = prepareSearchQuery(query)
       if (searchQuery.tokens.length === 0) return []
@@ -5673,7 +5796,7 @@ function LibraryScreen({
           >
             <Icon name="library" size={19} />
             <span>Library</span>
-            <span className="nav-count">{libraryPaged ? (pagedTotal || libraryTotal) : songs.length}</span>
+            <span className="nav-count">{libraryPaged ? libraryTotal : songs.length}</span>
           </button>
           <button
             className={`sidebar-nav__item${!showProfile && !showMessages && activeCollection === 'liked' ? ' sidebar-nav__item--active' : ''}`}
@@ -6626,8 +6749,8 @@ function LibraryScreen({
                     <span>Songs on this server.</span>
                     <span className="meta-dot" aria-hidden="true">·</span>
                     <span>
-                      {(libraryPaged ? (pagedTotal || libraryTotal) : collectionSongs.length)}{' '}
-                      {(libraryPaged ? (pagedTotal || libraryTotal) : collectionSongs.length) === 1 ? 'song' : 'songs'}
+                      {(libraryPaged ? libraryTotal : collectionSongs.length)}{' '}
+                      {(libraryPaged ? libraryTotal : collectionSongs.length) === 1 ? 'song' : 'songs'}
                     </span>
                   </>
                 ) : activePlaylist ? (
@@ -7784,6 +7907,18 @@ function LibraryScreen({
             <div className="add-song-dialog__list" aria-label="Songs in your library">
               {(loading || (libraryPaged && pagedAddLoading && addSongCandidates.length === 0)) ? (
                 <div className="library-state" role="status">Loading your library…</div>
+              ) : libraryPaged && pagedAddError && addSongCandidates.length === 0 ? (
+                <div className="library-state library-state--empty" role="alert">
+                  <strong>Could not load your library</strong>
+                  <span>{pagedAddError}</span>
+                  <button
+                    className="text-button"
+                    type="button"
+                    onClick={() => setPagedAddReload((value) => value + 1)}
+                  >
+                    Try again
+                  </button>
+                </div>
               ) : addSongCandidates.length > 0 ? (
                 <>
                   {visibleAddSongCandidates.map((song) => {
@@ -7816,24 +7951,34 @@ function LibraryScreen({
                       </label>
                     )
                   })}
-                  {addSongCandidates.length > visibleAddSongCandidates.length && (
+                  {(addSongCandidates.length > visibleAddSongCandidates.length
+                    || (libraryPaged && pagedAddHasMore)) && (
                     <button
                       className="add-song-dialog__more"
                       type="button"
                       disabled={addingSelectedSongs || pagedAddLoadingMore}
                       onClick={() => {
-                        const nextLimit = addSongLimit + 40
-                        setAddSongLimit(nextLimit)
-                        if (libraryPaged && nextLimit >= addSongCandidates.length && pagedAddHasMore) {
+                        const hasHiddenLoaded = addSongCandidates.length > visibleAddSongCandidates.length
+                        const nextLimit = hasHiddenLoaded ? addSongLimit + 40 : addSongLimit
+                        if (hasHiddenLoaded) setAddSongLimit(nextLimit)
+                        if (libraryPaged && pagedAddHasMore
+                          && (!hasHiddenLoaded || nextLimit >= addSongCandidates.length)) {
                           loadMorePagedAddSongs()
                         }
                       }}
                     >
-                      Show {Math.min(40, addSongCandidates.length - visibleAddSongCandidates.length)} more
+                      {addSongCandidates.length > visibleAddSongCandidates.length
+                        ? `Show ${Math.min(40, addSongCandidates.length - visibleAddSongCandidates.length)} more`
+                        : pagedAddLoadingMore
+                          ? 'Loading more songs…'
+                          : pagedAddError ? 'Retry loading more' : 'Load more songs'}
                     </button>
                   )}
                   {libraryPaged && pagedAddLoadingMore && (
                     <div className="library-state" role="status">Loading more songs…</div>
+                  )}
+                  {libraryPaged && pagedAddError && addSongCandidates.length > 0 && (
+                    <p className="add-song-dialog__error" role="alert">{pagedAddError}</p>
                   )}
                 </>
               ) : (
@@ -8051,6 +8196,23 @@ function LibraryScreen({
           onClose={() => setEditingSong(null)}
           onSave={async (edit) => {
             await onUpdateSong(editingSong.id, edit)
+            const updated: Song = {
+              ...editingSong,
+              title: edit.title,
+              artist: edit.artist,
+              album: edit.album,
+              genre: edit.genre ?? null,
+              year: edit.year ?? null,
+              country: edit.country ?? null,
+            }
+            const replace = (list: Song[]) => list.map((song) => (
+              song.id === updated.id ? updated : song
+            ))
+            setPagedSongs(replace)
+            setPagedArtistSongs(replace)
+            setPagedAddSongs(replace)
+            setPagedEditArtistSongs(replace)
+            songCacheRef.current.set(updated.id, updated)
             setEditingSong(null)
           }}
         />
@@ -9648,6 +9810,9 @@ function App() {
       await withFreshAccessToken((accessToken) => deleteSong(accessToken, songId))
       setSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
       setLikedSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
+      setLibraryMeta((current) => current
+        ? { ...current, songCount: Math.max(0, current.songCount - 1) }
+        : current)
       const deletedQueueIndex = playbackQueue.findIndex((song) => song.id === songId)
       setPlaybackQueue((currentQueue) => currentQueue.filter((song) => song.id !== songId))
       originalQueueRef.current = originalQueueRef.current.filter((song) => song.id !== songId)

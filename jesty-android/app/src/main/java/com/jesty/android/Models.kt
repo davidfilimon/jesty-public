@@ -1,6 +1,7 @@
 package com.jesty.android
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 data class AuthTokens(
@@ -159,6 +160,7 @@ data class AlbumRecommendation(
     val coverSongId: String = "",
     val reason: String = "",
     val songs: List<Song> = emptyList(),
+    @Transient val fromMix: Boolean = false,
 )
 
 @Serializable

@@ -10,6 +10,7 @@ final class PartyStore: ObservableObject {
     @Published private(set) var busy = false
     @Published var errorMessage: String?
     @Published var notice: String?
+    @Published private(set) var resolvedSongs: [UUID: Song] = [:]
 
     private weak var session: Session?
     private weak var player: PlayerModel?
@@ -17,7 +18,6 @@ final class PartyStore: ObservableObject {
 
     private var loopTask: Task<Void, Never>?
     private var leaveTask: Task<Void, Never>?
-    private var resolvedSongs: [UUID: Song] = [:]
     private var handledRequests: Set<UUID> = []
     private var handledCommands: Set<UUID> = []
     private var lastPublishAt = Date.distantPast
@@ -88,7 +88,10 @@ final class PartyStore: ObservableObject {
     /// Used by the party sheet to show song titles for requests even when the
     /// library is paged and the tracks are not held in memory.
     func knownSong(_ id: UUID) -> Song? {
-        cachedSong(id)
+        if let resolved = resolvedSongs[id] {
+            return resolved
+        }
+        return library?.songs.first { $0.id == id }
     }
 
     // MARK: - Lifecycle
@@ -118,6 +121,16 @@ final class PartyStore: ObservableObject {
     private func setParty(_ state: PartyState?) {
         let changed = party?.id != state?.id
         party = state
+        if let state {
+            let requestIds = Array(Set(state.requests.map(\.songId)))
+            let missing = requestIds.filter { resolvedSongs[$0] == nil }
+            if !missing.isEmpty {
+                Task { [weak self] in
+                    guard let self else { return }
+                    _ = await self.resolveSongs(missing)
+                }
+            }
+        }
         guard changed else { return }
         player?.partyMembershipDidChange(isFollowing: isFollowing)
 
@@ -442,6 +455,45 @@ final class PartyStore: ObservableObject {
         return song
     }
 
+    /// Resolves the queue in parallel so a guest on a paged library does not wait
+    /// for one round trip per queued song before playback can start.
+    private func resolveSongs(
+        _ ids: [UUID],
+        in libraryById: [UUID: Song]? = nil
+    ) async -> [UUID: Song] {
+        var result: [UUID: Song] = [:]
+        var missing: [UUID] = []
+        var seen = Set<UUID>()
+        for id in ids where seen.insert(id).inserted {
+            if let known = cachedSong(id, in: libraryById) {
+                result[id] = known
+            } else {
+                missing.append(id)
+            }
+        }
+        guard !missing.isEmpty, let session else { return result }
+        let fetched = await withTaskGroup(of: (UUID, Song?).self) { group in
+            for id in missing {
+                group.addTask {
+                    let song = try? await session.authorized { api, token in
+                        try await api.song(id: id, token: token)
+                    }
+                    return (id, song)
+                }
+            }
+            var collected: [UUID: Song] = [:]
+            for await (id, song) in group {
+                if let song { collected[id] = song }
+            }
+            return collected
+        }
+        for (id, song) in fetched {
+            resolvedSongs[id] = song
+        }
+        result.merge(fetched) { _, new in new }
+        return result
+    }
+
     private func follow(_ state: PartyState, networkLagMs: Double = 0) async {
         guard !isHost, let player else { return }
         // When the snapshot landed. A guest still has to open the stream, so the
@@ -458,19 +510,12 @@ final class PartyStore: ObservableObject {
                 libraryById[song.id] = song
             }
         }
-        guard let song = await resolveSong(songId, in: libraryById) else { return }
+        let requested = state.queue.isEmpty ? [songId] : state.queue
+        let resolved = await resolveSongs(Array(Set([songId] + requested)), in: libraryById)
+        guard let song = resolved[songId] else { return }
         guard isFollowing else { return }
 
-        let requested = state.queue.isEmpty ? [songId] : state.queue
-        var queue: [Song] = []
-        queue.reserveCapacity(requested.count)
-        for id in requested {
-            if id == song.id {
-                queue.append(song)
-            } else if let item = await resolveSong(id, in: libraryById) {
-                queue.append(item)
-            }
-        }
+        var queue = requested.compactMap { resolved[$0] }
         if queue.isEmpty {
             queue = [song]
         }

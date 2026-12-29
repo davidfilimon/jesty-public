@@ -270,10 +270,12 @@ struct ArtistView: View {
     private func albumCard(_ card: AlbumCard) -> some View {
         Button {
             if let local = card.local {
-                selectedAlbum = AlbumRecommendation.fromLibrary(
-                    song: local.cover,
-                    songs: localLibrarySongs
-                )
+                Task { @MainActor in
+                    selectedAlbum = await library.albumRecommendation(
+                        for: local.cover,
+                        session: session
+                    )
+                }
             } else if let url = validatedWebURL(card.link) {
                 UIApplication.shared.open(url)
             }

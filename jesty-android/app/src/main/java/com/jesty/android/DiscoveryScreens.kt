@@ -69,9 +69,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 private val commaBandNames = setOf(
     "tyler, the creator",
@@ -522,6 +524,8 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
                 page = result.page + 1
             }
             collected
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (_: Exception) {
             emptyList()
         }
@@ -801,7 +805,9 @@ fun ArtistDialog(viewModel: JestyViewModel, artistName: String, onDismiss: () ->
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
-                    viewModel.deleteSong(song.id)
+                    viewModel.deleteSong(song.id) {
+                        remoteSongs = remoteSongs.filterNot { it.id == song.id }
+                    }
                 }) {
                     Text("Delete", color = JestyColors.Accent)
                 }
@@ -823,9 +829,15 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
     var songs by remember(album) { mutableStateOf(album.songs) }
     var pendingDelete by remember(album) { mutableStateOf<Song?>(null) }
     val isAdmin = viewModel.tokens?.role == "admin"
-    LaunchedEffect(album.album, viewModel.libraryPaged) {
-        if (!viewModel.libraryPaged) return@LaunchedEffect
-        val fetched = runCatching { viewModel.fetchAlbumSongs(album.album) }.getOrNull()
+    LaunchedEffect(album.album, album.artist, viewModel.libraryPaged, album.fromMix) {
+        if (!viewModel.libraryPaged || album.fromMix) return@LaunchedEffect
+        val fetched = try {
+            viewModel.fetchAlbumSongs(album.album, album.artist)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            null
+        }
         if (!fetched.isNullOrEmpty()) {
             songs = fetched
         }
@@ -1287,13 +1299,16 @@ fun AddSongsDialog(
     var pagedPage by remember { mutableIntStateOf(1) }
     var pagedLoading by remember { mutableStateOf(false) }
     var pagedError by remember { mutableStateOf<String?>(null) }
+    var pagedReloadNonce by remember { mutableIntStateOf(0) }
+    val pagedSeq = remember { AtomicLong() }
     val pagedMode = viewModel.libraryPaged
     LaunchedEffect(query) {
         if (query.isNotBlank()) delay(250)
         pagedQuery = query
     }
-    LaunchedEffect(pagedMode, pagedQuery) {
+    LaunchedEffect(pagedMode, pagedQuery, pagedReloadNonce) {
         if (!pagedMode) return@LaunchedEffect
+        val seq = pagedSeq.incrementAndGet()
         pagedLoading = true
         pagedError = null
         pagedPage = 1
@@ -1305,23 +1320,29 @@ fun AddSongsDialog(
                 sort = "title",
                 direction = "asc",
             )
+            if (pagedSeq.get() != seq) return@LaunchedEffect
             pagedSongs = result.songs
             pagedTotal = result.total
             pagedHasMore = result.hasMore
             pagedPage = result.page
+        } catch (failure: CancellationException) {
+            throw failure
         } catch (failure: Exception) {
+            if (pagedSeq.get() != seq) return@LaunchedEffect
             pagedError = failure.message ?: "Could not load the library."
             pagedSongs = emptyList()
             pagedTotal = 0
             pagedHasMore = false
         } finally {
-            pagedLoading = false
+            if (pagedSeq.get() == seq) pagedLoading = false
         }
     }
     fun loadMorePaged() {
         if (!pagedMode || pagedLoading || !pagedHasMore) return
+        val seq = pagedSeq.get()
         scope.launch {
             pagedLoading = true
+            pagedError = null
             try {
                 val next = viewModel.fetchSongsPage(
                     query = pagedQuery,
@@ -1330,15 +1351,20 @@ fun AddSongsDialog(
                     sort = "title",
                     direction = "asc",
                 )
+                if (pagedSeq.get() != seq) return@launch
                 val seen = pagedSongs.map { it.id }.toSet()
                 pagedSongs = pagedSongs + next.songs.filter { it.id !in seen }
                 pagedTotal = next.total
                 pagedHasMore = next.hasMore
                 pagedPage = next.page
+            } catch (failure: CancellationException) {
+                throw failure
             } catch (failure: Exception) {
-                pagedError = failure.message ?: "Could not load more songs."
+                if (pagedSeq.get() == seq) {
+                    pagedError = failure.message ?: "Could not load more songs."
+                }
             } finally {
-                pagedLoading = false
+                if (pagedSeq.get() == seq) pagedLoading = false
             }
         }
     }
@@ -1406,7 +1432,18 @@ fun AddSongsDialog(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = JestyColors.Accent)
                     }
-                } else if (candidates.isEmpty()) {
+                } else if (pagedMode && pagedError != null && candidates.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        PillButton(
+                            text = "Try again",
+                            secondary = true,
+                            onClick = { pagedReloadNonce += 1 },
+                        )
+                    }
+                } else if (candidates.isEmpty() && (!pagedMode || !pagedHasMore)) {
                     Text(
                         "No songs left to add.",
                         color = JestyColors.Secondary,

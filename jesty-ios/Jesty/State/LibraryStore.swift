@@ -148,6 +148,7 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var songs: [Song] = []
     @Published private(set) var libraryMeta: LibraryMeta?
     @Published private(set) var songsVersion = 0
+    @Published private(set) var likedVersion = 0
     private(set) var searchEntries: [SongSearchEntry] = []
 
     var isPaged: Bool {
@@ -346,6 +347,7 @@ final class LibraryStore: ObservableObject {
         libraryMeta = nil
         searchEntries = []
         songsVersion += 1
+        likedVersion += 1
         playlists = []
         likedSongIds = []
         ratings = [:]
@@ -405,6 +407,7 @@ final class LibraryStore: ObservableObject {
         } else {
             likedSongIds.insert(song.id)
         }
+        likedVersion += 1
         do {
             try await session.authorized { api, token in
                 if wasLiked {
@@ -419,6 +422,7 @@ final class LibraryStore: ObservableObject {
             } else {
                 likedSongIds.remove(song.id)
             }
+            likedVersion += 1
             actionError = error.localizedDescription
         }
         busyLikes.remove(song.id)
@@ -548,7 +552,17 @@ final class LibraryStore: ObservableObject {
             songs.removeAll { $0.id == song.id }
             searchEntries.removeAll { $0.song.id == song.id }
             songsVersion += 1
-            likedSongIds.remove(song.id)
+            if likedSongIds.remove(song.id) != nil {
+                likedVersion += 1
+            }
+            if let meta = libraryMeta {
+                libraryMeta = LibraryMeta(
+                    songCount: max(0, meta.songCount - 1),
+                    libraryVersion: meta.libraryVersion,
+                    searchMode: meta.searchMode,
+                    threshold: meta.threshold
+                )
+            }
             actionNotice = "Song deleted."
             return true
         } catch {

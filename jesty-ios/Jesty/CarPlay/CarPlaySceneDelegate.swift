@@ -18,6 +18,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var isLoadingSmartPlaylists = false
     private var pagedLibrarySongs: [Song] = []
     private var pagedLibraryLoading = false
+    private var pagedLibraryLoaded = false
+    private var pagedLibraryError: String?
+    private var pagedLibraryAccountId: UUID?
+    private var pagedLibraryVersion: String?
+    private var pagedLibraryToken = 0
     private var activeUserId: UUID?
     private let environment = AppEnvironment.shared
 
@@ -73,7 +78,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                         self.activeUserId = userId
                         self.smartPlaylists = []
                         self.hasLoadedSmartPlaylists = false
-                        self.pagedLibrarySongs = []
+                        self.resetPagedLibrary()
                         // CarPlay can run without the phone UI, so it must keep the
                         // offline and pending-play stores scoped to this account too.
                         self.configureOffline(tokens)
@@ -92,6 +97,20 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             .store(in: &cancellables)
 
         environment.library.$songs
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshLibrary() }
+            }
+            .store(in: &cancellables)
+
+        environment.library.$libraryMeta
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshLibrary() }
+            }
+            .store(in: &cancellables)
+
+        environment.library.$songsVersion
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.refreshLibrary() }
@@ -124,8 +143,18 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
+    private func resetPagedLibrary() {
+        pagedLibraryToken += 1
+        pagedLibrarySongs = []
+        pagedLibraryLoading = false
+        pagedLibraryLoaded = false
+        pagedLibraryError = nil
+        pagedLibraryAccountId = nil
+        pagedLibraryVersion = nil
+    }
+
     private func refreshLibrary() {
-        guard environment.session.tokens != nil else {
+        guard let userId = environment.session.tokens?.userId else {
             let item = CPListItem(
                 text: "Open Jesty on your iPhone to sign in.",
                 detailText: nil
@@ -137,7 +166,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
         let songs: [Song]
         if environment.library.isPaged {
-            if pagedLibrarySongs.isEmpty {
+            let version = "\(environment.library.libraryMeta?.libraryVersion ?? ""):\(environment.library.songsVersion)"
+            if pagedLibraryAccountId != userId || pagedLibraryVersion != version {
+                resetPagedLibrary()
+                pagedLibraryAccountId = userId
+                pagedLibraryVersion = version
+            }
+            if pagedLibrarySongs.isEmpty && !pagedLibraryLoaded {
                 Task { await loadPagedLibrarySongs() }
                 let item = CPListItem(text: "Loading songs…", detailText: nil)
                 item.isEnabled = false
@@ -150,8 +185,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         guard !songs.isEmpty else {
             let item = CPListItem(
-                text: "No songs in the library yet.",
-                detailText: nil
+                text: pagedLibraryError == nil
+                    ? "No songs in the library yet."
+                    : "Could not load songs.",
+                detailText: pagedLibraryError
             )
             item.isEnabled = false
             libraryTemplate.updateSections([CPListSection(items: [item])])
@@ -167,11 +204,20 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// Paged libraries keep `library.songs` empty; CarPlay still needs a first
     /// page to fill its Songs tab.
     private func loadPagedLibrarySongs() async {
-        guard !pagedLibraryLoading, environment.session.tokens != nil else { return }
+        guard let userId = environment.session.tokens?.userId else { return }
+        if pagedLibraryLoading && pagedLibraryAccountId == userId { return }
+        pagedLibraryToken += 1
+        let requestToken = pagedLibraryToken
         pagedLibraryLoading = true
-        defer { pagedLibraryLoading = false }
+        pagedLibraryAccountId = userId
+        defer {
+            if requestToken == pagedLibraryToken {
+                pagedLibraryLoading = false
+            }
+        }
         var collected: [Song] = []
         var page = 1
+        var failure: String?
         while collected.count < 300 && page <= 3 {
             let result = try? await environment.session.authorized { api, token in
                 try await api.songsPage(
@@ -182,13 +228,22 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                     direction: "asc"
                 )
             }
-            guard let result, !result.songs.isEmpty else { break }
+            guard requestToken == pagedLibraryToken,
+                  environment.session.tokens?.userId == userId else { return }
+            guard let result else {
+                if collected.isEmpty { failure = "Could not load songs." }
+                break
+            }
+            if result.songs.isEmpty { break }
             collected.append(contentsOf: result.songs)
             if !result.hasMore { break }
             page += 1
         }
-        guard !collected.isEmpty else { return }
+        guard requestToken == pagedLibraryToken,
+              environment.session.tokens?.userId == userId else { return }
         pagedLibrarySongs = collected
+        pagedLibraryError = failure
+        pagedLibraryLoaded = true
         refreshLibrary()
     }
 

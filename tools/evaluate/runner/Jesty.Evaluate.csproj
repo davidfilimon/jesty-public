@@ -12,6 +12,10 @@
   <ItemGroup>
     <!-- The server is a web app; pull its framework so the referenced types load. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <!-- Keep the same EF Core patch as Jesty.Music.Api; without this the
+         transitive Npgsql floor (10.0.15) wins and the server assembly fails to
+         load its Relational reference at runtime. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.16" />
     <ProjectReference Include="../../../jesty-server/Jesty.Music.Api.csproj" />
   </ItemGroup>
 

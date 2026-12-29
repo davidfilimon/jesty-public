@@ -208,8 +208,33 @@ public sealed class RadioDjServiceTests
         Assert.Equal("I am loving this track", RadioDjService.PrepareTtsInput("I am loving this track"));
         Assert.Equal("ay emm radio", RadioDjService.PrepareTtsInput("AM radio"));
         Assert.Equal(
-            "ASAP Rocky and Kesha spent 100 dollars on Sign albums",
+            "Ay sap Rocky and Kesha spent 100 dollars on Sign albums",
             RadioDjService.PrepareTtsInput("A$AP Rocky and Ke$ha spent $100 on $ign albums"));
+    }
+
+    [Fact]
+    public void TtsInputPronouncesStylisedArtistsAndKeepsSpeechTags()
+    {
+        Assert.Equal(
+            "Bee You Gee Mafia, Jay peg Mafia and Ay sap Rocky",
+            RadioDjService.PrepareTtsInput("B.U.G. Mafia, JPEGMAFIA and A$AP Rocky"));
+        Assert.Equal(
+            "[chuckle] Turn those speakers up",
+            RadioDjService.PrepareTtsInput("[chuckle] Turn those speakers up"));
+    }
+
+    [Fact]
+    public void SanitizeScriptKeepsAtMostOneNativeSpeechTag()
+    {
+        Assert.Equal(
+            "Oh wait, this is wild!",
+            RadioDjService.SanitizeScript("[chuckles] Oh wait, this is wild!"));
+        Assert.Equal(
+            "[chuckle] Oh wait, this is wild!",
+            RadioDjService.SanitizeScript("[chuckles] [chuckle] Oh wait, this is wild!"));
+        Assert.Equal(
+            "[gasp] One two three",
+            RadioDjService.SanitizeScript("[gasp] One two [laugh] three"));
     }
 
     [Fact]

@@ -114,21 +114,28 @@ in front of Chatterbox on port `8004`:
   `RADIO_DJ_PRONUNCIATIONS`, for example:
 
   ```env
-  RADIO_DJ_PRONUNCIATIONS=T.I.=T I;A$AP=A S A P;SZA=Sizza
+  RADIO_DJ_PRONUNCIATIONS=T.I.=T I;SZA=Sizza
   ```
 
   Years (`1985` → “nineteen eighty five”), `&`, `%`, `feat.`, `DJ`, `FM`, `TV`,
   common initialisms (`EDM`, `BPM`, `USA`, `UK`, `NYC`, `MTV`, `FYI`, `aka`, `etc.`)
   and stylised artist/title spellings (`In Da Club` → “In duh Club”,
-  `Juice WRLD` → “Juice World”, `The Weeknd`, `P!nk`, `SZA`) are expanded
-  automatically. Your `RADIO_DJ_PRONUNCIATIONS` entries still run first and can
-  override any built-in hint.
+  `Juice WRLD` → “Juice World”, `The Weeknd`, `P!nk`, `SZA`, `B.U.G. Mafia` →
+  “Bee You Gee Mafia”, `A$AP` → “Ay sap”, `JPEGMAFIA` → “Jay peg Mafia”) are
+  expanded automatically. Your `RADIO_DJ_PRONUNCIATIONS` entries still run first
+  and can override any built-in hint.
+- **Natural delivery** — the LLM may use one native Chatterbox Turbo delivery
+  tag (`[laugh]`, `[chuckle]`, `[gasp]`, or `[sigh]`) per break when it truly
+  fits; other bracketed stage directions are stripped. Scripts stay short
+  (18–30 words, 1–2 sentences) so Chatterbox renders them in one natural chunk,
+  and TTS temperature defaults to `0.7` to reduce stumbles on artist names.
 - **Script variety** — recent introductions are remembered per listener and
   passed back to the LLM so it does not reuse the same opening every break.
 - **Audio mastering** — when FFmpeg is available the server trims silence,
-  applies a light broadcast EQ/compressor, normalises the voice to -16 LUFS,
-  and pads the clip before it reaches the browser. If FFmpeg is missing the raw
-  voice clip is used.
+  adds FM warmth around 165 Hz, tames synthetic sibilance at 6.5 kHz, applies
+  a light broadcast EQ/compressor, normalises the voice to -16 LUFS, and pads
+  the clip before it reaches the browser. If FFmpeg is missing the raw voice
+  clip is used.
 - **Per-listener custom voice** — each listener can upload 2–10 seconds of
   clean speech plus its exact transcript in Profile → Radio DJ, then switch
   between the server's default voice and their own. The server trims and
@@ -137,10 +144,11 @@ in front of Chatterbox on port `8004`:
   `chatterbox-tts-openai` image and `devnen/Chatterbox-TTS-Server` are supported
   (the latter via `/upload_reference` + JSON `/tts`). If the custom voice fails,
   the break falls back to the server's default voice.
-- **Mixing** — the music ducks to 22% with a short ramp while the host speaks;
-  quiet tracks also lower the host clip proportionally to their unapplied
-  ReplayGain so the voice does not jump out over a quiet master. The browser
-  adds a gentle safety EQ/compressor on top of the mastered clip.
+- **Mixing** — the next track starts under the host at 18% as a subtle radio
+  bed, then ramps smoothly to full level when the break ends; quiet tracks also
+  lower the host clip proportionally to their unapplied ReplayGain so the voice
+  does not jump out over a quiet master. The browser adds a gentle safety
+  EQ/compressor on top of the mastered clip.
 - **Preview** — Profile → Radio DJ and Admin → Setup → Radio DJ both have a
   preview button that uses the same voice/style pipeline as real breaks.
 - **Listening parties** — while hosting a party, the host publishes its active
@@ -180,7 +188,7 @@ Additional appsettings keys (also usable as environment variables, e.g.
 | --- | --- | --- |
 | `RadioDj:MasterAudio` | `true` | Run FFmpeg mastering on synthesized clips |
 | `RadioDj:FfmpegPath` | `ffmpeg` | FFmpeg executable |
-| `RadioDj:TtsTemperature` | *(unset)* | Forwarded to TTS when the server supports it |
+| `RadioDj:TtsTemperature` | `0.7` | Forwarded to TTS when the server supports it |
 | `RadioDj:TtsExaggeration` | *(unset)* | Forwarded to TTS (0.25–2.0) |
 | `RadioDj:TtsCfgWeight` | *(unset)* | Forwarded to TTS (0–1) |
 | `RadioDj:TtsSpeed` | *(unset)* | Forwarded to TTS (0.5–2) |

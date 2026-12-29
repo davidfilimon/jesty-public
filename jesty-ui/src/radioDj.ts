@@ -11,7 +11,7 @@ export interface PlayRadioDjOptions {
 }
 
 /** How far the music ducks while the Radio DJ speaks. */
-export const RADIO_DJ_DUCK_RATIO = 0.22
+export const RADIO_DJ_DUCK_RATIO = 0.18
 
 /** Lowest level the quiet-track compensation can take the host clip to. */
 const RADIO_DJ_MIN_HOST_GAIN = 0.25

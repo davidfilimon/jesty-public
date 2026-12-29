@@ -312,7 +312,7 @@ final class PlayerModel: ObservableObject {
         let receivedAt: Date
     }
 
-    private static let radioDJDuckFactor: Float = 0.22
+    private static let radioDJDuckFactor: Float = 0.18
     private let radioDJClipPlayer = RadioDJAudioPlayer()
     private var radioDJPrepared: PreparedRadioDJ?
     private var hostRadioDJ: HostRadioDJClip?
@@ -337,7 +337,7 @@ final class PlayerModel: ObservableObject {
     private var radioDJStatusLoaded = false
     private var radioDJStatusLoading = false
     private var radioDJStatusTask: Task<Void, Never>?
-    /// 1 is normal music volume, 0.22 while a DJ clip is ducking the music.
+    /// 1 is normal music volume, 0.18 while a DJ clip is ducking the music.
     private var radioDJVolumeScale: Float = 1
     private var radioDJVolumeTask: Task<Void, Never>?
 

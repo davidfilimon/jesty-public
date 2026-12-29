@@ -53,6 +53,9 @@ public sealed partial class RadioDjService
         (new Regex(@"\bP!nk\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Pink"),
         (new Regex(@"\bSZA\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Sizza"),
         (new Regex(@"\bPlayboi\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Playboy"),
+        (new Regex(@"\bA\$AP\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Ay sap"),
+        (new Regex(@"(?<!\w)B\.U\.G\.?(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Bee You Gee"),
+        (new Regex(@"\bJPEGMAFIA\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Jay peg Mafia"),
         (new Regex(@"\b2pac\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Tupac"),
         (new Regex(@"(?<!\w)\*?NSYNC\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "in sync"),
         (new Regex(@"\b6ix9ine\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant), "Six Nine"),
@@ -821,7 +824,7 @@ public sealed partial class RadioDjService
             {
                 model = settings.LlmModel,
                 temperature = 0.9,
-                max_tokens = 140,
+                max_tokens = 90,
                 messages = new object[]
                 {
                     new
@@ -830,11 +833,12 @@ public sealed partial class RadioDjService
                         content =
                             $"{HostSystemPrompt} {StyleCue(settings.Style)} " +
                             $"Station name: {context.StationName}. " +
-                            "Write an electric, playful, spontaneous live FM radio break (2 to 3 lively sentences, around 30 to 46 words) bridging from the last track into the next song. " +
+                            "Write a punchy, electric, spontaneous live FM radio break (1 to 2 short sentences, around 18 to 30 words) bridging from the last track into the next song. " +
                             "Start with a fun natural reaction (like 'Oh wait!', 'Yes!', 'Hold everything!', or 'Okay, hear me out!'), tease the mood, era, or listening habit, and hype up the next artist and track with huge energy. " +
                             "Avoid generic corporate filler like 'hope you are having a great day'. Use exclamation marks, dashes, and short punchy phrases so it sounds super alive when spoken. " +
+                            "Rarely, and only when it truly fits, you may include at most ONE native voice tag from [laugh], [chuckle], [gasp] or [sigh] in exactly that lowercase bracket form. " +
                             recentCue +
-                            " Output ONLY the spoken words: no quotation marks, no stage directions, no brackets, no emojis, no hashtags."
+                            " Output ONLY the spoken words: no quotation marks, no stage directions, no brackets other than those voice tags, no emojis, no hashtags."
                     },
                     new
                     {
@@ -1171,6 +1175,23 @@ public sealed partial class RadioDjService
 
         var cleaned = ThinkBlockPattern().Replace(raw, " ");
         cleaned = StageDirectionPattern().Replace(cleaned, " ");
+        var speechTagKept = false;
+        cleaned = BracketPattern().Replace(cleaned, match =>
+        {
+            if (speechTagKept)
+            {
+                return " ";
+            }
+
+            var tag = SpeechTagPattern().Match(match.Value);
+            if (!tag.Success)
+            {
+                return " ";
+            }
+
+            speechTagKept = true;
+            return $"[{tag.Groups[1].Value.ToLowerInvariant()}]";
+        });
         cleaned = cleaned.Replace("\"", string.Empty, StringComparison.Ordinal)
             .Replace("\r", " ", StringComparison.Ordinal)
             .Replace("\n", " ", StringComparison.Ordinal)
@@ -1576,55 +1597,55 @@ public sealed partial class RadioDjService
     {
         "oldie" =>
         [
-            "Oh, stop everything right now! We're spinning the dial all the way back to {year} on {station}! Honestly, this record hasn't aged a single second — turn those speakers all the way up for {artist} with {title}!",
-            "Wait a second — YES! Leaving {prevArtist} behind and throwing it straight back to the {decade}! You already know every single word to this one, don't even pretend you don't — here's {artist} with {title}!",
-            "Okay, tell me you don't immediately smile when this one comes on! Straight out of {year}, zero skips on {station} — let's turn it up loud for {artist} and {title}!"
+            "Oh, stop everything! We're spinning all the way back to {year} on {station} — turn it up for {artist} with {title}!",
+            "Wait — YES! Straight back to the {decade} after {prevArtist} — you know every word, so sing along with {artist} and {title}!",
+            "Tell me this doesn't make you smile! Straight out of {year} on {station} — turn it up for {artist} and {title}!"
         ],
         "era-jump" =>
         [
-            "Whoa, talk about a plot twist! We literally just jumped off {prevArtist} and launched straight back into {year} on {station}! Love the chaos — crank it up for {artist} with {title}!",
-            "Hold everything! Only on {station} do we fly straight from {prevArtist} into a {decade} anthem without even blinking! Hands up — here comes {artist} and {title}!"
+            "Whoa, plot twist! From {prevArtist} straight back to {year} on {station} — crank it up for {artist} with {title}!",
+            "Hold on! Only on {station} do we fly from {prevArtist} into a {decade} anthem — hands up for {artist} and {title}!"
         ],
         "throwback" =>
         [
-            "Oh yes!! Take me straight back to {year} right this second! After {prevArtist}, we're unlocking a massive {decade} throwback on {station} — sing it loud, it's {artist} with {title}!",
-            "No way — this one! Pure {decade} gold coming right up on {station}! Remember how hard this hit in {year}? Turn it up for {title} by {artist}!"
+            "Oh yes! After {prevArtist}, we're unlocking a massive {decade} throwback on {station} — sing it loud for {artist} and {title}!",
+            "No way — this one! Pure {decade} gold on {station}, straight from {year} — turn it up for {title} by {artist}!"
         ],
         "artist-streak" =>
         [
-            "Haha, okay, clearly we are NOT done with {artist} yet — and honestly, why would we be?! You're locked in to {station}, keeping the streak red hot with {title}!",
-            "Back to back {artist} on {station}! One track was never going to be enough, so don't touch a thing — we're diving straight into {title}!"
+            "Clearly we are NOT done with {artist} yet — why would we be? Keeping the streak red hot on {station} with {title}!",
+            "Back to back {artist} on {station}! One track was never enough — don't touch a thing, here's {title}!"
         ],
         "rediscovery" =>
         [
-            "Oh!! Where on earth has this tune been hiding?! It's been ages since you last spun this gem, so we're bringing it straight back to life on {station} — welcome back {artist} with {title}!",
-            "Wait, remember this one?! We just raided the back of your library and pulled out an absolute banger you haven't heard in forever — here's {artist} with {title}!"
+            "Where has this tune been hiding?! It's been ages, so {station} is bringing it back — welcome back {artist} with {title}!",
+            "Wait, remember this one?! We raided the back of your library for a forgotten banger — here's {artist} with {title}!"
         ],
         "favorite" =>
         [
-            "Aha! We both know there is zero chance you're skipping this next one! One of your absolute all-time favorites just jumped back onto {station} — volume all the way up for {artist} with {title}!",
-            "Oh, here comes the anthem! Right after {prevArtist}, we're dropping a certified heavy hitter you clearly love — let's go! It's {title} by {artist}!"
+            "Aha! Zero chance you're skipping this one! An all-time favorite is back on {station} — volume up for {artist} with {title}!",
+            "Oh, here comes the anthem! Right after {prevArtist}, a certified heavy hitter you love — let's go, {title} by {artist}!"
         ],
         "energy-up" =>
         [
-            "Alright, wake up everybody! Leaving {prevArtist} in the rearview and slamming the gas pedal right down on {station} — turn it up loud for {artist} with {title}!",
-            "Yes! Time to crank the energy straight through the roof! No slowing down on {station} — here comes {artist} with {title}!"
+            "Wake up everybody! Leaving {prevArtist} in the rearview and slamming the gas on {station} — turn it up for {artist} with {title}!",
+            "Yes! Energy straight through the roof! No slowing down on {station} — here comes {artist} with {title}!"
         ],
         "energy-down" =>
         [
-            "Okay, catch your breath for two seconds! After {prevArtist}, we're switching gears and gliding into something super smooth on {station} — vibe out to {title} by {artist}.",
-            "Ooh, nice little breather right here! Dropping the tempo just a touch on {station} — let {artist} take it from here with {title}."
+            "Catch your breath for two seconds! After {prevArtist}, we're switching gears into something smooth on {station} — vibe out to {title} by {artist}.",
+            "Ooh, nice little breather! Dropping the tempo on {station} — let {artist} take it from here with {title}."
         ],
         "late-night" =>
         [
-            "Still awake out there?! Love that for us — {station} is wide awake with you! Sliding right out of {prevArtist} and keeping the night alive with {artist} and {title}!",
-            "Midnight club, hands up! City lights, zero commercials, and pure bangers right here on {station} — coming up next, it's {title} by {artist}!"
+            "Still awake out there?! {station} is wide awake with you — after {prevArtist}, keeping the night alive with {artist} and {title}!",
+            "Midnight club, hands up! Zero commercials, pure bangers on {station} — coming up next, {title} by {artist}!"
         ],
         _ =>
         [
-            "Oh, I love this next pick! That was {prevArtist}, and your queue is honestly showing off right now on {station} — turn it right up for {artist} with {title}!",
-            "Yes! Don't touch that dial — zero ads, nonstop tunes right here on {station}, and dropping in hot right now it's {title} by {artist}!",
-            "Okay, hear me out — this transition is immaculate! Straight after {prevArtist}, we're rolling straight into {artist} with {title}!"
+            "Oh, I love this next pick! After {prevArtist}, your queue is showing off on {station} — turn it up for {artist} with {title}!",
+            "Yes! Don't touch that dial — zero ads, nonstop tunes on {station} — here's {title} by {artist}!",
+            "Okay, hear me out — this transition is immaculate! Straight after {prevArtist}, here's {artist} with {title}!"
         ]
     };
 
@@ -1821,7 +1842,7 @@ public sealed partial class RadioDjService
             TtsApiKey: configuration["RadioDj:TtsApiKey"]?.Trim(),
             TtsModel: ttsModel,
             TtsVoices: ttsVoices,
-            TtsTemperature: ParseOptionalDouble(configuration["RadioDj:TtsTemperature"], 0.05, 5),
+            TtsTemperature: ParseOptionalDouble(configuration["RadioDj:TtsTemperature"], 0.05, 5) ?? 0.7,
             TtsExaggeration: ParseOptionalDouble(configuration["RadioDj:TtsExaggeration"], 0.25, 2),
             TtsCfgWeight: ParseOptionalDouble(configuration["RadioDj:TtsCfgWeight"], 0, 1),
             TtsSpeed: ParseOptionalDouble(configuration["RadioDj:TtsSpeed"], 0.5, 2),
@@ -1961,8 +1982,16 @@ public sealed partial class RadioDjService
     [GeneratedRegex(@"<think>.*?</think>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex ThinkBlockPattern();
 
-    [GeneratedRegex(@"\[[^\]]*\]|\([^)]*\b(laughs|chuckles|music|jingle|beat|sfx)\b[^)]*\)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\([^)]*\b(laughs|chuckles|music|jingle|beat|sfx)\b[^)]*\)", RegexOptions.IgnoreCase)]
     private static partial Regex StageDirectionPattern();
+
+    [GeneratedRegex(@"\[[^\]]*\]")]
+    private static partial Regex BracketPattern();
+
+    // Native Chatterbox Turbo delivery tags; everything else in brackets is a
+    // stage direction and gets stripped.
+    [GeneratedRegex(@"^\[\s*(laugh|chuckle|gasp|sigh)\s*\]$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SpeechTagPattern();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespacePattern();

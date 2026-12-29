@@ -44,7 +44,7 @@ enum class UpNextTuner(val id: String, val label: String) {
 }
 
 private const val RADIO_TAIL = 10
-private const val RADIO_DJ_DUCK_RATIO = 0.22f
+private const val RADIO_DJ_DUCK_RATIO = 0.18f
 private const val RADIO_DJ_FADE_IN_MS = 60L
 
 /// UI-side controller for the player living in PlaybackService. A MediaController

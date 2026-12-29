@@ -13,18 +13,20 @@ internal static class RadioDjAudioMaster
     private const int MaxMasteredBytes = 8 * 1024 * 1024;
     private static readonly TimeSpan MasteringTimeout = TimeSpan.FromSeconds(15);
 
-    // Trim leading/trailing silence, clean rumble and low-mids, lift presence,
-    // level the voice, normalise to -16 LUFS, then fade the last syllable into a
-    // short natural post-roll. The fade prevents the sentence ending on a hard
-    // cutoff/click, and the silence gives the browser time to drain its Web Audio
-    // buffer before the context is closed.
+    // Trim leading/trailing silence, clean rumble and low-mids, add FM warmth,
+    // lift presence, tame the synthetic 6.5 kHz sibilance, level the voice,
+    // normalise to -16 LUFS, then fade the last syllable into a short natural
+    // post-roll. The fade prevents the sentence ending on a hard cutoff/click,
+    // and the silence gives the browser time to drain its Web Audio buffer
+    // before the context is closed.
     private const string FilterChain =
         "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB," +
         "areverse,silenceremove=start_periods=1:start_duration=0.05:start_threshold=-50dB,areverse," +
         "highpass=f=85," +
+        "equalizer=f=165:t=q:w=1:g=1.5," +
         "equalizer=f=300:t=q:w=1:g=-1.5," +
         "equalizer=f=3200:t=q:w=0.9:g=2," +
-        "treble=g=0.8:f=8000," +
+        "equalizer=f=6500:t=q:w=1:g=-1.5," +
         "acompressor=threshold=-18dB:ratio=4:attack=5:release=120:makeup=2," +
         "loudnorm=I=-16:TP=-1.5:LRA=11," +
         "afade=t=in:st=0:d=0.06," +

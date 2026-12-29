@@ -16,6 +16,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// "fetch while empty" path would loop forever on every refresh.
     private var hasLoadedSmartPlaylists = false
     private var isLoadingSmartPlaylists = false
+    private var pagedLibrarySongs: [Song] = []
+    private var pagedLibraryLoading = false
     private var activeUserId: UUID?
     private let environment = AppEnvironment.shared
 
@@ -71,6 +73,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                         self.activeUserId = userId
                         self.smartPlaylists = []
                         self.hasLoadedSmartPlaylists = false
+                        self.pagedLibrarySongs = []
                         // CarPlay can run without the phone UI, so it must keep the
                         // offline and pending-play stores scoped to this account too.
                         self.configureOffline(tokens)
@@ -132,7 +135,19 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             return
         }
 
-        let songs = Array(environment.library.songs.prefix(300))
+        let songs: [Song]
+        if environment.library.isPaged {
+            if pagedLibrarySongs.isEmpty {
+                Task { await loadPagedLibrarySongs() }
+                let item = CPListItem(text: "Loading songs…", detailText: nil)
+                item.isEnabled = false
+                libraryTemplate.updateSections([CPListSection(items: [item])])
+                return
+            }
+            songs = Array(pagedLibrarySongs.prefix(300))
+        } else {
+            songs = Array(environment.library.songs.prefix(300))
+        }
         guard !songs.isEmpty else {
             let item = CPListItem(
                 text: "No songs in the library yet.",
@@ -147,6 +162,34 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         libraryTemplate.updateSections([
             CPListSection(items: items, header: "Songs", sectionIndexTitle: nil)
         ])
+    }
+
+    /// Paged libraries keep `library.songs` empty; CarPlay still needs a first
+    /// page to fill its Songs tab.
+    private func loadPagedLibrarySongs() async {
+        guard !pagedLibraryLoading, environment.session.tokens != nil else { return }
+        pagedLibraryLoading = true
+        defer { pagedLibraryLoading = false }
+        var collected: [Song] = []
+        var page = 1
+        while collected.count < 300 && page <= 3 {
+            let result = try? await environment.session.authorized { api, token in
+                try await api.songsPage(
+                    token: token,
+                    page: page,
+                    pageSize: 200,
+                    sort: "title",
+                    direction: "asc"
+                )
+            }
+            guard let result, !result.songs.isEmpty else { break }
+            collected.append(contentsOf: result.songs)
+            if !result.hasMore { break }
+            page += 1
+        }
+        guard !collected.isEmpty else { return }
+        pagedLibrarySongs = collected
+        refreshLibrary()
     }
 
     private func refreshPlaylists() {

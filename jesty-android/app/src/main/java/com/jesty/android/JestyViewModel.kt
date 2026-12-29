@@ -2168,7 +2168,14 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                         ?: throw IllegalStateException("Could not open that file.")
                 }
                 val parsed = parsePlaylistFile(text, fallbackName).getOrThrow()
-                val match = matchPlaylistFile(parsed, songs)
+                // A paged library keeps `songs` empty; fetch the full list once
+                // for matching so importing a playlist file still works.
+                val sourceSongs = if (libraryPaged && songs.isEmpty()) {
+                    authorized { token -> api.get<List<Song>>("/api/songs", token) }
+                } else {
+                    songs
+                }
+                val match = matchPlaylistFile(parsed, sourceSongs)
                 if (match.songs.isEmpty()) {
                     throw IllegalStateException("No song from \"${parsed.name}\" is in this library.")
                 }

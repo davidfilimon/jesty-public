@@ -9459,7 +9459,12 @@ function App() {
       const text = await file.text()
       const fallbackName = file.name.replace(/\.[^.]+$/, '') || 'Imported playlist'
       const parsed = parsePlaylistFile(text, fallbackName)
-      const { songs: matched, missing } = matchPlaylistSongs(parsed, songs)
+      // In paged mode `songs` is intentionally empty; fetch the full list once
+      // for matching so importing a playlist file still works.
+      const sourceSongs = libraryMeta?.searchMode === 'paged' && songs.length === 0
+        ? await withFreshAccessToken((accessToken) => getSongs(accessToken))
+        : songs
+      const { songs: matched, missing } = matchPlaylistSongs(parsed, sourceSongs)
       if (matched.length === 0) {
         setActionError(`No song from “${parsed.name}” is in this library.`)
         return

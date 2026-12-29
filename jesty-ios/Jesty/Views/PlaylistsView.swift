@@ -212,7 +212,15 @@ struct PlaylistsView: View {
                 data,
                 fallbackName: url.deletingPathExtension().lastPathComponent
             )
-            let match = PlaylistFiles.match(file, library: library.songs)
+            // A paged library does not keep every song in memory; pull the
+            // list once for matching when the importer runs.
+            var librarySongs = library.songs
+            if library.isPaged {
+                librarySongs = (try? await session.authorized { api, token in
+                    try await api.songs(token: token)
+                }) ?? library.songs
+            }
+            let match = PlaylistFiles.match(file, library: librarySongs)
             guard !match.songs.isEmpty else {
                 importError = "No song from “\(file.name)” is in this library."
                 return

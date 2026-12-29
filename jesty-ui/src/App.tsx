@@ -2385,15 +2385,15 @@ function LibraryScreen({
     let timer: number | undefined
     const clientId = getClientId()
 
-    const applyCommand = (command: DeviceCommand) => {
+    const applyCommand = async (command: DeviceCommand) => {
       if (command.type === 'pause') {
         audioRef.current?.pause()
         return
       }
 
       if (command.songId) {
-        const song = songsRef.current.find((item) => item.id === command.songId)
-        if (!song) return
+        const song = findKnownSong(command.songId) ?? await loadPartySong(command.songId)
+        if (!song || !active) return
         pendingSeekRef.current = { position: command.positionSeconds ?? 0, at: Date.now(), playing: false }
         void playSongRef.current(song, [song], 'Another device', 0)
         return
@@ -2410,7 +2410,7 @@ function LibraryScreen({
         if (!active) return
         setDevices(result)
         if (result.command) {
-          applyCommand(result.command)
+          void applyCommand(result.command)
         }
         if (result.shouldPause && isPlayingRef.current && !partyActiveRef.current) {
           audioRef.current?.pause()
@@ -4764,13 +4764,16 @@ function LibraryScreen({
       const mono = typeof performance !== 'undefined' && typeof performance.now === 'function'
         ? performance.now()
         : wall
-      const wallDelta = wall - lastWall
+      const previousWall = lastWall
+      const wallDelta = wall - previousWall
       const monoDelta = mono - lastMono
       lastWall = wall
       lastMono = mono
       const slept = wallDelta - monoDelta > 10_000
         || (wallDelta > 30_000 && document.visibilityState === 'visible')
-      if (!slept || !playbackUrlRef.current) return
+      // A play pressed after the lid opened wins over the delayed timer tick.
+      const playedSinceGap = lastExplicitPlayAtRef.current > previousWall
+      if (!slept || !playbackUrlRef.current || playedSinceGap) return
       sleepEventSeenRef.current = true
       sleepEpochRef.current = explicitPlayEpochRef.current
       audioNeedsRecoveryRef.current = true

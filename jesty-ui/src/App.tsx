@@ -1914,6 +1914,13 @@ function LibraryScreen({
   // so opening the lid never starts music by itself.
   const autoResumeBlockedRef = useRef(false)
   const playGuardIntervalRef = useRef<number | null>(null)
+  // Counts listener-initiated plays so a late wake/visibility event cannot pause
+  // a track that was already started after the sleep/lid-open.
+  const explicitPlayEpochRef = useRef(0)
+  const lastExplicitPlayAtRef = useRef(0)
+  const sleepEpochRef = useRef(0)
+  const sleepEventSeenRef = useRef(false)
+  const hiddenEpochRef = useRef(0)
   // After sleep, the WebView can keep an <audio> element whose stream/ticket or
   // audio pipeline is dead: play() then runs silently until the source is
   // reloaded. The next explicit play refreshes the ticket and reloads the deck.
@@ -2601,6 +2608,8 @@ function LibraryScreen({
   const resumePlayback = useCallback(() => {
     const audio = audioRef.current
     if (!audio || !playbackUrlRef.current) return
+    explicitPlayEpochRef.current += 1
+    lastExplicitPlayAtRef.current = Date.now()
     autoResumeBlockedRef.current = false
     playGuardUntilRef.current = 0
     resumeEqualizer()
@@ -3353,6 +3362,8 @@ function LibraryScreen({
         partyPauseAfterLoadRef.current = false
         pauseIfPlaying(radio)
       } else {
+        explicitPlayEpochRef.current += 1
+        lastExplicitPlayAtRef.current = Date.now()
         autoResumeBlockedRef.current = false
         playGuardUntilRef.current = 0
         void radio.play().catch(() => undefined)
@@ -3421,6 +3432,8 @@ function LibraryScreen({
       setIsPlaying(true)
       setMediaSessionPlaybackState('playing')
       syncNativeMediaState(buildNativeMediaState(true, true))
+      explicitPlayEpochRef.current += 1
+      lastExplicitPlayAtRef.current = Date.now()
       autoResumeBlockedRef.current = false
       playGuardUntilRef.current = 0
       void next.play().catch(() => undefined)
@@ -3457,6 +3470,8 @@ function LibraryScreen({
       partyPauseAfterLoadRef.current = false
       pauseIfPlaying(next)
     } else {
+      explicitPlayEpochRef.current += 1
+      lastExplicitPlayAtRef.current = Date.now()
       autoResumeBlockedRef.current = false
       playGuardUntilRef.current = 0
       void next.play().catch(() => undefined)
@@ -4589,12 +4604,24 @@ function LibraryScreen({
       const audio = audioRef.current
       if (!audio) return
       if (action === 'sleep') {
+        sleepEventSeenRef.current = true
+        sleepEpochRef.current = explicitPlayEpochRef.current
         autoResumeBlockedRef.current = Boolean(playbackUrlRef.current)
         audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
         if (!audio.paused) audio.pause()
         return
       }
       if (action === 'wake') {
+        // A delayed wake event can arrive after the listener already pressed
+        // Play on the opened lid; do not stop that explicit playback. The sleep
+        // event can also be lost while the WebView is suspended, in which case
+        // a fresh explicit play is the only signal that this play is wanted.
+        const playedSinceSleep = sleepEventSeenRef.current
+          && explicitPlayEpochRef.current !== sleepEpochRef.current
+        const startedJustNow = !sleepEventSeenRef.current
+          && Date.now() - lastExplicitPlayAtRef.current < 10_000
+        sleepEventSeenRef.current = false
+        if (playedSinceSleep || startedJustNow) return
         // The device stack can resume the element once it is back; keep it still.
         // The stream/decoder may also be dead, so the next explicit play reloads
         // it with a fresh ticket instead of running silently.
@@ -4618,12 +4645,15 @@ function LibraryScreen({
     const onVisible = () => {
       if (document.visibilityState === 'hidden') {
         hiddenAtRef.current = Date.now()
+        hiddenEpochRef.current = explicitPlayEpochRef.current
         audioPausedOnHideRef.current = audioRef.current?.paused ?? true
         return
       }
       if (document.visibilityState !== 'visible') return
       const hiddenFor = hiddenAtRef.current === null ? 0 : Date.now() - hiddenAtRef.current
       hiddenAtRef.current = null
+      const playedWhileHidden = explicitPlayEpochRef.current !== hiddenEpochRef.current
+      if (playedWhileHidden) return
       const pausedBefore = audioPausedOnHideRef.current
       if (audioRef.current?.paused || pausedBefore) {
         // If it was paused when hidden and is playing now, WebKit resumed it.

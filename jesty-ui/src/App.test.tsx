@@ -3797,6 +3797,88 @@ describe('Jesty UI', () => {
     expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
   })
 
+  it('does not stop playback when a delayed wake event follows an explicit play', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(
+      screen.getByLabelText('Audio player').getAttribute('src'),
+    ).toBe('/api/songs/song-1/stream'))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+
+    const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+    bridge.__jestySystemEvent?.('sleep')
+    // The listener presses Play before the wake event is delivered.
+    Object.defineProperty(audio, 'paused', { configurable: true, value: true })
+    fireEvent.keyDown(document, { code: 'Space', key: ' ' })
+    await waitFor(() => expect(play).toHaveBeenCalled())
+    pause.mockClear()
+
+    bridge.__jestySystemEvent?.('wake')
+    expect(pause).not.toHaveBeenCalled()
+  })
+
+  it('does not stop a song started just before a delayed wake without a sleep event', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(
+      screen.getByLabelText('Audio player').getAttribute('src'),
+    ).toBe('/api/songs/song-1/stream'))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+    expect(play).toHaveBeenCalled()
+    pause.mockClear()
+
+    const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+    bridge.__jestySystemEvent?.('wake')
+    expect(pause).not.toHaveBeenCalled()
+  })
+
+  it('keeps playback started while the tab was hidden when the tab returns', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(
+      screen.getByLabelText('Audio player').getAttribute('src'),
+    ).toBe('/api/songs/song-1/stream'))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(audio, 'paused', { configurable: true, value: true })
+    fireEvent.keyDown(document, { code: 'Space', key: ' ' })
+    await waitFor(() => expect(play).toHaveBeenCalled())
+    pause.mockClear()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(pause).not.toHaveBeenCalled()
+  })
+
   it('reloads the deck with a fresh ticket when play resumes after sleep', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)

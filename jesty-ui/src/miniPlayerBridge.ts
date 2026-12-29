@@ -31,6 +31,11 @@ export interface MiniPartyMember {
   isYou: boolean
 }
 
+export interface MiniRadioDjState {
+  script: string
+  voiceLabel: string
+}
+
 export interface MiniPartyState {
   code: string
   isHost: boolean
@@ -61,6 +66,7 @@ export interface MiniPlaybackState {
   partyBusy: boolean
   partyError: string
   partyNotice: string
+  radioDj?: MiniRadioDjState | null
 }
 
 export const emptyMiniPlaybackState: MiniPlaybackState = {
@@ -84,6 +90,7 @@ export const emptyMiniPlaybackState: MiniPlaybackState = {
   partyBusy: false,
   partyError: '',
   partyNotice: '',
+  radioDj: null,
 }
 
 export type HostToMiniMessage =

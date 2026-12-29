@@ -20,6 +20,7 @@ mod discord;
 mod media;
 mod mini;
 mod offline;
+mod overlay;
 mod power;
 mod shortcuts;
 mod taskbar;
@@ -121,6 +122,7 @@ fn main() {
                     .expect("valid UI URL")
             };
             mini::init(url.as_str());
+            overlay::init(url.as_str());
             let allowed_origin = (
                 url.scheme().to_string(),
                 url.host_str().unwrap_or("").to_string(),
@@ -192,8 +194,15 @@ fn main() {
             let show_item = MenuItem::with_id(app, "show", "Show Jesty", true, None::<&str>)?;
             let mini_item =
                 MenuItem::with_id(app, "mini", "Show / hide mini player", true, None::<&str>)?;
+            let overlay_item = MenuItem::with_id(
+                app,
+                "overlay",
+                "Show / hide overlay HUD",
+                true,
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Jesty", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &mini_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &mini_item, &overlay_item, &quit_item])?;
             let tray_builder = TrayIconBuilder::with_id("jesty-tray");
             #[cfg(target_os = "macos")]
             let tray_builder =
@@ -208,6 +217,9 @@ fn main() {
                     "show" => show_main_window(app),
                     "mini" => {
                         let _ = mini::toggle(app);
+                    }
+                    "overlay" => {
+                        let _ = overlay::toggle(app);
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -549,6 +561,43 @@ fn mini_route(
     }
 }
 
+fn overlay_route(
+    method: &Method,
+    path: &str,
+    raw_url: &str,
+    app: &tauri::AppHandle,
+) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
+    if !path.starts_with("/__overlay/") {
+        return None;
+    }
+    if path == "/__overlay/status" && method == &Method::Get {
+        return Some(json_response(
+            200,
+            json!({ "interactive": overlay::interactive() }),
+        ));
+    }
+    if method != &Method::Post {
+        return Some(json_response(405, json!({ "error": "use POST" })));
+    }
+
+    match path {
+        "/__overlay/toggle" => Some(match overlay::toggle(app) {
+            Ok(visible) => json_response(200, json!({ "visible": visible })),
+            Err(error) => json_response(500, json!({ "error": error })),
+        }),
+        "/__overlay/mode" => {
+            let interactive = offline::query_param(raw_url, "interactive")
+                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(match overlay::set_interactive(app, interactive) {
+                Ok(active) => json_response(200, json!({ "interactive": active })),
+                Err(error) => json_response(500, json!({ "error": error })),
+            })
+        }
+        _ => Some(json_response(404, json!({ "error": "not found" }))),
+    }
+}
+
 /// Keeps the native global shortcuts in sync with the keybinds stored by the UI
 /// and suspends them while the settings card is recording a new key.
 fn keybinds_route(
@@ -812,6 +861,7 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     if (path.starts_with("/__update/")
         || path.starts_with("/__media/")
         || path.starts_with("/__mini/")
+        || path.starts_with("/__overlay/")
         || path.starts_with("/__audio/")
         || path.starts_with("/__keybinds/"))
         && !offline_request_allowed(&request, &raw_url)
@@ -836,6 +886,11 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     }
 
     if let Some(response) = mini_route(&method, path, &raw_url, app) {
+        let _ = request.respond(response);
+        return;
+    }
+
+    if let Some(response) = overlay_route(&method, path, &raw_url, app) {
         let _ = request.respond(response);
         return;
     }

@@ -8,6 +8,7 @@ import {
   type HostToMiniMessage,
   type MiniLyricsPayload,
   type MiniPartyState,
+  type MiniRadioDjState,
   type MiniPlaybackState,
   type MiniQueueTuner,
   type MiniToHostMessage,
@@ -55,6 +56,7 @@ export interface MiniPlayerHostInput {
   partyBusy: boolean
   partyError: string
   partyNotice: string
+  radioDj?: MiniRadioDjState | null
   findSong: (songId: string) => Song | undefined
   searchSongs: (query: string) => Song[] | Promise<Song[]>
   withAccessToken: WithAccessToken
@@ -94,6 +96,7 @@ function snapshot(input: MiniPlayerHostInput): MiniPlaybackState {
     partyBusy: input.partyBusy,
     partyError: input.partyError,
     partyNotice: input.partyNotice,
+    radioDj: input.radioDj ?? null,
   }
 }
 
@@ -286,6 +289,8 @@ export function useMiniPlayerHost(input: MiniPlayerHostInput): void {
     input.partyBusy,
     input.partyError,
     input.partyNotice,
+    input.radioDj?.script,
+    input.radioDj?.voiceLabel,
   ])
 
   useEffect(() => {

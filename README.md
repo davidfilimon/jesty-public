@@ -129,9 +129,11 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
   equalizer with presets, custom presets and per-output profiles, AutoEq
   headphone correction with device detection, synced lyrics, ListenBrainz
   scrobbling.
-- **Desktop extras** — a tray app with a mini player, configurable global keyboard
-  shortcuts that work even when Jesty is in the background, and optional Discord
-  Rich Presence showing what you are listening to, including album art.
+- **Desktop extras** — a tray app with a mini player, a click-through overlay
+  HUD (track, progress, synced lyrics, Radio DJ ON AIR; `Alt+Shift+J` toggles
+  interactive controls), configurable global keyboard shortcuts that work even
+  when Jesty is in the background, and optional Discord Rich Presence showing
+  what you are listening to, including album art.
 - **Admin** — stats, live logs, console, invites, server updates, tunnel setup.
 
 ## Clients
@@ -139,7 +141,7 @@ systemd unit, Tailscale/Cloudflare tunnel and backup scripts are documented in
 | Client | Stack | Highlights |
 | --- | --- | --- |
 | **Web UI** | React 19, TypeScript, Vite | Served directly by the server in Docker; responsive phone layout; full library, Home, playlists, radio, parties, messages, profile |
-| **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, mini player, global keyboard shortcuts, Discord Rich Presence, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
+| **Desktop** | Tauri 2 (macOS, Windows, Linux) | Native window, tray, mini player, click-through overlay HUD, global keyboard shortcuts, Discord Rich Presence, in-app auto-update via `latest.json`; see [`jesty-desktop/README.md`](jesty-desktop/README.md) |
 | **iOS** | SwiftUI (iOS 17+) | Background audio, lock-screen controls, AirPlay route picker, overlapping crossfade, offline downloads, queue persistence, synced lyrics, APNs push notifications, in-app account deletion (CarPlay ready once Apple approves the entitlement); see [`jesty-ios/README.md`](jesty-ios/README.md) |
 | **Android** | Kotlin + Jetpack Compose | iOS-parity flows: Home filters/album shelf, artist/album/similar pages, playlist members, cover upload and M3U/PLS/CSV/JSON import/export, library sort/liked/account search, Friends/Messages, listening parties, shared playlists, overlapping crossfade, offline sync and queued plays, synced lyrics, QR pairing, admin library tools, account deletion, radio, Year in Review, in-app APK updates; see [`jesty-android/README.md`](jesty-android/README.md) |
 

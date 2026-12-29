@@ -248,6 +248,17 @@ fn register_plugin_locked(
             })),
         }
     }
+    // Fixed hotkey for the click-through overlay HUD. It is re-registered with
+    // the user bindings so sync/suspend cycles keep it alive.
+    let overlay_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyJ);
+    let _ = manager.on_shortcut(overlay_shortcut, move |app, _shortcut, event| {
+        if event.state == ShortcutState::Pressed && !SUSPENDED.load(Ordering::SeqCst) {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = crate::overlay::toggle_interactive(&handle);
+            });
+        }
+    });
     (registered, errors)
 }
 

@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent as ReactMouseEvent, type Ref, type RefObject } from 'react'
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent as ReactMouseEvent, type Ref, type RefObject } from 'react'
 import {
   ApiError,
   addPlaylistMember,
@@ -128,12 +128,8 @@ import {
 import { CoverArt } from './CoverArt'
 import { resolveAlbumArtist } from './albumArtist'
 import { LoginScreen, type AuthMode, type Theme } from './AuthScreen'
-import { ProfilePage } from './ProfilePage'
-import { SmartPlaylistDialog } from './SmartPlaylistDialog'
-import { TastePickerDialog, type TasteSelection } from './TastePicker'
-import { ServerActivity } from './ServerActivity'
+import type { TasteSelection } from './TastePicker'
 import { SongContextMenu } from './SongContextMenu'
-import { RecapPage } from './RecapPage'
 import { usePlaybackSettings } from './playbackSettings'
 import { RADIO_DJ_DUCK_RATIO, playRadioDjClip, radioDjHostVolume, type ActiveDjPlayback } from './radioDj'
 import { type EqualizerSettings } from './equalizerSettings'
@@ -142,7 +138,6 @@ import { useEqualizerProfile } from './deviceEqualizer'
 import { useKeybindSettings } from './keybinds'
 import { createId, getClientId } from './clientId'
 import { getDeviceName } from './deviceName'
-import { UserProfileDialog } from './UserProfileDialog'
 import { Avatar } from './Avatar'
 import { clearAvatarCache } from './avatarCache'
 import {
@@ -172,7 +167,6 @@ import {
   syncNativeMediaState,
 } from './nativeMedia'
 import { useMiniPlayerHost } from './miniPlayerHost'
-import { PartyDialog } from './PartyDialog'
 import { formatCompactPopularity } from './popularity'
 import { useParty } from './useParty'
 import { useOfflineDownloads } from './offlineDownloads'
@@ -197,23 +191,34 @@ import {
   queuePendingPlay,
 } from './pendingPlays'
 import { HomeView } from './HomeView'
-import { MessagesView } from './MessagesView'
-import { QuickChat } from './QuickChat'
-import { ShareDialog, type ShareTarget } from './ShareDialog'
+import type { ShareTarget } from './ShareDialog'
 import { matchPlaylistSongs, parsePlaylistFile } from './playlistFile'
 import { formatReleaseDate, useReleaseNotifications } from './notifications'
 import { AlbumDialog, type AlbumView } from './AlbumDialog'
-import { SimilarSongsDialog } from './SimilarSongsDialog'
 import { SwipeableSongRow } from './SongSwipe'
-import { RadioPage } from './RadioPage'
-import { EditSongDialog } from './EditSongDialog'
-import { SharedPlaylistsDialog } from './SharedPlaylistsDialog'
-import { ArtistDialog } from './ArtistDialog'
 import { primaryArtist, splitArtistCredit } from './artists'
 import { PlaylistCover, CollectionCover } from './PlaylistCover'
 import { smartPlaylistIcon } from './playlistIcons'
 import { DevicesMenu } from './DevicesMenu'
 import './App.css'
+
+// Large dialogs and secondary pages are loaded on first use so the initial
+// library screen stays small and fast to parse.
+const MessagesView = lazy(() => import('./MessagesView').then((module) => ({ default: module.MessagesView })))
+const ProfilePage = lazy(() => import('./ProfilePage').then((module) => ({ default: module.ProfilePage })))
+const RadioPage = lazy(() => import('./RadioPage').then((module) => ({ default: module.RadioPage })))
+const RecapPage = lazy(() => import('./RecapPage').then((module) => ({ default: module.RecapPage })))
+const ServerActivity = lazy(() => import('./ServerActivity').then((module) => ({ default: module.ServerActivity })))
+const UserProfileDialog = lazy(() => import('./UserProfileDialog').then((module) => ({ default: module.UserProfileDialog })))
+const PartyDialog = lazy(() => import('./PartyDialog').then((module) => ({ default: module.PartyDialog })))
+const QuickChat = lazy(() => import('./QuickChat').then((module) => ({ default: module.QuickChat })))
+const ArtistDialog = lazy(() => import('./ArtistDialog').then((module) => ({ default: module.ArtistDialog })))
+const ShareDialog = lazy(() => import('./ShareDialog').then((module) => ({ default: module.ShareDialog })))
+const SimilarSongsDialog = lazy(() => import('./SimilarSongsDialog').then((module) => ({ default: module.SimilarSongsDialog })))
+const SharedPlaylistsDialog = lazy(() => import('./SharedPlaylistsDialog').then((module) => ({ default: module.SharedPlaylistsDialog })))
+const EditSongDialog = lazy(() => import('./EditSongDialog').then((module) => ({ default: module.EditSongDialog })))
+const SmartPlaylistDialog = lazy(() => import('./SmartPlaylistDialog').then((module) => ({ default: module.SmartPlaylistDialog })))
+const TastePickerDialog = lazy(() => import('./TastePicker').then((module) => ({ default: module.TastePickerDialog })))
 
 type SongSortField = 'title' | 'album' | 'added'
 const pageSize = 30
@@ -5321,6 +5326,9 @@ function LibraryScreen({
     partyBusy: partySession.busy,
     partyError: partySession.error,
     partyNotice: partySession.notice,
+    radioDj: djBanner
+      ? { script: djBanner.script, voiceLabel: djBanner.voiceLabel }
+      : null,
     findSong: (songId) => songs.find((song) => song.id === songId)
       ?? playbackQueue.find((song) => song.id === songId)
       ?? pagedSongs.find((song) => song.id === songId)
@@ -6054,6 +6062,7 @@ function LibraryScreen({
 
         <div className={`content-wrap${showMessages ? ' content-wrap--messages' : ''}`}>
           {showMessages ? (
+            <Suspense fallback={null}>
             <MessagesView
               key={messagePeer?.userId ?? 'messages'}
               accessToken={tokens.accessToken}
@@ -6068,7 +6077,9 @@ function LibraryScreen({
               revision={messageRevision}
               onMessageSent={() => setMessageRevision((value) => value + 1)}
             />
+            </Suspense>
           ) : showProfile ? (
+            <Suspense fallback={null}>
             <ProfilePage
               key={profile?.userId ?? 'loading'}
               accessToken={tokens.accessToken}
@@ -6091,6 +6102,7 @@ function LibraryScreen({
               showKeybinds={desktopShell}
               showEqualizer={desktopShell}
             />
+            </Suspense>
           ) : showHome ? (
             <>
               {phoneWindow && (
@@ -6282,14 +6294,18 @@ function LibraryScreen({
               )}
             </>
           ) : activeCollection === 'radio' ? (
+            <Suspense fallback={null}>
             <RadioPage
               withAccessToken={withAccessToken}
               onPlayStation={onPlayRadio}
               playingStationId={playingRadioId}
               playbackBusy={playbackBusy}
             />
+            </Suspense>
           ) : activeCollection === 'recap' ? (
+            <Suspense fallback={null}>
             <RecapPage accessToken={tokens.accessToken} withAccessToken={withAccessToken} />
+            </Suspense>
           ) : (
           <>
           <section className="collection-hero">
@@ -6981,6 +6997,7 @@ function LibraryScreen({
         </div>
       </main>
       {quickChat && (
+        <Suspense fallback={null}>
         <QuickChat
           accessToken={tokens.accessToken}
           currentUserId={tokens.userId}
@@ -6995,6 +7012,7 @@ function LibraryScreen({
           revision={messageRevision}
           onMessageSent={() => setMessageRevision((value) => value + 1)}
         />
+        </Suspense>
       )}
       <ServerActivity
         accessToken={tokens.accessToken}
@@ -7011,6 +7029,7 @@ function LibraryScreen({
         })}
       />
       {selectedUser && (
+        <Suspense fallback={null}>
         <UserProfileDialog
           key={selectedUser.userId}
           accessToken={tokens.accessToken}
@@ -7034,8 +7053,10 @@ function LibraryScreen({
           userId={selectedUser.userId}
           withAccessToken={withAccessToken}
         />
+        </Suspense>
       )}
       {showParty && (
+        <Suspense fallback={null}>
         <PartyDialog
           accessToken={tokens.accessToken}
           busy={partySession.busy}
@@ -7052,6 +7073,7 @@ function LibraryScreen({
           party={partySession.party}
           songs={songs}
         />
+        </Suspense>
       )}
       {showMetadataMatches && metadataMatches.length > 0 && (
         <MetadataMatchesDialog
@@ -7436,6 +7458,7 @@ function LibraryScreen({
         />
       )}
       {artistDialog && (
+        <Suspense fallback={null}>
         <ArtistDialog
           key={artistDialog}
           artist={artistDialog}
@@ -7463,16 +7486,20 @@ function LibraryScreen({
             deezerUrl: album.deezerUrl,
           })}
         />
+        </Suspense>
       )}
       {shareTarget && (
+        <Suspense fallback={null}>
         <ShareDialog
           accessToken={tokens.accessToken}
           currentUserId={tokens.userId}
           target={shareTarget}
           onClose={() => setShareTarget(null)}
         />
+        </Suspense>
       )}
       {similarSeed && (
+        <Suspense fallback={null}>
         <SimilarSongsDialog
           key={similarSeed.id}
           seed={similarSeed}
@@ -7486,6 +7513,7 @@ function LibraryScreen({
           onPlayNext={(song) => changePartyQueue(song, 'next')}
           onClose={() => setSimilarSeed(null)}
         />
+        </Suspense>
       )}
       {showAddSongDialog && activePlaylist && (
         <div
@@ -7768,6 +7796,7 @@ function LibraryScreen({
         </div>
       )}
       {sharedDialogOpen && (
+        <Suspense fallback={null}>
         <SharedPlaylistsDialog
           withAccessToken={withAccessToken}
           initialId={sharedDialogId}
@@ -7779,8 +7808,10 @@ function LibraryScreen({
             selectCollection(playlistId)
           }}
         />
+        </Suspense>
       )}
       {editingSong && (
+        <Suspense fallback={null}>
         <EditSongDialog
           key={editingSong.id}
           albums={editAlbumSuggestions}
@@ -7791,6 +7822,7 @@ function LibraryScreen({
             setEditingSong(null)
           }}
         />
+        </Suspense>
       )}
       {duplicatePrompt && (
         <div className="dialog-scrim">
@@ -8020,6 +8052,7 @@ function LibraryScreen({
         </div>
       )}
       {smartEditor && (
+        <Suspense fallback={null}>
         <SmartPlaylistDialog
           withAccessToken={withAccessToken}
           initial={smartEditor.summary}
@@ -8040,6 +8073,7 @@ function LibraryScreen({
             }
           }}
         />
+        </Suspense>
       )}
       {songMenu && (
         <SongContextMenu
@@ -10666,6 +10700,7 @@ function App() {
         <WhatsNewDialog version={whatsNewVersion} onClose={dismissWhatsNew} />
       )}
       {showTasteOnboarding && tasteProfile && (
+        <Suspense fallback={null}>
         <TastePickerDialog
           busy={tasteBusy}
           error={tasteError}
@@ -10674,6 +10709,7 @@ function App() {
           onSkip={() => void saveTaste({ genres: [], origins: [], artists: [] })}
           profile={tasteProfile}
         />
+        </Suspense>
       )}
     </>
   )

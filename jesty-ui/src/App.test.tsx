@@ -859,7 +859,7 @@ describe('Jesty UI', () => {
     fireEvent.click(await screen.findByRole('button', { name: "View ana's profile" }))
     const dialog = await screen.findByRole('dialog', { name: 'ana' })
 
-    expect(within(dialog).getByText(/Joined/)).toBeTruthy()
+    expect(await within(dialog).findByText(/Joined/)).toBeTruthy()
     expect(within(dialog).getByText('Listening to Quiet Orbit · Soft Circuits')).toBeTruthy()
     expect(within(dialog).getByText('Ana mix')).toBeTruthy()
     expect(within(dialog).getByText('City Lights')).toBeTruthy()
@@ -1936,8 +1936,8 @@ describe('Jesty UI', () => {
     const dialog = await screen.findByRole('dialog', { name: 'City Lights' })
     expect(getArtist).toHaveBeenCalledWith(authTokens.accessToken, 'City Lights')
     // The album the library holds is marked; the rest of the discography is shown too.
+    expect(await within(dialog).findByText('Far Away EP')).toBeTruthy()
     expect(within(dialog).getByText(/1 here/)).toBeTruthy()
-    expect(within(dialog).getByText('Far Away EP')).toBeTruthy()
     // The artist's tracks are listed separately from the album shelf.
     expect(within(dialog).getByRole('button', { name: 'Play First Train' })).toBeTruthy()
 
@@ -4654,7 +4654,7 @@ describe('Jesty UI', () => {
     openLibrary()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit First Train' }))
-    const dialog = screen.getByRole('dialog', { name: 'Edit song' })
+    const dialog = await screen.findByRole('dialog', { name: 'Edit song' })
     const save = within(dialog).getByRole('button', { name: 'Save' })
     expect(save.hasAttribute('disabled')).toBe(true)
     fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Last Train' } })
@@ -4681,7 +4681,7 @@ describe('Jesty UI', () => {
     openLibrary()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit First Train' }))
-    const dialog = screen.getByRole('dialog', { name: 'Edit song' })
+    const dialog = await screen.findByRole('dialog', { name: 'Edit song' })
     const albumInput = within(dialog).getByLabelText('Album')
     const listId = albumInput.getAttribute('list')
     expect(listId).toBeTruthy()
@@ -4699,7 +4699,7 @@ describe('Jesty UI', () => {
     openLibrary()
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit First Train' }))
-    const dialog = screen.getByRole('dialog', { name: 'Edit song' })
+    const dialog = await screen.findByRole('dialog', { name: 'Edit song' })
     fireEvent.change(within(dialog).getByLabelText('Album'), { target: { value: 'Other' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
 
@@ -4934,7 +4934,7 @@ describe('Jesty UI', () => {
       { name: 'Playlists from your synced server' },
     )
     // The tracks are visible before the listener decides.
-    fireEvent.click(within(dialog).getByRole('button', { name: /Road trip/ }))
+    fireEvent.click(await within(dialog).findByRole('button', { name: /Road trip/ }))
     expect(await within(dialog).findByText('First Train')).toBeTruthy()
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add to my library' }))
@@ -5302,7 +5302,7 @@ describe('Jesty UI', () => {
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Similar songs' }))
 
     const dialog = await screen.findByRole('dialog', { name: 'Similar to First Train' })
-    expect(within(dialog).getByText('Quiet Orbit')).toBeTruthy()
+    expect(await within(dialog).findByText('Quiet Orbit')).toBeTruthy()
     expect(within(dialog).getByText('Similar sound')).toBeTruthy()
     expect(getSimilarSongs).toHaveBeenCalledWith(authTokens.accessToken, 'song-1', 20)
   })

@@ -13,6 +13,7 @@ export default defineConfig(({ mode }) => {
     '/__media': { target: desktopBridge, changeOrigin: true },
     '/__audio': { target: desktopBridge, changeOrigin: true },
     '/__mini': { target: desktopBridge, changeOrigin: true },
+    '/__overlay': { target: desktopBridge, changeOrigin: true },
     '/__offline': { target: desktopBridge, changeOrigin: true },
     '/__update': { target: desktopBridge, changeOrigin: true },
     '/__keybinds': { target: desktopBridge, changeOrigin: true },

@@ -121,11 +121,13 @@ var baselineOptions = new RollingOriginOptions(
 var globalPlays = data.Plays;
 var baselines = new (string Name, Func<RecommendationSnapshot, DateTimeOffset, IReadOnlySet<Guid>, IReadOnlyList<Guid>> Rank)[]
 {
+    // Prefix baseline variants so they never collide with the ablation names
+    // ("popularity" and "recency" are both ablations and baselines).
     // Popularity is global: it counts every listener's plays, not just this one's.
-    ("popularity", (snapshot, asOf, excluded) =>
+    ("baseline-popularity", (snapshot, asOf, excluded) =>
         Baselines.Popularity(snapshot, asOf, excluded, globalPlays)),
-    ("recency", Baselines.Recency),
-    ("random", Baselines.Random)
+    ("baseline-recency", Baselines.Recency),
+    ("baseline-random", Baselines.Random)
 };
 foreach (var baseline in baselines)
 {
@@ -408,6 +410,9 @@ internal static class Render
         "recency" => "Without recency",
         "diversity" => "Without diversity",
         "popularity" => "Without external popularity",
+        "baseline-popularity" => "Popularity baseline",
+        "baseline-recency" => "Recency baseline",
+        "baseline-random" => "Random baseline",
         _ => variant,
     };
 

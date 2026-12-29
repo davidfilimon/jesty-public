@@ -172,7 +172,9 @@ variant,user,sessions,recall_mean,recall_std,ndcg_mean,ndcg_std,map_mean,map_std
 ```
 
 `variant` is `none` (full model), `content`, `recency`, `diversity` or `popularity` — the named
-part is the one switched off. `user` is `all` for the aggregate row when more
+part is the one switched off. The baselines are `baseline-popularity`,
+`baseline-recency` and `baseline-random`, so they never share a name with the
+ablation that switches the same signal off. `user` is `all` for the aggregate row when more
 than one listener is scored. Extra options (`--k`, `--min-history`,
 `--target any`, `--content-mode discovery`, `--user`) are forwarded to the
 runner.

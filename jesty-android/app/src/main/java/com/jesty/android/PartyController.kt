@@ -80,11 +80,14 @@ class PartyController(private val vm: JestyViewModel, context: Context) {
 
     val isFollowing: Boolean get() = state != null && !isHost
 
+    fun songTitle(songId: String): String? = songCache[songId]?.title
+
     fun reset() {
         loopJob?.cancel()
         loopJob = null
         state = null
         vm.player.partyMembershipDidChange(isFollowing = false)
+        songCache.clear()
         handledRequests.clear()
         handledCommands.clear()
         errorMessage = null

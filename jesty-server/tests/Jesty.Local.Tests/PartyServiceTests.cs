@@ -295,7 +295,7 @@ public sealed class PartyServiceTests
 
         // The host keeps publishing, but the guest disappeared without sending
         // DELETE (the old client bug, a crash or a closed app).
-        for (var tick = 0; tick < 7; tick++)
+        for (var tick = 0; tick < 91; tick++)
         {
             clock.Advance(TimeSpan.FromSeconds(10));
             Assert.NotNull(parties.UpdateState(
@@ -324,7 +324,13 @@ public sealed class PartyServiceTests
         var created = parties.Create(hostId, "david", hasAvatar: false, "host-client");
         Assert.NotNull(parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _));
 
-        clock.Advance(TimeSpan.FromMinutes(3));
+        // A short sleep or locked phone is within the grace window and keeps the
+        // party alive for both the host and the guest.
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.NotNull(parties.Get(created.Id, guestId));
+        Assert.True(parties.HasActiveListeners());
+
+        clock.Advance(TimeSpan.FromMinutes(6));
 
         Assert.False(parties.HasActiveListeners());
         Assert.Null(parties.Get(created.Id, guestId));

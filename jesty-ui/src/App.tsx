@@ -494,6 +494,45 @@ function shuffleSongs(songs: Song[]): Song[] {
   return next
 }
 
+function buildArtistSearchResults(
+  source: Iterable<Song>,
+  needle: string,
+): ArtistSearchResult[] {
+  const normalized = normalizeSearchText(needle)
+  if (!normalized) return []
+  const grouped = new Map<string, ArtistSearchResult>()
+  for (const song of source) {
+    const lead = primaryArtist(song.artist)
+    if (!lead) continue
+    const key = normalizeSearchText(lead)
+    if (!key.includes(normalized)) continue
+    const existing = grouped.get(key)
+    if (existing) {
+      existing.songCount += 1
+      existing.popularity = (existing.popularity ?? 0) + Math.max(0, song.externalPopularity ?? 0)
+      if (!existing.coverSongId && song.id) existing.coverSongId = song.id
+    } else {
+      grouped.set(key, {
+        name: lead,
+        songCount: 1,
+        coverSongId: song.id,
+        popularity: Math.max(0, song.externalPopularity ?? 0),
+      })
+    }
+  }
+  return [...grouped.entries()]
+    .sort(([keyA, a], [keyB, b]) => {
+      const rankA = keyA === normalized ? 0 : keyA.startsWith(normalized) ? 1 : 2
+      const rankB = keyB === normalized ? 0 : keyB.startsWith(normalized) ? 1 : 2
+      return rankA - rankB
+        || b.songCount - a.songCount
+        || (b.popularity ?? 0) - (a.popularity ?? 0)
+        || a.name.localeCompare(b.name)
+    })
+    .slice(0, 8)
+    .map(([, entry]) => entry)
+}
+
 function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
   return `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`
@@ -1908,6 +1947,7 @@ function LibraryScreen({
   // not pause this one: the party is what keeps the two in sync.
   const partyActiveRef = useRef(false)
   const songsRef = useRef(songs)
+  const searchSourceRef = useRef<Song[]>(songs)
   const currentSongRef = useRef(currentSong)
   // Paged libraries do not load every song into `songs`. Party snapshots name
   // songs by id, so resolved rows live here and are fetched on demand.
@@ -2158,40 +2198,8 @@ function LibraryScreen({
       return
     }
 
-    const searchArtistsLocally = (needle: string): ArtistSearchResult[] => {
-      const normalized = normalizeSearchText(needle)
-      const grouped = new Map<string, ArtistSearchResult>()
-      for (const song of songsRef.current) {
-        const lead = primaryArtist(song.artist)
-        if (!lead) continue
-        const key = normalizeSearchText(lead)
-        if (!key.includes(normalized)) continue
-        const existing = grouped.get(key)
-        if (existing) {
-          existing.songCount += 1
-          existing.popularity = (existing.popularity ?? 0) + Math.max(0, song.externalPopularity ?? 0)
-          if (!existing.coverSongId && song.id) existing.coverSongId = song.id
-        } else {
-          grouped.set(key, {
-            name: lead,
-            songCount: 1,
-            coverSongId: song.id,
-            popularity: Math.max(0, song.externalPopularity ?? 0),
-          })
-        }
-      }
-      return [...grouped.entries()]
-        .sort(([keyA, a], [keyB, b]) => {
-          const rankA = keyA === normalized ? 0 : keyA.startsWith(normalized) ? 1 : 2
-          const rankB = keyB === normalized ? 0 : keyB.startsWith(normalized) ? 1 : 2
-          return rankA - rankB
-            || b.songCount - a.songCount
-            || (b.popularity ?? 0) - (a.popularity ?? 0)
-            || a.name.localeCompare(b.name)
-        })
-        .slice(0, 8)
-        .map(([, entry]) => entry)
-    }
+    const searchArtistsLocally = (needle: string): ArtistSearchResult[] =>
+      buildArtistSearchResults(searchSourceRef.current, needle)
 
     if (offlineMode) {
       setAccountResults([])
@@ -2224,6 +2232,25 @@ function LibraryScreen({
 
         if (artistsOutcome.status === 'fulfilled' && Array.isArray(artistsOutcome.value)) {
           setArtistResults(artistsOutcome.value)
+        } else if (libraryPaged) {
+          // A paged library has no full local song list. Fall back to a server
+          // song search and derive artists from the matching page.
+          const local = searchArtistsLocally(term)
+          void withAccessToken((accessToken) => getSongsPage(accessToken, {
+            page: 1,
+            pageSize: 60,
+            q: term,
+            sort: 'title',
+            direction: 'asc',
+          }))
+            .then((page) => {
+              if (accountSearchSeq.current !== sequence) return
+              const remote = buildArtistSearchResults(page.songs, term)
+              setArtistResults(remote.length > 0 ? remote : local)
+            })
+            .catch(() => {
+              if (accountSearchSeq.current === sequence) setArtistResults(local)
+            })
         } else {
           setArtistResults(searchArtistsLocally(term))
         }
@@ -2231,7 +2258,7 @@ function LibraryScreen({
     }, 250)
 
     return () => window.clearTimeout(timer)
-  }, [query, offlineMode, withAccessToken])
+  }, [query, offlineMode, libraryPaged, withAccessToken])
   const deferredAddSongQuery = useDeferredValue(addSongQuery)
 
   useEffect(() => {
@@ -2374,6 +2401,17 @@ function LibraryScreen({
   useEffect(() => {
     isPlayingRef.current = isPlaying
     songsRef.current = songs
+    searchSourceRef.current = songs.length > 0
+      ? songs
+      : [
+        ...likedSongs,
+        ...pagedSongs,
+        ...pagedAddSongs,
+        ...pagedArtistSongs,
+        ...playbackQueue,
+        ...(currentSong ? [currentSong] : []),
+        ...Array.from(songCacheRef.current.values()),
+      ]
     playSongRef.current = onPlaySong
   })
 
@@ -7179,7 +7217,15 @@ function LibraryScreen({
           onJoin={(code) => void partySession.join(code)}
           onLeave={() => void partySession.leave()}
           party={partySession.party}
-          songs={songs}
+          songs={songs.length > 0 ? songs : [
+            ...likedSongs,
+            ...pagedSongs,
+            ...pagedAddSongs,
+            ...pagedArtistSongs,
+            ...playbackQueue,
+            ...(currentSong ? [currentSong] : []),
+            ...Array.from(songCacheRef.current.values()),
+          ]}
         />
         </Suspense>
       )}

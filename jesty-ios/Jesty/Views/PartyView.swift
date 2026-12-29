@@ -282,7 +282,7 @@ struct PartyView: View {
     }
 
     private func requestRow(_ request: PartyRequestInfo) -> some View {
-        let song = library.songs.first { $0.id == request.songId }
+        let song = party.knownSong(request.songId) ?? library.songs.first { $0.id == request.songId }
         return HStack(alignment: .firstTextBaseline, spacing: 5) {
             Text(request.requestedByUsername)
                 .font(.footnote.weight(.semibold))

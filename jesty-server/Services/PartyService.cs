@@ -61,9 +61,11 @@ public sealed class PartyService(TimeProvider clock)
     private static readonly TimeSpan IdleTimeout = TimeSpan.FromHours(8);
     // Guests poll every half second while a party is open. A guest that stopped
     // polling (the app was closed or crashed, or an old client left without a
-    // DELETE) must not keep blocking a server update forever.
-    private static readonly TimeSpan MemberTimeout = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan HostTimeout = TimeSpan.FromMinutes(2);
+    // DELETE) must not keep blocking a server update forever. Keep the same
+    // grace window as the host so a laptop sleep or a locked phone does not end
+    // the party (or drop the guest) before they come back.
+    private static readonly TimeSpan MemberTimeout = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan HostTimeout = TimeSpan.FromMinutes(15);
     private const string CodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     // Well-known codes are easier to read out loud without 0/O and 1/I.

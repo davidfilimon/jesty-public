@@ -1149,8 +1149,13 @@ fun PartyDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
                         SectionTitle("Song requests")
                         state.requests.forEach { request ->
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                val title = party.songTitle(request.songId)
                                 Text(
-                                    "${request.requestedByUsername} asked for a song (${request.mode})",
+                                    if (title != null) {
+                                        "${request.requestedByUsername} asked for \"$title\" (${request.mode})"
+                                    } else {
+                                        "${request.requestedByUsername} asked for a song (${request.mode})"
+                                    },
                                     color = JestyColors.Secondary,
                                     fontSize = 12.sp,
                                 )

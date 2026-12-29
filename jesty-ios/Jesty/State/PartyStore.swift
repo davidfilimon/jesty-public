@@ -85,6 +85,12 @@ final class PartyStore: ObservableObject {
         notice = nil
     }
 
+    /// Used by the party sheet to show song titles for requests even when the
+    /// library is paged and the tracks are not held in memory.
+    func knownSong(_ id: UUID) -> Song? {
+        cachedSong(id)
+    }
+
     // MARK: - Lifecycle
 
     private func restore() async {
@@ -409,7 +415,7 @@ final class PartyStore: ObservableObject {
         }
     }
 
-    private func cachedSong(_ id: UUID, in libraryById: [UUID: Song]? = nil) -> Song? {
+    func cachedSong(_ id: UUID, in libraryById: [UUID: Song]? = nil) -> Song? {
         if let known = resolvedSongs[id] {
             return known
         }

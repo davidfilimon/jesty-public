@@ -10,6 +10,7 @@ import {
   updatePartyPlayback,
   type AuthTokens,
   type PartyState,
+  type Song,
 } from './api'
 import { useParty } from './useParty'
 import { getPartyClientId } from './clientId'
@@ -168,6 +169,93 @@ describe('useParty leave', () => {
     })
 
     expect(result.current.party).toBeNull()
+  })
+
+  it('waits for an in-flight leave before joining another party', async () => {
+    vi.mocked(joinParty).mockResolvedValue(guestParty)
+    vi.mocked(getParty).mockResolvedValue(guestParty)
+    const { result } = renderParty()
+    await act(async () => {
+      await result.current.join('ABC123')
+    })
+    vi.mocked(joinParty).mockClear()
+    let finishLeave: () => void = () => undefined
+    vi.mocked(leaveParty).mockImplementation(() => new Promise<void>((resolve) => {
+      finishLeave = resolve
+    }))
+
+    let leaving: Promise<void> = Promise.resolve()
+    await act(async () => {
+      leaving = result.current.leave()
+      await Promise.resolve()
+    })
+    expect(result.current.party).toBeNull()
+
+    await act(async () => {
+      const joining = result.current.join('XYZ789')
+      await Promise.resolve()
+      expect(joinParty).not.toHaveBeenCalled()
+      finishLeave()
+      await Promise.all([leaving, joining])
+    })
+    expect(joinParty).toHaveBeenCalledWith(tokens.accessToken, 'XYZ789')
+    expect(result.current.party?.id).toBe('party-1')
+  })
+
+  it('resolves missing songs for a guest with a paged library', async () => {
+    const song: Song = {
+      id: 'song-paged',
+      title: 'Paged Track',
+      artist: 'City Lights',
+      album: null,
+      filePath: '/music/paged.mp3',
+      format: 'mp3',
+      durationSeconds: 90,
+      sizeBytes: 1200,
+      modifiedAt: '2026-12-01T12:00:00Z',
+      indexedAt: '2026-12-02T12:00:00Z',
+    }
+    const playing: PartyState = {
+      ...guestParty,
+      songId: song.id,
+      queue: [song.id],
+      queueIndex: 0,
+      isPlaying: true,
+    }
+    const loadSong = vi.fn().mockResolvedValue(song)
+    const onFollow = vi.fn()
+    vi.mocked(joinParty).mockResolvedValue(playing)
+    vi.mocked(getParty).mockResolvedValue(playing)
+    const { result } = renderHook(() => useParty({
+      tokens,
+      withAccessToken: (action) => action(tokens.accessToken),
+      songLookup: () => undefined,
+      loadSong,
+      getSnapshot: () => ({
+        songId: null,
+        queue: [],
+        queueIndex: 0,
+        queueName: '',
+        positionSeconds: 0,
+        isPlaying: false,
+      }),
+      onFollow,
+      onApplyRequest: () => true,
+      onApplyCommand: () => undefined,
+    }))
+
+    await act(async () => {
+      await result.current.join('ABC123')
+    })
+
+    await waitFor(() => expect(onFollow).toHaveBeenCalled())
+    expect(loadSong).toHaveBeenCalledWith('song-paged')
+    expect(onFollow).toHaveBeenCalledWith(expect.objectContaining({
+      song,
+      queue: [song],
+      index: 0,
+      isPlaying: true,
+    }))
   })
 
   it('lets the host keep audio on their own device', async () => {

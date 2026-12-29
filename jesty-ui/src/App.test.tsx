@@ -50,6 +50,7 @@ import {
   getServerUpdateState,
   getSharedPlaylist,
   getSharedPlaylists,
+  getSong,
   getSongCover,
   getSongLyrics,
   getSongs,
@@ -220,6 +221,7 @@ vi.mock('./api', async (importOriginal) => {
       updateRunning: false,
       partyRunning: false,
     }),
+    getSong: vi.fn(),
     getSongCover: vi.fn(),
     getSongLyrics: vi.fn(),
     getSongs: vi.fn(),
@@ -1841,6 +1843,125 @@ describe('Jesty UI', () => {
 
     await waitFor(() => expect(joinParty).toHaveBeenCalledWith('access-token', 'XYZ789'))
     expect(await screen.findByText('Following ana.')).toBeTruthy()
+  })
+
+  it('pauses party audio when leaving a host-only party', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const party: PartyState = {
+      id: 'party-silent',
+      code: 'XYZ789',
+      hostUserId: 'friend-id',
+      hostUsername: 'ana',
+      hostClientId: 'another-tab',
+      members: [
+        {
+          userId: 'friend-id',
+          username: 'ana',
+          isHost: true,
+          hasAvatar: false,
+          joinedAt: '2026-12-01T12:00:00Z',
+        },
+        {
+          userId: authTokens.userId,
+          username: authTokens.username,
+          isHost: false,
+          hasAvatar: false,
+          joinedAt: '2026-12-01T12:01:00Z',
+        },
+      ],
+      songId: songs[0]!.id,
+      queue: [songs[0]!.id],
+      queueIndex: 0,
+      queueName: 'Party',
+      positionSeconds: 0,
+      isPlaying: true,
+      requests: [],
+      updatedAt: '2026-12-01T12:00:00Z',
+      hostOnlyAudio: true,
+    }
+    vi.mocked(joinParty).mockResolvedValue(party)
+    vi.mocked(getParty).mockResolvedValue(party)
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Host or join a listening party' }))
+    fireEvent.change(screen.getByPlaceholderText('ABC123'), { target: { value: 'xyz789' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Join party' }))
+    await waitFor(() => expect(getPlaybackTicket)
+      .toHaveBeenCalledWith(authTokens.accessToken, songs[0]!.id))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+    pause.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leave party' }))
+    await waitFor(() => expect(pause).toHaveBeenCalled())
+  })
+
+  it('follows a party guest track fetched by id in a paged library', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue([])
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 3,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    vi.mocked(getSongsPage).mockResolvedValue({
+      songs: [songs[0]!],
+      total: 3,
+      page: 1,
+      pageSize: 60,
+      hasMore: true,
+    })
+    vi.mocked(getSong).mockResolvedValue(thirdSong)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const party: PartyState = {
+      id: 'party-paged',
+      code: 'XYZ789',
+      hostUserId: 'friend-id',
+      hostUsername: 'ana',
+      hostClientId: 'another-tab',
+      members: [
+        {
+          userId: 'friend-id',
+          username: 'ana',
+          isHost: true,
+          hasAvatar: false,
+          joinedAt: '2026-12-01T12:00:00Z',
+        },
+        {
+          userId: authTokens.userId,
+          username: authTokens.username,
+          isHost: false,
+          hasAvatar: false,
+          joinedAt: '2026-12-01T12:01:00Z',
+        },
+      ],
+      songId: thirdSong.id,
+      queue: [thirdSong.id],
+      queueIndex: 0,
+      queueName: 'Party',
+      positionSeconds: 0,
+      isPlaying: true,
+      requests: [],
+      updatedAt: '2026-12-01T12:00:00Z',
+    }
+    vi.mocked(joinParty).mockResolvedValue(party)
+    vi.mocked(getParty).mockResolvedValue(party)
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Host or join a listening party' }))
+    fireEvent.change(screen.getByPlaceholderText('ABC123'), { target: { value: 'xyz789' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Join party' }))
+
+    await waitFor(() => expect(getSong).toHaveBeenCalledWith(authTokens.accessToken, thirdSong.id))
+    await waitFor(() => expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, thirdSong.id))
+    expect(await screen.findByRole('button', { name: 'Open now playing: Third Rail' })).toBeTruthy()
   })
 
   it('moves a queued track as a party guest through the host', async () => {
@@ -3907,6 +4028,61 @@ describe('Jesty UI', () => {
     await waitFor(() => expect(load).toHaveBeenCalledTimes(1))
     expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
     expect(play).toHaveBeenCalledTimes(1)
+  })
+
+  it('pauses on a wake that carries the system sleep timestamp', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(
+      screen.getByLabelText('Audio player').getAttribute('src'),
+    ).toBe('/api/songs/song-1/stream'))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+    pause.mockClear()
+
+    const bridge = window as Window & {
+      __jestySystemEvent?: (action: string, sleepAt?: number) => void
+    }
+    const sleepAt = Date.now() + 1
+    bridge.__jestySystemEvent?.('wake', sleepAt)
+    const pausesAfterWake = pause.mock.calls.length
+    expect(pausesAfterWake).toBeGreaterThan(0)
+
+    // A play the OS tries after wake stays blocked until the listener asks.
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    fireEvent.play(audio)
+    expect(pause.mock.calls.length).toBeGreaterThan(pausesAfterWake)
+  })
+
+  it('pauses a late resume when the display had slept while paused', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(
+      screen.getByLabelText('Audio player').getAttribute('src'),
+    ).toBe('/api/songs/song-1/stream'))
+    const audio = screen.getByLabelText('Audio player')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: true })
+    const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+    bridge.__jestySystemEvent?.('screenSleep')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    pause.mockClear()
+    bridge.__jestySystemEvent?.('screenWake')
+    expect(pause).toHaveBeenCalled()
   })
 
   it('arms the wake guard for a display-only wake when paused', async () => {

@@ -9,6 +9,8 @@
 #[cfg(target_os = "macos")]
 mod imp {
     use std::ffi::CStr;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use block::ConcreteBlock;
     use objc::runtime::Object;
@@ -16,22 +18,42 @@ mod imp {
     use tauri::{AppHandle, Manager};
 
     type Id = *mut Object;
+    static SLEEP_AT_MS: AtomicU64 = AtomicU64::new(0);
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0)
+    }
 
     unsafe fn ns_string(value: &CStr) -> Id {
         msg_send![class!(NSString), stringWithUTF8String: value.as_ptr()]
     }
 
-    fn notify(app: &AppHandle, action: &'static str) {
+    fn notify(app: &AppHandle, action: &'static str, sleep_at_ms: Option<u64>) {
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.eval(&format!(
-                "window.__jestySystemEvent&&window.__jestySystemEvent('{action}')"
-            ));
+            let call = match sleep_at_ms {
+                Some(at) => format!(
+                    "window.__jestySystemEvent&&window.__jestySystemEvent('{action}', {at})"
+                ),
+                None => format!("window.__jestySystemEvent&&window.__jestySystemEvent('{action}')"),
+            };
+            let _ = window.eval(&call);
         }
     }
 
     unsafe fn attach(center: Id, app: AppHandle, name: &CStr, action: &'static str) {
-        let handler = ConcreteBlock::new(move |_note: Id| {
-            notify(&app, action);
+        let handler = ConcreteBlock::new(move |_note: Id| match action {
+            "sleep" => {
+                SLEEP_AT_MS.store(now_ms(), Ordering::SeqCst);
+                notify(&app, action, None);
+            }
+            "wake" => {
+                let sleep_at = SLEEP_AT_MS.swap(0, Ordering::SeqCst);
+                notify(&app, action, (sleep_at > 0).then_some(sleep_at));
+            }
+            _ => notify(&app, action, None),
         })
         .copy();
 
@@ -77,6 +99,12 @@ mod imp {
                 app.clone(),
                 c"NSWorkspaceDidWakeNotification",
                 "wake",
+            );
+            attach(
+                center,
+                app.clone(),
+                c"NSWorkspaceScreensDidSleepNotification",
+                "screenSleep",
             );
             attach(
                 center,

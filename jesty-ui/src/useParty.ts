@@ -43,6 +43,8 @@ interface PartyOptions {
   tokens: AuthTokens
   withAccessToken: WithAccessToken
   songLookup: (songId: string) => Song | undefined
+  /** Fetches a song the client does not have in memory (paged libraries). */
+  loadSong?: (songId: string) => Promise<Song | undefined>
   getSnapshot: () => PartyPlaybackState
   onFollow: (follow: PartyFollow) => void
   /** True when the host's client actually added the requested song. */
@@ -99,6 +101,7 @@ export function useParty({
   tokens,
   withAccessToken,
   songLookup,
+  loadSong,
   getSnapshot,
   onFollow,
   onApplyRequest,
@@ -111,15 +114,26 @@ export function useParty({
 
   // The callbacks close over the latest player state; keeping them in a ref
   // means the polling and publishing timers never restart on a normal render.
-  const live = useRef({ songLookup, getSnapshot, onFollow, onApplyRequest, onApplyCommand })
+  const live = useRef({ songLookup, loadSong, getSnapshot, onFollow, onApplyRequest, onApplyCommand })
   useEffect(() => {
-    live.current = { songLookup, getSnapshot, onFollow, onApplyRequest, onApplyCommand }
+    live.current = { songLookup, loadSong, getSnapshot, onFollow, onApplyRequest, onApplyCommand }
   })
 
   const partyRef = useRef<PartyState | null>(null)
   const updateParty = useCallback((next: PartyState | null) => {
     partyRef.current = next
     setParty(next)
+  }, [])
+  const resolveSong = useCallback(async (songId: string): Promise<Song | undefined> => {
+    const known = live.current.songLookup(songId)
+    if (known) return known
+    const load = live.current.loadSong
+    if (!load) return undefined
+    try {
+      return await load(songId)
+    } catch {
+      return undefined
+    }
   }, [])
 
   const handledRequests = useRef(new Set<string>())
@@ -128,17 +142,23 @@ export function useParty({
   const fastPollUntil = useRef(0)
   const pollNow = useRef<(() => void) | null>(null)
   const publishLeadMs = useRef(0)
+  const pendingLeaveRef = useRef<Promise<void> | null>(null)
   const isHost = party?.hostUserId === tokens.userId
     && party.hostClientId === getPartyClientId()
 
-  const follow = useCallback((state: PartyState, networkLagMs = 0) => {
+  const follow = useCallback(async (state: PartyState, networkLagMs = 0) => {
     if (!state.songId) return
-    const song = live.current.songLookup(state.songId)
+    const song = await resolveSong(state.songId)
     if (!song) return
+    if (partyRef.current?.id !== state.id) return
 
+    const requested = state.queue.length > 0 ? state.queue : [state.songId]
+    const resolved = await Promise.all(requested.map((id) => (
+      id === state.songId ? Promise.resolve(song) : resolveSong(id)
+    )))
+    if (partyRef.current?.id !== state.id) return
     const queue: Song[] = []
-    for (const id of state.queue) {
-      const item = live.current.songLookup(id)
+    for (const item of resolved) {
       if (item) queue.push(item)
     }
     if (queue.length === 0) queue.push(song)
@@ -146,7 +166,12 @@ export function useParty({
     let index = state.queueIndex
     if (index < 0 || index >= queue.length || queue[index]?.id !== song.id) {
       const found = queue.findIndex((item) => item.id === song.id)
-      index = found >= 0 ? found : 0
+      if (found >= 0) {
+        index = found
+      } else {
+        index = Math.max(0, Math.min(state.queueIndex, queue.length))
+        queue.splice(index, 0, song)
+      }
     }
 
     live.current.onFollow({
@@ -164,7 +189,7 @@ export function useParty({
       // estimated download leg from the receive time to catch up by it.
       receivedAt: Date.now() - Math.min(MAX_LATENCY_COMPENSATION_MS, Math.max(0, networkLagMs)),
     })
-  }, [])
+  }, [resolveSong])
 
   // Restore an active party after a reload or in a second tab.
   useEffect(() => {
@@ -188,7 +213,7 @@ export function useParty({
         if (readLeftPartyId(tokens.userId) === state.id) return
         writeLeftPartyId(tokens.userId, null)
         updateParty(state)
-        if (state.hostClientId !== getPartyClientId()) follow(state, rtt / 2)
+        if (state.hostClientId !== getPartyClientId()) void follow(state, rtt / 2)
       })
       .catch(() => undefined)
     return () => {
@@ -222,7 +247,8 @@ export function useParty({
           const pending = state.requests.filter(
             (request) => !handledRequests.current.has(request.id))
           for (const request of pending) {
-            const song = live.current.songLookup(request.songId)
+            const song = await resolveSong(request.songId)
+            if (!active || partyRef.current?.id !== partyId) return
             const applied = song ? live.current.onApplyRequest(song, request.mode) : true
             if (!applied) continue
             handledRequests.current.add(request.id)
@@ -233,6 +259,14 @@ export function useParty({
           const commands = (state.commands ?? []).filter(
             (command) => !handledCommands.current.has(command.id))
           for (const command of commands) {
+            const songIds = [
+              ...(command.songId ? [command.songId] : []),
+              ...(command.queue ?? []),
+            ]
+            if (songIds.length > 0) {
+              await Promise.all(songIds.map((id) => resolveSong(id)))
+              if (!active || partyRef.current?.id !== partyId) return
+            }
             // Mark it handled before applying, so a publish that lands while
             // this tick is still running cannot apply it twice.
             handledCommands.current.add(command.id)
@@ -241,7 +275,7 @@ export function useParty({
               acknowledgePartyCommand(token, state.id, command.id)).catch(() => undefined)
           }
         } else {
-          follow(state, rtt / 2)
+          await follow(state, rtt / 2)
         }
       } catch (caught) {
         if (!active || partyRef.current?.id !== partyId) return
@@ -273,7 +307,7 @@ export function useParty({
       pollNow.current = null
       if (timer) window.clearTimeout(timer)
     }
-  }, [party?.id, tokens.userId, withAccessToken, follow, updateParty])
+  }, [party?.id, tokens.userId, withAccessToken, follow, resolveSong, updateParty])
 
   // Requests are acknowledged per party; forget the bookkeeping when it changes.
   useEffect(() => {
@@ -334,21 +368,33 @@ export function useParty({
     setError('')
     setNotice('')
     try {
-      const state = await withAccessToken((token) => createParty(token))
+      const pendingLeave = pendingLeaveRef.current
+      if (pendingLeave) await pendingLeave
+      let startedAt = 0
+      const state = await withAccessToken((token) => {
+        startedAt = Date.now()
+        return createParty(token)
+      })
+      const rtt = Date.now() - startedAt
       writeLeftPartyId(tokens.userId, null)
       updateParty(state)
+      // The server returns an existing party for this account (another client
+      // may host it); follow it rather than showing a host UI that cannot write.
+      if (state.hostClientId !== getPartyClientId()) await follow(state, rtt / 2)
     } catch (caught) {
       setError(partyErrorMessage(caught, 'Could not start the party.'))
     } finally {
       setBusy(false)
     }
-  }, [tokens.userId, withAccessToken, updateParty])
+  }, [follow, tokens.userId, withAccessToken, updateParty])
 
   const join = useCallback(async (code: string) => {
     setBusy(true)
     setError('')
     setNotice('')
     try {
+      const pendingLeave = pendingLeaveRef.current
+      if (pendingLeave) await pendingLeave
       let startedAt = 0
       const state = await withAccessToken((token) => {
         startedAt = Date.now()
@@ -357,7 +403,7 @@ export function useParty({
       const rtt = Date.now() - startedAt
       writeLeftPartyId(tokens.userId, null)
       updateParty(state)
-      if (state.hostClientId !== getPartyClientId()) follow(state, rtt / 2)
+      if (state.hostClientId !== getPartyClientId()) await follow(state, rtt / 2)
     } catch (caught) {
       setError(partyErrorMessage(caught, 'Could not join that party.'))
     } finally {
@@ -405,10 +451,18 @@ export function useParty({
     }
 
     setNotice(current.hostUserId === tokens.userId ? 'Party ended.' : 'You left the party.')
+    const deleting = withAccessToken((token) => leaveParty(token, current.id))
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingLeaveRef.current === deleting) pendingLeaveRef.current = null
+      })
+    pendingLeaveRef.current = deleting
     try {
-      await withAccessToken((token) => leaveParty(token, current.id))
-    } catch {
       // Leaving is best effort; the local suppression handles a failed delete.
+      // Host/join wait for this so a quick rejoin cannot race the DELETE.
+      await deleting
+    } catch {
+      // Already swallowed above.
     }
   }, [tokens.userId, withAccessToken, updateParty])
 

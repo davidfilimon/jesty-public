@@ -699,8 +699,21 @@ final class PlayerModel: ObservableObject {
     /// Stops following the host's Radio DJ clip when the party membership ends.
     func partyMembershipDidChange(isFollowing: Bool) {
         guard !isFollowing else { return }
+        let wasMuted = partyHostOnlyAudio
         clearGuestRadioDJ(restoreMusic: true)
         applyPartyHostOnlyAudio(false)
+        // Leaving a host-only (silent) party must not suddenly turn the host's
+        // stream up on this device.
+        if wasMuted {
+            pauseForPartyEnd()
+        }
+    }
+
+    /// Pauses the stream without clearing the queue, used when a party guest's
+    /// host ends the session while this device was following its playback.
+    func pauseForPartyEnd() {
+        guard isPlaying else { return }
+        pauseForAnotherDevice()
     }
 
     /// Keeps a party guest's player running for sync while silencing its output

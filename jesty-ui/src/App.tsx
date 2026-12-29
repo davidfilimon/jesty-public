@@ -35,6 +35,7 @@ import {
   getSmartPlaylist,
   getSmartPlaylists,
   getTasteProfile,
+  getSong,
   getSongs,
   getSongsPage,
   getSongCoverUrl,
@@ -1908,6 +1909,9 @@ function LibraryScreen({
   const partyActiveRef = useRef(false)
   const songsRef = useRef(songs)
   const currentSongRef = useRef(currentSong)
+  // Paged libraries do not load every song into `songs`. Party snapshots name
+  // songs by id, so resolved rows live here and are fetched on demand.
+  const songCacheRef = useRef(new Map<string, Song>())
   const pendingSeekRef = useRef<{ position: number; at: number; playing: boolean } | null>(null)
   // A late WebKit/OS resume can arrive seconds after the wake, once the audio
   // device or the Bluetooth route is back. Until this timestamp, an unsolicited
@@ -1925,6 +1929,7 @@ function LibraryScreen({
   const lastExplicitPlayAtRef = useRef(0)
   const sleepEpochRef = useRef(0)
   const sleepEventSeenRef = useRef(false)
+  const screenSleepPausedRef = useRef(false)
   const hiddenEpochRef = useRef(0)
   // After sleep, the WebView can keep an <audio> element whose stream/ticket or
   // audio pipeline is dead: play() then runs silently until the source is
@@ -3537,11 +3542,10 @@ function LibraryScreen({
       }
       case 'playSong': {
         if (!command.songId) break
-        const library = songsRef.current
-        const song = library.find((item) => item.id === command.songId)
+        const song = findKnownSong(command.songId)
         if (!song) break
         const requested = (command.queue ?? [])
-          .map((id) => library.find((item) => item.id === id))
+          .map((id) => findKnownSong(id))
           .filter((item): item is Song => Boolean(item))
         const queue = requested.length > 0 ? requested : [song]
         let index = command.queueIndex ?? 0
@@ -3554,13 +3558,13 @@ function LibraryScreen({
       }
       case 'queueNext': {
         if (!command.songId) break
-        const song = songsRef.current.find((item) => item.id === command.songId)
+        const song = findKnownSong(command.songId)
         if (song) onPlayNextInQueue(song)
         break
       }
       case 'queueEnd': {
         if (!command.songId) break
-        const song = songsRef.current.find((item) => item.id === command.songId)
+        const song = findKnownSong(command.songId)
         if (song) onAddToQueue(song)
         break
       }
@@ -3576,10 +3580,42 @@ function LibraryScreen({
     }
   }
 
+  function rememberSong(song: Song | null | undefined): Song | undefined {
+    if (!song) return undefined
+    songCacheRef.current.set(song.id, song)
+    return song
+  }
+
+  function findKnownSong(songId: string): Song | undefined {
+    const cached = songCacheRef.current.get(songId)
+    if (cached) return cached
+    const direct = currentSong?.id === songId
+      ? currentSong
+      : playbackQueue.find((song) => song.id === songId)
+        ?? songs.find((song) => song.id === songId)
+        ?? likedSongs.find((song) => song.id === songId)
+        ?? pagedSongs.find((song) => song.id === songId)
+        ?? pagedAddSongs.find((song) => song.id === songId)
+        ?? pagedArtistSongs.find((song) => song.id === songId)
+    return rememberSong(direct)
+  }
+
+  async function loadPartySong(songId: string): Promise<Song | undefined> {
+    const known = findKnownSong(songId)
+    if (known) return known
+    try {
+      const song = await withAccessToken((token) => getSong(token, songId))
+      return rememberSong(song)
+    } catch {
+      return undefined
+    }
+  }
+
   const partySession = useParty({
     tokens,
     withAccessToken,
-    songLookup: (songId) => songs.find((song) => song.id === songId),
+    songLookup: findKnownSong,
+    loadSong: loadPartySong,
     getSnapshot: () => {
       const radioDj = partyRadioDjRef.current
       return {
@@ -3649,7 +3685,7 @@ function LibraryScreen({
           && Math.abs(audio.currentTime - expected) > 0.35) {
           seekActiveAudio(expected)
         }
-        if (follow.isPlaying && audio.paused && !audio.ended) {
+        if (follow.isPlaying && audio.paused && !audio.ended && !autoResumeBlockedRef.current) {
           // A blocked autoplay needs no message: the play button already shows
           // that the guest is paused.
           resumePlayback()
@@ -3741,6 +3777,27 @@ function LibraryScreen({
     partyActiveRef.current = partyIsActive
     partyFollowingRef.current = partyFollowing
   }, [partyIsActive, partyFollowing])
+
+  // When the host ends the party, or a guest leaves a host-only (silent)
+  // party, do not suddenly turn the host's stream up on this device. Pause it
+  // instead; the listener can resume it locally when they want.
+  const hadPartyRef = useRef(false)
+  const partyWasMutedRef = useRef(false)
+  useEffect(() => {
+    if (partySession.party) {
+      hadPartyRef.current = true
+      partyWasMutedRef.current = partyHostOnlyAudio
+      return
+    }
+    if (!hadPartyRef.current) return
+    hadPartyRef.current = false
+    const endedByHost = partySession.notice === 'The host ended the party.'
+    const leftWhileMuted = partyWasMutedRef.current
+    partyWasMutedRef.current = false
+    if (!endedByHost && !leftWhileMuted) return
+    const audio = audioRef.current
+    if (audio && !audio.paused) audio.pause()
+  }, [partySession.party, partySession.notice, partyHostOnlyAudio])
 
   prepareCrossfadeNextRef.current = onPrepareCrossfadeNext
   activateCrossfadeRef.current = onCrossfadeActivate
@@ -4570,7 +4627,7 @@ function LibraryScreen({
   // wake, otherwise WebKit resumes the last audio element by itself. A late
   // resume can land seconds after the wake, so a short guard window catches it.
   useEffect(() => {
-    const target = window as Window & { __jestySystemEvent?: (action: string) => void }
+    const target = window as Window & { __jestySystemEvent?: (action: string, sleepAt?: number) => void }
     const stopGuardInterval = () => {
       if (playGuardIntervalRef.current !== null) {
         window.clearInterval(playGuardIntervalRef.current)
@@ -4605,7 +4662,7 @@ function LibraryScreen({
       }
     }
 
-    target.__jestySystemEvent = (action) => {
+    target.__jestySystemEvent = (action, sleepAt) => {
       const audio = audioRef.current
       if (!audio) return
       if (action === 'sleep') {
@@ -4616,7 +4673,25 @@ function LibraryScreen({
         if (!audio.paused) audio.pause()
         return
       }
+      if (action === 'screenSleep') {
+        screenSleepPausedRef.current = audio.paused
+        return
+      }
       if (action === 'wake') {
+        // The shell reports when the machine actually went to sleep. That tells
+        // an explicit Play pressed after waking from one pressed just before the
+        // lid closed, even when the sleep event never reached the WebView.
+        if (typeof sleepAt === 'number' && sleepAt > 0) {
+          const playedSinceSleep = lastExplicitPlayAtRef.current >= sleepAt
+            || (sleepEventSeenRef.current
+              && explicitPlayEpochRef.current !== sleepEpochRef.current)
+          sleepEventSeenRef.current = false
+          if (playedSinceSleep) return
+          audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
+          if (!audio.paused) audio.pause()
+          armGuard()
+          return
+        }
         // A delayed wake event can arrive after the listener already pressed
         // Play on the opened lid; do not stop that explicit playback. The sleep
         // event can also be lost while the WebView is suspended, in which case
@@ -4635,11 +4710,15 @@ function LibraryScreen({
         armGuard()
         return
       }
-      if (action === 'screenWake' && audio.paused) {
+      if (action === 'screenWake') {
         // Only the display woke (the machine stayed awake). If the player was
-        // paused, a late resume must not start it; if it was playing, the music
-        // continues and the guard would break that.
+        // paused when the display went off, a late resume must not start it;
+        // if it was playing, the music continues and the guard would break that.
+        const pausedAtSleep = screenSleepPausedRef.current
+        screenSleepPausedRef.current = false
+        if (!pausedAtSleep && !audio.paused) return
         audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
+        if (!audio.paused) audio.pause()
         armGuard()
       }
     }
@@ -4671,9 +4750,38 @@ function LibraryScreen({
     }
     document.addEventListener('visibilitychange', onVisible)
 
+    // Some sleep/wake paths never deliver a native event to this WebView. The
+    // wall clock keeps moving while the monotonic clock stops during suspend,
+    // so their difference reveals a real system sleep even when timers were
+    // frozen. A long visible-tab pause with no monotonic gap catches platforms
+    // whose monotonic clock does advance across suspend.
+    let lastWall = Date.now()
+    let lastMono = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : lastWall
+    const watchdog = window.setInterval(() => {
+      const wall = Date.now()
+      const mono = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : wall
+      const wallDelta = wall - lastWall
+      const monoDelta = mono - lastMono
+      lastWall = wall
+      lastMono = mono
+      const slept = wallDelta - monoDelta > 10_000
+        || (wallDelta > 30_000 && document.visibilityState === 'visible')
+      if (!slept || !playbackUrlRef.current) return
+      sleepEventSeenRef.current = true
+      sleepEpochRef.current = explicitPlayEpochRef.current
+      audioNeedsRecoveryRef.current = true
+      pauseDecks()
+      armGuard()
+    }, 1000)
+
     return () => {
       delete target.__jestySystemEvent
       document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(watchdog)
       for (const timer of playGuardTimersRef.current) window.clearTimeout(timer)
       playGuardTimersRef.current = []
       stopGuardInterval()
@@ -5329,10 +5437,7 @@ function LibraryScreen({
     radioDj: djBanner
       ? { script: djBanner.script, voiceLabel: djBanner.voiceLabel }
       : null,
-    findSong: (songId) => songs.find((song) => song.id === songId)
-      ?? playbackQueue.find((song) => song.id === songId)
-      ?? pagedSongs.find((song) => song.id === songId)
-      ?? pagedAddSongs.find((song) => song.id === songId),
+    findSong: findKnownSong,
     searchSongs: (query) => {
       if (libraryPaged) {
         if (!query.trim()) return []

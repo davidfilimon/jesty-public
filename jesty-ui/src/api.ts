@@ -1468,6 +1468,10 @@ export function getSongs(accessToken: string): Promise<Song[]> {
   return request('/api/songs', authorizedRequest(accessToken))
 }
 
+export function getSong(accessToken: string, songId: string): Promise<Song> {
+  return request(`/api/songs/${encodeURIComponent(songId)}`, authorizedRequest(accessToken))
+}
+
 export interface LibraryMeta {
   songCount: number
   libraryVersion: string

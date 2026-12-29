@@ -929,8 +929,12 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     fun partyMembershipDidChange(isFollowing: Boolean) {
         if (!isFollowing) {
+            val wasMuted = partyHostOnlyAudio
             clearGuestRadioDj(restoreDurationMs = 250)
             applyPartyHostOnlyAudio(false)
+            // Leaving a host-only (silent) party must not suddenly turn the
+            // host's stream up on this device.
+            if (wasMuted) pauseForOtherDevice()
         }
     }
 

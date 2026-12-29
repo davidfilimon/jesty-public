@@ -207,6 +207,11 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode([Song].self, from: data)
     }
 
+    func song(id: UUID, token: String) async throws -> Song {
+        let data = try await send("/api/songs/\(id.uuidString)", token: token)
+        return try JestyJSON.decoder.decode(Song.self, from: data)
+    }
+
     func libraryMeta(token: String, mode: String? = nil) async throws -> LibraryMeta {
         var path = "/api/library/meta"
         if let mode, mode == "paged" || mode == "full" {

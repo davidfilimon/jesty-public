@@ -16,6 +16,8 @@ final class PartyStore: ObservableObject {
     private weak var library: LibraryStore?
 
     private var loopTask: Task<Void, Never>?
+    private var leaveTask: Task<Void, Never>?
+    private var resolvedSongs: [UUID: Song] = [:]
     private var handledRequests: Set<UUID> = []
     private var handledCommands: Set<UUID> = []
     private var lastPublishAt = Date.distantPast
@@ -77,6 +79,8 @@ final class PartyStore: ObservableObject {
     /// Clears any local state without touching the server, used on sign-out.
     func reset() {
         setParty(nil)
+        leaveTask = nil
+        resolvedSongs.removeAll()
         errorMessage = nil
         notice = nil
     }
@@ -85,6 +89,7 @@ final class PartyStore: ObservableObject {
 
     private func restore() async {
         guard let session else { return }
+        if let pending = leaveTask { await pending.value }
         do {
             let state = try await session.authorized { api, token in
                 try await api.currentParty(token: token)
@@ -192,7 +197,7 @@ final class PartyStore: ObservableObject {
     /// Applies the songs guests asked for, then acknowledges them so they do not
     /// come back on the next poll.
     private func applyRequests(_ state: PartyState) async {
-        guard let session, let player, let library else { return }
+        guard let session, let player else { return }
         let pending = state.requests.filter { !handledRequests.contains($0.id) }
         guard !pending.isEmpty else { return }
         // Mark every request before the first await. A publish can land while one
@@ -202,8 +207,8 @@ final class PartyStore: ObservableObject {
         }
 
         for request in pending {
-            let song = library.songs.first { $0.id == request.songId }
-            if let song {
+            let song = await resolveSong(request.songId)
+            if let song, isHost, party?.id == state.id {
                 if request.mode == PartySongMode.next.rawValue {
                     player.playNext(song)
                 } else {
@@ -231,7 +236,7 @@ final class PartyStore: ObservableObject {
     /// Applies the transport changes members asked for. The host is still the
     /// only writer, so after its next publish everyone is on the same queue.
     private func applyCommands(_ state: PartyState) async {
-        guard let session, let player, let library else { return }
+        guard let session, let player else { return }
         let pending = (state.commands ?? []).filter { !handledCommands.contains($0.id) }
         guard !pending.isEmpty else { return }
 
@@ -266,25 +271,39 @@ final class PartyStore: ObservableObject {
                 }
             case PartyCommandAction.playSong.rawValue:
                 if let songId = command.songId,
-                   let song = library.songs.first(where: { $0.id == songId }) {
-                    let songs = (command.queue ?? []).compactMap { id in
-                        library.songs.first { $0.id == id }
+                   let song = await resolveSong(songId) {
+                    var queue: [Song] = []
+                    for id in command.queue ?? [] {
+                        if id == song.id {
+                            queue.append(song)
+                        } else if let item = await resolveSong(id) {
+                            queue.append(item)
+                        }
                     }
-                    let queue = songs.isEmpty ? [song] : songs
+                    if queue.isEmpty { queue = [song] }
                     var index = command.queueIndex ?? 0
                     if index < 0 || index >= queue.count || queue[index].id != song.id {
-                        index = queue.firstIndex { $0.id == song.id } ?? 0
+                        if let found = queue.firstIndex(where: { $0.id == song.id }) {
+                            index = found
+                        } else {
+                            index = min(max(0, command.queueIndex ?? 0), queue.count)
+                            queue.insert(song, at: index)
+                        }
                     }
-                    await player.play(song, in: queue, session: session)
+                    if party?.id == state.id {
+                        await player.play(song, in: queue, session: session)
+                    }
                 }
             case PartyCommandAction.queueNext.rawValue:
                 if let songId = command.songId,
-                   let song = library.songs.first(where: { $0.id == songId }) {
+                   let song = await resolveSong(songId),
+                   party?.id == state.id {
                     player.playNext(song)
                 }
             case PartyCommandAction.queueEnd.rawValue:
                 if let songId = command.songId,
-                   let song = library.songs.first(where: { $0.id == songId }) {
+                   let song = await resolveSong(songId),
+                   party?.id == state.id {
                     player.addToQueue(song)
                 }
             case PartyCommandAction.queueMove.rawValue:
@@ -383,15 +402,42 @@ final class PartyStore: ObservableObject {
         } catch let error as APIError {
             guard party?.id == id else { return }
             if case .http(404, _) = error {
-                finish("The host ended the party.")
+                finish("The host ended the party.", pausePlayback: true)
             }
         } catch {
             // Retry on the next tick.
         }
     }
 
+    private func cachedSong(_ id: UUID, in libraryById: [UUID: Song]? = nil) -> Song? {
+        if let known = resolvedSongs[id] {
+            return known
+        }
+        if let known = libraryById?[id] ?? library?.songs.first(where: { $0.id == id }) {
+            resolvedSongs[id] = known
+            return known
+        }
+        return nil
+    }
+
+    /// A paged library does not hold every song in memory, so party snapshots
+    /// (which only carry ids) resolve the missing rows from the server.
+    private func resolveSong(_ id: UUID, in libraryById: [UUID: Song]? = nil) async -> Song? {
+        if let known = cachedSong(id, in: libraryById) {
+            return known
+        }
+        guard let session else { return nil }
+        guard let song = try? await session.authorized({ api, token in
+            try await api.song(id: id, token: token)
+        }) else {
+            return nil
+        }
+        resolvedSongs[song.id] = song
+        return song
+    }
+
     private func follow(_ state: PartyState, networkLagMs: Double = 0) async {
-        guard !isHost, let player, let library else { return }
+        guard !isHost, let player else { return }
         // When the snapshot landed. A guest still has to open the stream, so the
         // player adds this elapsed time back when it aligns playback. The server
         // took the snapshot before its response travelled back, so shift the
@@ -399,20 +445,24 @@ final class PartyStore: ObservableObject {
         let lagMs = min(Self.maxLatencyCompensationMs, max(0, networkLagMs))
         let receivedAt = Date().addingTimeInterval(-lagMs / 1000)
         guard let songId = state.songId else { return }
-        // One lookup table instead of scanning the whole library for every queue
-        // item (the cross product was O(library × queue) on the main actor).
-        var byId: [UUID: Song] = [:]
-        byId.reserveCapacity(library.songs.count)
-        for song in library.songs {
-            byId[song.id] = song
+        var libraryById: [UUID: Song] = [:]
+        if let songs = library?.songs {
+            libraryById.reserveCapacity(songs.count)
+            for song in songs {
+                libraryById[song.id] = song
+            }
         }
-        guard let song = byId[songId] else { return }
+        guard let song = await resolveSong(songId, in: libraryById) else { return }
+        guard isFollowing else { return }
 
+        let requested = state.queue.isEmpty ? [songId] : state.queue
         var queue: [Song] = []
-        queue.reserveCapacity(state.queue.count)
-        for id in state.queue {
-            if let match = byId[id] {
-                queue.append(match)
+        queue.reserveCapacity(requested.count)
+        for id in requested {
+            if id == song.id {
+                queue.append(song)
+            } else if let item = await resolveSong(id, in: libraryById) {
+                queue.append(item)
             }
         }
         if queue.isEmpty {
@@ -421,8 +471,14 @@ final class PartyStore: ObservableObject {
 
         var index = state.queueIndex
         if index < 0 || index >= queue.count || queue[index].id != song.id {
-            index = queue.firstIndex { $0.id == song.id } ?? 0
+            if let found = queue.firstIndex(where: { $0.id == song.id }) {
+                index = found
+            } else {
+                index = min(max(0, state.queueIndex), queue.count)
+                queue.insert(song, at: index)
+            }
         }
+        guard isFollowing else { return }
 
         // Awaited so a slow follow cannot overlap with the next poll tick.
         await player.followParty(
@@ -445,6 +501,7 @@ final class PartyStore: ObservableObject {
         errorMessage = nil
         notice = nil
         defer { busy = false }
+        if let pending = leaveTask { await pending.value }
 
         do {
             let state = try await session.authorized { api, token in
@@ -475,6 +532,7 @@ final class PartyStore: ObservableObject {
         errorMessage = nil
         notice = nil
         defer { busy = false }
+        if let pending = leaveTask { await pending.value }
 
         do {
             let state = try await session.authorized { api, token in
@@ -507,13 +565,17 @@ final class PartyStore: ObservableObject {
                 : "You left the party."
         if anotherClientHosts { return }
 
-        do {
-            try await session.authorized { api, token in
-                try await api.leaveParty(id: current.id, token: token)
+        let task = Task { [session] in
+            do {
+                try await session.authorized { api, token in
+                    try await api.leaveParty(id: current.id, token: token)
+                }
+            } catch {
+                // Leaving is best effort; the local suppression stops restore.
             }
-        } catch {
-            // Leaving is best effort; the local suppression stops restore.
         }
+        leaveTask = task
+        await task.value
     }
 
     /// Lets the host keep the audio on this device while guests keep control.
@@ -593,9 +655,12 @@ final class PartyStore: ObservableObject {
 
     // MARK: - Helpers
 
-    private func finish(_ message: String) {
+    private func finish(_ message: String, pausePlayback: Bool = false) {
         writeLeftPartyId(nil)
         setParty(nil)
+        if pausePlayback {
+            player?.pauseForPartyEnd()
+        }
         notice = message
     }
 

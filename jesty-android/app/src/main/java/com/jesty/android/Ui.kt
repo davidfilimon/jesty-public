@@ -392,7 +392,7 @@ fun SongRow(
     val rating = viewModel.ratings[song.id] ?: 0
     val artistName = song.artist?.trim()?.takeIf { it.isNotEmpty() }
     val albumForSong = remember(song.id, song.album, viewModel.songs) {
-        albumFromLibrary(song, viewModel.songs)
+        albumRecommendationFor(song, viewModel.songs)
     }
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -936,7 +936,7 @@ fun NowPlayingDialog(viewModel: JestyViewModel, onDismiss: () -> Unit) {
     var showAlbum by remember(lyricSong?.id) { mutableStateOf<AlbumRecommendation?>(null) }
     val artistName = lyricSong?.artist?.trim()?.takeIf { it.isNotEmpty() }
     val albumForSong = remember(lyricSong?.id, lyricSong?.album, viewModel.songs) {
-        lyricSong?.let { albumFromLibrary(it, viewModel.songs) }
+        lyricSong?.let { albumRecommendationFor(it, viewModel.songs) }
     }
     JestySheet(onDismiss = onDismiss, heightFraction = 0.9f) {
         val player = viewModel.player

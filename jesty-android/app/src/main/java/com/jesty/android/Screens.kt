@@ -1017,10 +1017,12 @@ fun MainScreen(viewModel: JestyViewModel) {
         RecapDialog(viewModel) { showRecap = false }
     }
     val taste = viewModel.tasteProfile
+    val libraryHasSongs = viewModel.songs.isNotEmpty() ||
+        (viewModel.libraryMeta?.songCount ?: 0) > 0
     val showTasteOnboarding = viewModel.tokens != null &&
         taste != null &&
         !taste.configured &&
-        viewModel.songs.isNotEmpty() &&
+        libraryHasSongs &&
         !viewModel.loadingLibrary
     var tasteBusy by remember { mutableStateOf(false) }
     var tasteError by remember { mutableStateOf<String?>(null) }

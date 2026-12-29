@@ -589,6 +589,56 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    /// Builds the album sheet for a song. Small libraries already have every
+    /// track in memory; paged ones fetch the album from the server because only
+    /// the current page is loaded.
+    func albumRecommendation(for song: Song, session: Session) async -> AlbumRecommendation? {
+        if !isPaged {
+            return AlbumRecommendation.fromLibrary(song: song, songs: songs)
+        }
+        guard let album = song.album?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !album.isEmpty else {
+            return nil
+        }
+        var collected: [Song] = []
+        var page = 1
+        while page <= 100 {
+            let result = try? await session.authorized { api, token in
+                try await api.songsPage(
+                    token: token,
+                    page: page,
+                    pageSize: 200,
+                    sort: "title",
+                    direction: "asc",
+                    album: album
+                )
+            }
+            guard let result else { break }
+            collected.append(contentsOf: result.songs)
+            if !result.hasMore { break }
+            page = result.page + 1
+        }
+        let tracks = collected.filter { candidate in
+            (candidate.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .localizedCaseInsensitiveCompare(album) == .orderedSame
+        }
+        var resolved = tracks.isEmpty ? [song] : tracks
+        if !resolved.contains(where: { $0.id == song.id }) {
+            resolved.append(song)
+        }
+        resolved.sort {
+            $0.filePath.localizedCaseInsensitiveCompare($1.filePath) == .orderedAscending
+        }
+        guard let cover = resolved.first else { return nil }
+        return AlbumRecommendation(
+            album: album,
+            artist: AlbumRecommendation.resolveArtist(resolved),
+            coverSongId: cover.id,
+            reason: "",
+            songs: resolved
+        )
+    }
+
     private func reloadPlaylists(session: Session) async {
         do {
             playlists = try await session.authorized { api, token in

@@ -6312,6 +6312,85 @@ describe('Jesty UI', () => {
     )
   })
 
+  it('loads add-song candidates page by page in a paged library', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 101,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    mockPlaylist([])
+    const firstPage: Song[] = Array.from({ length: 100 }, (_, index) => ({
+      ...songs[0],
+      id: `paged-${index}`,
+      title: `Track ${String(index + 1).padStart(3, '0')}`,
+      filePath: `/music/paged/${index}.wav`,
+    }))
+    const secondPage: Song = {
+      ...songs[0],
+      id: 'paged-100',
+      title: 'Track 101',
+      filePath: '/music/paged/100.wav',
+    }
+    vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
+      if (query?.page === 2) {
+        return { songs: [secondPage], total: 101, page: 2, pageSize: 100, hasMore: false }
+      }
+      return { songs: firstPage, total: 101, page: 1, pageSize: 100, hasMore: true }
+    })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: /Evening mix/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Add song' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add songs to Evening mix' })
+    expect(await within(dialog).findByRole('checkbox', { name: 'Select Track 001' })).toBeTruthy()
+    expect(within(dialog).queryByRole('checkbox', { name: 'Select Track 101' })).toBeNull()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show 40 more' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show 20 more' }))
+
+    expect(await within(dialog).findByRole('checkbox', { name: 'Select Track 101' })).toBeTruthy()
+    await waitFor(() => expect(getSongsPage).toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ page: 2, pageSize: 100 }),
+    ))
+  })
+
+  it('loads album suggestions for the artist in a paged library', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    const artistAlbums: Song[] = [
+      songs[0],
+      { ...songs[0], id: 'song-x', title: 'Late Train', album: 'Night Drive' },
+    ]
+    vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
+      if (query?.artist === 'City Lights') {
+        return { songs: artistAlbums, total: 2, page: 1, pageSize: 200, hasMore: false }
+      }
+      return { songs, total: songs.length, page: 1, pageSize: 60, hasMore: false }
+    })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit First Train' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit song' })
+    const albumInput = within(dialog).getByLabelText('Album')
+    const listId = albumInput.getAttribute('list')
+    await waitFor(() => {
+      const options = Array.from(
+        document.getElementById(listId ?? '')?.querySelectorAll('option') ?? [],
+      ).map((option) => option.getAttribute('value'))
+      expect(options).toEqual(expect.arrayContaining(['Weekend Synth', 'Night Drive']))
+    })
+  })
+
   it('shows matching accounts ahead of matching artists in the search bar and opens the artist dialog', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)

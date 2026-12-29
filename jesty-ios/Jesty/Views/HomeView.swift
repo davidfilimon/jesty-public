@@ -1152,9 +1152,9 @@ struct HomeView: View {
                     // Home may not have loaded the library yet; the album needs its
                     // full track list, which only the library knows.
                     await library.loadIfNeeded(session: session)
-                    selectedAlbum = AlbumRecommendation.fromLibrary(
-                        song: tapped,
-                        songs: library.songs
+                    selectedAlbum = await library.albumRecommendation(
+                        for: tapped,
+                        session: session
                     )
                 }
             },

@@ -684,7 +684,14 @@ struct LibraryView: View {
             library: library,
             player: player,
             radioSource: collectionSongs,
-            onOpenAlbum: { selectedAlbum = AlbumRecommendation.fromLibrary(song: $0, songs: collectionSongs) },
+            onOpenAlbum: { tapped in
+                Task { @MainActor in
+                    selectedAlbum = await library.albumRecommendation(
+                        for: tapped,
+                        session: session
+                    )
+                }
+            },
             onDelete: isAdmin ? { pendingDelete = song } : nil
         )
     }

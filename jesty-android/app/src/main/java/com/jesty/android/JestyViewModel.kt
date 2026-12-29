@@ -977,6 +977,30 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         return authorized { token -> api.get<PagedSongs>(path, token) }
     }
 
+    suspend fun fetchAlbumSongs(album: String): List<Song> {
+        val trimmed = album.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val target = normalizeSearchText(trimmed)
+        val collected = mutableListOf<Song>()
+        var page = 1
+        while (page <= 100) {
+            val result = fetchSongsPage(
+                page = page,
+                pageSize = 200,
+                sort = "title",
+                direction = "asc",
+                album = trimmed,
+            )
+            collected += result.songs
+            if (!result.hasMore) break
+            page = result.page + 1
+        }
+        if (target.isEmpty()) return collected
+        return collected
+            .filter { normalizeSearchText(it.album.orEmpty()) == target }
+            .ifEmpty { collected }
+    }
+
     suspend fun fetchTasteProfile(): TasteProfile =
         authorized { token -> api.get<TasteProfile>("/api/account/taste", token) }
 

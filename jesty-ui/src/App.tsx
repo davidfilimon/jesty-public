@@ -1754,10 +1754,15 @@ function LibraryScreen({
   const pagedPageRef = useRef(1)
   const pagedRequestSeq = useRef(0)
   const [pagedAddSongs, setPagedAddSongs] = useState<Song[]>([])
+  const [pagedAddPage, setPagedAddPage] = useState(1)
+  const [pagedAddHasMore, setPagedAddHasMore] = useState(false)
   const [pagedAddLoading, setPagedAddLoading] = useState(false)
+  const [pagedAddLoadingMore, setPagedAddLoadingMore] = useState(false)
   const pagedAddSeq = useRef(0)
   const [pagedArtistSongs, setPagedArtistSongs] = useState<Song[]>([])
   const pagedArtistRequestSeq = useRef(0)
+  const [pagedEditArtistSongs, setPagedEditArtistSongs] = useState<Song[]>([])
+  const pagedEditRequestSeq = useRef(0)
   const [showActivity, setShowActivity] = useState(readShowActivity)
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(readSidebarMode)
   const [narrowWindow, setNarrowWindow] = useState(windowIsNarrow)
@@ -1952,6 +1957,9 @@ function LibraryScreen({
   // Paged libraries do not load every song into `songs`. Party snapshots name
   // songs by id, so resolved rows live here and are fetched on demand.
   const songCacheRef = useRef(new Map<string, Song>())
+  useEffect(() => {
+    songCacheRef.current.clear()
+  }, [tokens.userId])
   const pendingSeekRef = useRef<{ position: number; at: number; playing: boolean } | null>(null)
   // A late WebKit/OS resume can arrive seconds after the wake, once the audio
   // device or the Bluetooth route is back. Until this timestamp, an unsolicited
@@ -3070,10 +3078,31 @@ function LibraryScreen({
   // Album names already in the library, so editing a song offers what exists
   // instead of letting a slightly different spelling create a second album.
   // Albums by the song's artist come first because those are the likely picks.
+  useEffect(() => {
+    if (!libraryPaged || !editingSong) {
+      pagedEditRequestSeq.current += 1
+      setPagedEditArtistSongs([])
+      return
+    }
+    const artist = editingSong.artist?.trim()
+    if (!artist) {
+      pagedEditRequestSeq.current += 1
+      setPagedEditArtistSongs([])
+      return
+    }
+    const seq = ++pagedEditRequestSeq.current
+    void fetchAllPages({ artist }, () => pagedEditRequestSeq.current === seq)
+      .then((result) => {
+        if (pagedEditRequestSeq.current === seq) setPagedEditArtistSongs(result ?? [])
+      })
+      .catch(() => {
+        if (pagedEditRequestSeq.current === seq) setPagedEditArtistSongs([])
+      })
+  }, [editingSong?.id, editingSong?.artist, fetchAllPages, libraryPaged])
   const editAlbumSuggestions = useMemo(() => {
     const artist = (editingSong?.artist ?? '').trim().toLocaleLowerCase()
     const albums = new Map<string, { name: string; byArtist: boolean }>()
-    for (const song of songs) {
+    for (const song of libraryPaged ? pagedEditArtistSongs : songs) {
       const name = song.album?.trim()
       if (!name) continue
       const key = name.toLocaleLowerCase()
@@ -3093,7 +3122,7 @@ function LibraryScreen({
           : left.byArtist ? -1 : 1
       ))
       .map((entry) => entry.name)
-  }, [songs, editingSong?.artist])
+  }, [songs, libraryPaged, pagedEditArtistSongs, editingSong?.artist])
   const pagedQueryActive = libraryPaged && (
     activeCollection === 'library' || (showHome && query.trim().length > 0)
   )
@@ -3162,13 +3191,15 @@ function LibraryScreen({
     void fetchPagedLibrary(pagedPageRef.current + 1, false)
   }, [fetchPagedLibrary, pagedHasMore, pagedLoading, pagedQueryActive])
 
+  const pagedAddPageSize = 100
   useEffect(() => {
     if (!libraryPaged || !showAddSongDialog) return
     const seq = ++pagedAddSeq.current
     setPagedAddLoading(true)
+    setPagedAddLoadingMore(false)
     void withAccessToken((accessToken) => getSongsPage(accessToken, {
       page: 1,
-      pageSize: Math.max(100, addSongLimit),
+      pageSize: pagedAddPageSize,
       q: deferredAddSongQuery,
       sort: 'title',
       direction: 'asc',
@@ -3176,19 +3207,57 @@ function LibraryScreen({
       .then((result) => {
         if (pagedAddSeq.current !== seq) return
         setPagedAddSongs(result.songs)
+        setPagedAddPage(result.page)
+        setPagedAddHasMore(result.hasMore)
       })
       .catch(() => {
-        if (pagedAddSeq.current === seq) setPagedAddSongs([])
+        if (pagedAddSeq.current === seq) {
+          setPagedAddSongs([])
+          setPagedAddPage(1)
+          setPagedAddHasMore(false)
+        }
       })
       .finally(() => {
         if (pagedAddSeq.current === seq) setPagedAddLoading(false)
       })
   }, [
-    addSongLimit,
     deferredAddSongQuery,
     libraryPaged,
     showAddSongDialog,
     tokens.userId,
+    withAccessToken,
+  ])
+  const loadMorePagedAddSongs = useCallback(() => {
+    if (!libraryPaged || pagedAddLoading || pagedAddLoadingMore || !pagedAddHasMore) return
+    const seq = pagedAddSeq.current
+    setPagedAddLoadingMore(true)
+    void withAccessToken((accessToken) => getSongsPage(accessToken, {
+      page: pagedAddPage + 1,
+      pageSize: pagedAddPageSize,
+      q: deferredAddSongQuery,
+      sort: 'title',
+      direction: 'asc',
+    }))
+      .then((result) => {
+        if (pagedAddSeq.current !== seq) return
+        setPagedAddSongs((current) => {
+          const seen = new Set(current.map((song) => song.id))
+          return [...current, ...result.songs.filter((song) => !seen.has(song.id))]
+        })
+        setPagedAddPage(result.page)
+        setPagedAddHasMore(result.hasMore)
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (pagedAddSeq.current === seq) setPagedAddLoadingMore(false)
+      })
+  }, [
+    deferredAddSongQuery,
+    libraryPaged,
+    pagedAddHasMore,
+    pagedAddLoading,
+    pagedAddLoadingMore,
+    pagedAddPage,
     withAccessToken,
   ])
 
@@ -7751,11 +7820,20 @@ function LibraryScreen({
                     <button
                       className="add-song-dialog__more"
                       type="button"
-                      disabled={addingSelectedSongs}
-                      onClick={() => setAddSongLimit((limit) => limit + 40)}
+                      disabled={addingSelectedSongs || pagedAddLoadingMore}
+                      onClick={() => {
+                        const nextLimit = addSongLimit + 40
+                        setAddSongLimit(nextLimit)
+                        if (libraryPaged && nextLimit >= addSongCandidates.length && pagedAddHasMore) {
+                          loadMorePagedAddSongs()
+                        }
+                      }}
                     >
                       Show {Math.min(40, addSongCandidates.length - visibleAddSongCandidates.length)} more
                     </button>
+                  )}
+                  {libraryPaged && pagedAddLoadingMore && (
+                    <div className="library-state" role="status">Loading more songs…</div>
                   )}
                 </>
               ) : (

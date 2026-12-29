@@ -115,6 +115,18 @@ fun songsForArtist(songs: List<Song>, artist: String): List<Song> {
         )
 }
 
+fun albumRecommendationFor(song: Song, songs: List<Song>): AlbumRecommendation? {
+    albumFromLibrary(song, songs)?.let { return it }
+    val album = song.album?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return AlbumRecommendation(
+        album = album,
+        artist = song.artist,
+        coverSongId = song.id,
+        reason = "",
+        songs = listOf(song),
+    )
+}
+
 fun albumFromLibrary(song: Song, songs: List<Song>): AlbumRecommendation? {
     val album = song.album?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val tracks = songs
@@ -811,6 +823,13 @@ fun AlbumDetailDialog(viewModel: JestyViewModel, album: AlbumRecommendation, onD
     var songs by remember(album) { mutableStateOf(album.songs) }
     var pendingDelete by remember(album) { mutableStateOf<Song?>(null) }
     val isAdmin = viewModel.tokens?.role == "admin"
+    LaunchedEffect(album.album, viewModel.libraryPaged) {
+        if (!viewModel.libraryPaged) return@LaunchedEffect
+        val fetched = runCatching { viewModel.fetchAlbumSongs(album.album) }.getOrNull()
+        if (!fetched.isNullOrEmpty()) {
+            songs = fetched
+        }
+    }
     JestySheet(onDismiss = onDismiss, heightFraction = 0.92f) {
             Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

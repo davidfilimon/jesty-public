@@ -2385,6 +2385,8 @@ app.MapGet("/api/songs/liked", async (
     string? q,
     string? sort,
     string? direction,
+    string? artist,
+    string? album,
     ClaimsPrincipal user,
     UserLibraryService library,
     LibraryQueryService query,
@@ -2399,12 +2401,14 @@ app.MapGet("/api/songs/liked", async (
         || pageSize is not null
         || !string.IsNullOrWhiteSpace(q)
         || !string.IsNullOrWhiteSpace(sort)
-        || !string.IsNullOrWhiteSpace(direction);
+        || !string.IsNullOrWhiteSpace(direction)
+        || !string.IsNullOrWhiteSpace(artist)
+        || !string.IsNullOrWhiteSpace(album);
     if (paged)
     {
         return Results.Ok(await query.QueryLikedAsync(
             userId.Value,
-            new LibrarySongsQuery(q, sort, direction, page ?? 1, pageSize ?? 100),
+            new LibrarySongsQuery(q, sort, direction, page ?? 1, pageSize ?? 100, artist, album),
             cancellationToken));
     }
     return Results.Ok(await library.GetLikedSongsAsync(userId.Value, cancellationToken));

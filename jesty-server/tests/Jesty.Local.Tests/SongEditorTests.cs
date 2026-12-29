@@ -113,6 +113,30 @@ public sealed class SongEditorTests
         Assert.Equal("A new title", (await database.Songs.SingleAsync()).Title);
     }
 
+    [Fact]
+    public async Task EditingMetadataAdvancesTheLibraryVersion()
+    {
+        using var scratch = new ScratchLibrary();
+        var source = scratch.CreateSong("Drive", "song.mp3");
+        await using var database = CreateDatabase();
+        var song = scratch.SongAt(source);
+        database.Songs.Add(song);
+        await database.SaveChangesAsync();
+        var editor = scratch.Editor(database);
+        var query = new LibraryQueryService(database);
+        var before = await query.GetMetaAsync(LibraryQueryService.DefaultPagedThreshold);
+
+        await editor.UpdateAsync(song.Id, new UpdateSongRequest(
+            "Renamed",
+            song.Artist,
+            song.Album,
+            song.Genre,
+            song.Year));
+
+        var after = await query.GetMetaAsync(LibraryQueryService.DefaultPagedThreshold);
+        Assert.NotEqual(before.LibraryVersion, after.LibraryVersion);
+    }
+
     private static MusicDbContext CreateDatabase() =>
         new(new DbContextOptionsBuilder<MusicDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())

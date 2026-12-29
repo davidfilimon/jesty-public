@@ -6429,9 +6429,10 @@ describe('Jesty UI', () => {
     vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
       if (query?.page === 2) {
         pageTwoCalls += 1
-        throw new Error('Network down')
+        if (pageTwoCalls === 1) throw new Error('Network down')
+        return { songs: [thirdSong], total: 3, page: 2, pageSize: 60, hasMore: false }
       }
-      return { songs, total: 120, page: 1, pageSize: 60, hasMore: true }
+      return { songs, total: 3, page: 1, pageSize: 60, hasMore: true }
     })
     try {
       render(<App />)
@@ -6449,6 +6450,10 @@ describe('Jesty UI', () => {
       expect(await screen.findByText('Network down')).toBeTruthy()
       await new Promise((resolve) => setTimeout(resolve, 120))
       expect(pageTwoCalls).toBe(1)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Load more songs' }))
+      expect(await screen.findByText('Third Rail')).toBeTruthy()
+      expect(pageTwoCalls).toBe(2)
     } finally {
       vi.unstubAllGlobals()
     }

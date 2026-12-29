@@ -3195,9 +3195,9 @@ function LibraryScreen({
   ])
 
   const loadMorePaged = useCallback(() => {
-    if (!pagedQueryActive || pagedLoading || !pagedHasMore || pagedError) return
+    if (!pagedQueryActive || pagedLoading || !pagedHasMore) return
     void fetchPagedLibrary(pagedPageRef.current + 1, false)
-  }, [fetchPagedLibrary, pagedError, pagedHasMore, pagedLoading, pagedQueryActive])
+  }, [fetchPagedLibrary, pagedHasMore, pagedLoading, pagedQueryActive])
 
   // Deleting a song shifts every later page on the server, so refetch the pages
   // already shown instead of leaving the next page off by one.

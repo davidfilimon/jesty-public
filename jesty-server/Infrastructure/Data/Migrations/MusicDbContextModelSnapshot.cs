@@ -915,6 +915,10 @@ namespace Jesty.Music.Api.Infrastructure.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("metadata_lookup_at");
 
+                    b.Property<DateTimeOffset?>("MetadataUpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("metadata_updated_at");
+
                     b.Property<DateTimeOffset>("ModifiedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("modified_at");

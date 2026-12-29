@@ -82,6 +82,58 @@ public sealed class LibraryQueryServiceTests
     }
 
     [Fact]
+    public async Task QueryAlbumFilterMatchesPunctuationOnlyAlbumsExactly()
+    {
+        await using var database = CreateDatabase();
+        database.Songs.AddRange(
+            Song("Plus", "Artist A", "+", 1),
+            Song("Divide", "Artist B", "÷", 2),
+            Song("Question", "Artist C", "?", 3),
+            Song("Plain", "Artist D", "Weekend", 4));
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var plus = await service.QueryAsync(new LibrarySongsQuery(Album: "+"));
+        Assert.Equal(1, plus.Total);
+        Assert.Equal(["Plus"], plus.Songs.Select(song => song.Title).ToArray());
+
+        var divide = await service.QueryAsync(new LibrarySongsQuery(Album: "÷"));
+        Assert.Equal(["Divide"], divide.Songs.Select(song => song.Title).ToArray());
+
+        var question = await service.QueryAsync(new LibrarySongsQuery(Album: "?"));
+        Assert.Equal(["Question"], question.Songs.Select(song => song.Title).ToArray());
+    }
+
+    [Fact]
+    public async Task QueryBeyondTheLastPageReturnsEmptyWithoutOverflow()
+    {
+        await using var database = CreateDatabase();
+        var userId = Guid.NewGuid();
+        var first = Song("Alpha", "Artist A", "Weekend", 1);
+        var second = Song("Beta", "Artist B", "Morning", 2);
+        database.Songs.AddRange(first, second);
+        database.LikedSongs.AddRange(
+            new LikedSong { UserId = userId, SongId = first.Id, LikedAt = DateTimeOffset.UtcNow },
+            new LikedSong { UserId = userId, SongId = second.Id, LikedAt = DateTimeOffset.UtcNow });
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+
+        var page = await service.QueryAsync(new LibrarySongsQuery(Page: int.MaxValue, PageSize: 200));
+        Assert.Empty(page.Songs);
+        Assert.Equal(2, page.Total);
+        Assert.False(page.HasMore);
+
+        var liked = await service.QueryLikedAsync(
+            userId,
+            new LibrarySongsQuery(Page: int.MaxValue, PageSize: 200));
+        Assert.Empty(liked.Songs);
+        Assert.Equal(2, liked.Total);
+        Assert.False(liked.HasMore);
+    }
+
+    [Fact]
     public async Task QuerySearchFoldsDiacriticsAndIgnoresTheLibraryRootPath()
     {
         await using var database = CreateDatabase();
@@ -227,6 +279,17 @@ public sealed class LibraryQueryServiceTests
             userId,
             new LibrarySongsQuery(Sort: "title", Direction: "asc", PageSize: 10));
         Assert.Equal(["Alpha", "Beta", "Gamma"], sorted.Songs.Select(song => song.Title).ToArray());
+
+        var byArtist = await service.QueryLikedAsync(userId, new LibrarySongsQuery(Artist: "artist a"));
+        Assert.Equal(["Alpha"], byArtist.Songs.Select(song => song.Title).ToArray());
+
+        var byAlbum = await service.QueryLikedAsync(userId, new LibrarySongsQuery(Album: "morning"));
+        Assert.Equal(["Beta"], byAlbum.Songs.Select(song => song.Title).ToArray());
+
+        var oldestFirst = await service.QueryLikedAsync(
+            userId,
+            new LibrarySongsQuery(Direction: "asc", PageSize: 10));
+        Assert.Equal(["Alpha", "Gamma", "Beta"], oldestFirst.Songs.Select(song => song.Title).ToArray());
     }
 
     private static Song Song(

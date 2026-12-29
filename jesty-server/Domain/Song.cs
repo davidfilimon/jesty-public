@@ -38,6 +38,12 @@ public sealed class Song
     public DateTimeOffset IndexedAt { get; set; }
     public bool MetadataEdited { get; set; }
     /// <summary>
+    /// When the user last edited the song's details. Part of the library version
+    /// so another device refreshing a paged library sees the change.
+    /// </summary>
+    [JsonIgnore]
+    public DateTimeOffset? MetadataUpdatedAt { get; set; }
+    /// <summary>
     /// When the Deezer lookup last ran for this song, whether it matched or not.
     /// Nil means it was never tried; a recent value keeps imports from asking
     /// about the same no-match songs again.

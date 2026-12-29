@@ -170,6 +170,8 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.Property(song => song.MetadataEdited)
                 .HasColumnName("metadata_edited")
                 .HasDefaultValue(false);
+            entity.Property(song => song.MetadataUpdatedAt)
+                .HasColumnName("metadata_updated_at");
             entity.Property(song => song.MetadataLookupAt)
                 .HasColumnName("metadata_lookup_at");
             entity.Property(song => song.ExternalPopularity)

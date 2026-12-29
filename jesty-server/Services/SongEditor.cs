@@ -66,6 +66,7 @@ public sealed class SongEditor(MusicDbContext database, SongFileOrganizer organi
             song.Year = request.Year;
             // Keeps later library scans from overwriting what the user typed.
             song.MetadataEdited = true;
+            song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
             // A hand edit may change what Deezer should search for, so let the next
             // lookup try this song again.
             song.MetadataLookupAt = null;

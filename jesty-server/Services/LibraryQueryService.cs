@@ -213,7 +213,8 @@ public sealed class LibraryQueryService
 
         var latestIndexed = await database.Songs.MaxAsync(song => song.IndexedAt, cancellationToken);
         var latestModified = await database.Songs.MaxAsync(song => song.ModifiedAt, cancellationToken);
-        return $"{count}-{latestIndexed.UtcTicks}-{latestModified.UtcTicks}";
+        var latestMetadataEdit = await database.Songs.MaxAsync(song => song.MetadataUpdatedAt, cancellationToken);
+        return $"{count}-{latestIndexed.UtcTicks}-{latestModified.UtcTicks}-{latestMetadataEdit?.UtcTicks ?? 0}";
     }
 
     public async Task<PagedSongs> QueryAsync(
@@ -228,21 +229,22 @@ public sealed class LibraryQueryService
         {
             source = ApplyArtistFilter(source, query.Artist);
         }
-        if (!string.IsNullOrWhiteSpace(query.Album))
-        {
-            var album = MusicDbContext.SearchNormalize(query.Album);
-            source = source.Where(song =>
-                song.Album != null
-                && MusicDbContext.SearchNormalize(song.Album).Contains(album));
-        }
+        source = ApplyAlbumFilter(source, query.Album);
 
         var total = await source.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        var hasMore = offset + pageSize < total;
+        if (offset >= total)
+        {
+            return new PagedSongs([], total, page, pageSize, false);
+        }
+
         var ordered = ApplyOrder(source, query.Sort, query.Direction);
         var songs = await ordered
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToArrayAsync(cancellationToken);
-        return new PagedSongs(songs, total, page, pageSize, page * pageSize < total);
+        return new PagedSongs(songs, total, page, pageSize, hasMore);
     }
 
     public async Task<PagedSongs> QueryLikedAsync(
@@ -256,23 +258,43 @@ public sealed class LibraryQueryService
             .AsNoTracking()
             .Where(like => like.UserId == userId);
         var tracks = ApplyTextFilters(likes.Select(like => like.Song), query.Search);
+        tracks = ApplyArtistFilter(tracks, query.Artist);
+        tracks = ApplyAlbumFilter(tracks, query.Album);
         var total = await tracks.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        var hasMore = offset + pageSize < total;
+        if (offset >= total)
+        {
+            return new PagedSongs([], total, page, pageSize, false);
+        }
 
-        var songs = string.IsNullOrWhiteSpace(query.Sort)
-            ? await likes
-                .Where(like => tracks.Any(song => song.Id == like.SongId))
-                .OrderByDescending(like => like.LikedAt)
-                .ThenBy(like => like.Song.Title)
-                .ThenBy(like => like.Song.Id)
+        Song[] songs;
+        if (string.IsNullOrWhiteSpace(query.Sort))
+        {
+            var ascending = string.Equals(query.Direction, "asc", StringComparison.OrdinalIgnoreCase);
+            var matchingLikes = likes.Where(like => tracks.Any(song => song.Id == like.SongId));
+            songs = await (ascending
+                    ? matchingLikes
+                        .OrderBy(like => like.LikedAt)
+                        .ThenBy(like => like.Song.Title)
+                        .ThenBy(like => like.Song.Id)
+                    : matchingLikes
+                        .OrderByDescending(like => like.LikedAt)
+                        .ThenBy(like => like.Song.Title)
+                        .ThenBy(like => like.Song.Id))
                 .Select(like => like.Song)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToArrayAsync(cancellationToken)
-            : await ApplyOrder(tracks, query.Sort, query.Direction)
-                .Skip((page - 1) * pageSize)
+                .Skip((int)offset)
                 .Take(pageSize)
                 .ToArrayAsync(cancellationToken);
-        return new PagedSongs(songs, total, page, pageSize, page * pageSize < total);
+        }
+        else
+        {
+            songs = await ApplyOrder(tracks, query.Sort, query.Direction)
+                .Skip((int)offset)
+                .Take(pageSize)
+                .ToArrayAsync(cancellationToken);
+        }
+        return new PagedSongs(songs, total, page, pageSize, hasMore);
     }
 
     private IQueryable<Song> ApplyTextFilters(IQueryable<Song> source, string? search)
@@ -319,8 +341,37 @@ public sealed class LibraryQueryService
         return source;
     }
 
-    private static IQueryable<Song> ApplyArtistFilter(IQueryable<Song> source, string artistFilter)
+    private static IQueryable<Song> ApplyAlbumFilter(IQueryable<Song> source, string? albumFilter)
     {
+        var raw = albumFilter?.Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            return source;
+        }
+
+        var normalized = MusicDbContext.SearchNormalize(raw);
+        if (normalized.Length == 0)
+        {
+            // Albums whose whole name is punctuation ("+", "÷", "?") normalize
+            // to ""; Contains("") would match every album instead of this one.
+            var exact = MusicDbContext.Unaccent(raw).Trim().ToLowerInvariant();
+            return source.Where(song =>
+                song.Album != null
+                && MusicDbContext.Unaccent(song.Album).Trim().ToLower() == exact);
+        }
+
+        return source.Where(song =>
+            song.Album != null
+            && MusicDbContext.SearchNormalize(song.Album).Contains(normalized));
+    }
+
+    private static IQueryable<Song> ApplyArtistFilter(IQueryable<Song> source, string? artistFilter)
+    {
+        if (string.IsNullOrWhiteSpace(artistFilter))
+        {
+            return source;
+        }
+
         var artist = MusicDbContext.Unaccent(artistFilter).Trim().ToLowerInvariant();
         if (artist.Length == 0)
         {

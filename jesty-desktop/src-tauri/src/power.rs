@@ -32,25 +32,30 @@ mod imp {
     }
 
     fn notify(app: &AppHandle, action: &'static str, sleep_at_ms: Option<u64>) {
-        if let Some(window) = app.get_webview_window("main") {
-            let call = match sleep_at_ms {
-                Some(at) => format!(
-                    "window.__jestySystemEvent&&window.__jestySystemEvent('{action}', {at})"
-                ),
-                None => format!("window.__jestySystemEvent&&window.__jestySystemEvent('{action}')"),
-            };
-            let _ = window.eval(&call);
-        }
+        let call = match sleep_at_ms {
+            Some(at) => {
+                format!("window.__jestySystemEvent&&window.__jestySystemEvent('{action}', {at})")
+            }
+            None => format!("window.__jestySystemEvent&&window.__jestySystemEvent('{action}')"),
+        };
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_webview_window("main") {
+                let _ = window.eval(&call);
+            }
+        });
     }
 
     unsafe fn attach(center: Id, app: AppHandle, name: &CStr, action: &'static str) {
         let handler = ConcreteBlock::new(move |_note: Id| match action {
             "sleep" => {
                 SLEEP_AT_MS.store(now_ms(), Ordering::SeqCst);
+                crate::media::mark_paused(&app);
                 notify(&app, action, None);
             }
             "wake" => {
                 let sleep_at = SLEEP_AT_MS.swap(0, Ordering::SeqCst);
+                crate::media::mark_paused(&app);
                 notify(&app, action, (sleep_at > 0).then_some(sleep_at));
             }
             _ => notify(&app, action, None),

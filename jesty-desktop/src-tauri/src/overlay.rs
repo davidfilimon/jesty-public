@@ -12,8 +12,10 @@ use tauri::{
 };
 
 const OVERLAY_LABEL: &str = "overlay";
-const OVERLAY_WIDTH: f64 = 460.0;
-const OVERLAY_HEIGHT: f64 = 132.0;
+// Matches the mini player's compact footprint so the two desktop surfaces feel
+// like the same family.
+const OVERLAY_WIDTH: f64 = 380.0;
+const OVERLAY_HEIGHT: f64 = 116.0;
 
 static UI_BASE_URL: OnceLock<String> = OnceLock::new();
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);

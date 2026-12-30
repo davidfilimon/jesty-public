@@ -261,17 +261,30 @@ export default function Overlay() {
               </span>
             )}
           </div>
-          {interactive && (
+          <div className="overlay-row-actions">
+            {interactive && (
+              <button
+                className="overlay-icon-button"
+                type="button"
+                aria-label="Lock overlay"
+                title="Back to click-through"
+                onClick={unlock}
+              >
+                <Icon name="lock" size={13} />
+              </button>
+            )}
             <button
-              className="overlay-icon-button"
+              className={`overlay-icon-button overlay-like${state.liked ? ' overlay-icon-button--active' : ''}`}
               type="button"
-              aria-label="Lock overlay"
-              title="Back to click-through"
-              onClick={unlock}
+              aria-label={state.liked ? 'Unlike song' : 'Like song'}
+              title={state.liked ? 'Unlike' : 'Like'}
+              aria-pressed={state.liked}
+              disabled={!state.canLike}
+              onClick={() => send({ type: 'like' })}
             >
-              <Icon name="lock" size={14} />
+              <Icon name="heart" size={15} />
             </button>
-          )}
+          </div>
         </div>
 
         <div className="overlay-progress" aria-label="Playback progress">
@@ -306,15 +319,6 @@ export default function Overlay() {
               onClick={() => send({ type: 'next' })}
             >
               <Icon name="skipNext" size={16} />
-            </button>
-            <button
-              className={`overlay-icon-button${state.liked ? ' overlay-icon-button--active' : ''}`}
-              type="button"
-              aria-label={state.liked ? 'Unlike song' : 'Like song'}
-              disabled={!state.canLike}
-              onClick={() => send({ type: 'like' })}
-            >
-              <Icon name="heart" size={15} />
             </button>
             <span className="overlay-time">{formatTime(clamped)} / {formatTime(duration)}</span>
             <div className="overlay-volume">

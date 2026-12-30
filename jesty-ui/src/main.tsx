@@ -3,10 +3,9 @@ import { createRoot } from 'react-dom/client'
 import './platform'
 import './index.css'
 import App from './App.tsx'
-import MiniPlayer from './MiniPlayer.tsx'
 import Overlay from './Overlay.tsx'
-import { isMiniPlayerWindow } from './miniPlayerBridge'
-import { isOverlayWindow } from './overlayBridge'
+import { isOverlayWindow, setOverlayVisible } from './overlayBridge'
+import { readOverlayPreference } from './overlaySettings'
 import { watchTextSuggestions } from './textSuggestions'
 
 // The webview's own autocomplete, autocorrect and spell-check cards sit over the
@@ -25,11 +24,9 @@ window.addEventListener('contextmenu', (event) => {
   event.preventDefault()
 })
 
-const miniWindow = isMiniPlayerWindow()
 const overlayWindow = isOverlayWindow()
-if (miniWindow || overlayWindow) {
-  if (miniWindow) document.documentElement.dataset.mini = 'true'
-  if (overlayWindow) document.documentElement.dataset.overlay = 'true'
+if (overlayWindow) {
+  document.documentElement.dataset.overlay = 'true'
   document.documentElement.dataset.desktop = 'true'
   try {
     document.documentElement.dataset.theme =
@@ -41,7 +38,7 @@ if (miniWindow || overlayWindow) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {overlayWindow ? <Overlay /> : miniWindow ? <MiniPlayer /> : <App />}
+    {overlayWindow ? <Overlay /> : <App />}
   </StrictMode>,
 )
 
@@ -49,8 +46,15 @@ createRoot(document.getElementById('root')!).render(
 // on the device so it can still open without a connection.
 const desktopShell = (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
   || '__TAURI_INTERNALS__' in window
-if ('serviceWorker' in navigator && !desktopShell && !miniWindow && !overlayWindow && import.meta.env.PROD) {
+if ('serviceWorker' in navigator && !desktopShell && !overlayWindow && import.meta.env.PROD) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => undefined)
   })
+}
+
+// Reopen the floating HUD on launch when the listener enabled it in Profile.
+if (desktopShell && !overlayWindow && readOverlayPreference()) {
+  window.setTimeout(() => {
+    void setOverlayVisible(true)
+  }, 700)
 }

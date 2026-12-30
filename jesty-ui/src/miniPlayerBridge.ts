@@ -1,9 +1,8 @@
 import type { Song } from './api'
 import { desktopBridgeHeaders } from './desktopBridge'
 
-/** Same-origin channel between the main window and the mini player window. */
+/** Same-origin channel between the main window and the overlay window. */
 export const miniPlayerChannelName = 'jesty-mini-player'
-export const miniLockedKey = 'jesty-mini-locked'
 
 export const MINI_WIDTH = 380
 export const MINI_COLLAPSED_HEIGHT = 116
@@ -136,16 +135,9 @@ export function miniSongFromSong(song: Song): MiniSong {
   }
 }
 
-export function isMiniPlayerWindow(): boolean {
-  if (typeof window === 'undefined') return false
-  return new URLSearchParams(window.location.search).get('mini') === '1'
-}
-
 interface TauriBridgeWindow extends Window {
   __JESTY_DESKTOP__?: boolean
-  __TAURI_INTERNALS__?: {
-    invoke?: (command: string, args?: Record<string, unknown>) => Promise<unknown>
-  }
+  __TAURI_INTERNALS__?: unknown
 }
 
 function desktopBridgeAvailable(): boolean {
@@ -166,62 +158,8 @@ async function postDesktopBridge(path: string): Promise<void> {
   }
 }
 
-export async function toggleMiniPlayerWindow(): Promise<void> {
-  await postDesktopBridge('/__mini/toggle')
-}
-
 export type MiniPanelPlacement = 'up' | 'down'
 
-export async function resizeMiniPlayer(
-  width: number,
-  height: number,
-): Promise<MiniPanelPlacement> {
-  if (!desktopBridgeAvailable()) return 'down'
-  const params = new URLSearchParams({
-    width: String(Math.round(width)),
-    height: String(Math.round(height)),
-  })
-  try {
-    const response = await fetch(`/__mini/resize?${params.toString()}`, {
-      method: 'POST',
-      headers: desktopBridgeHeaders(),
-    })
-    if (!response.ok) return 'down'
-    const payload = await response.json() as { placement?: unknown }
-    return payload.placement === 'up' ? 'up' : 'down'
-  } catch {
-    // The shell may be restarting; keep the panel below the controls.
-    return 'down'
-  }
-}
-
 export async function showMainWindow(): Promise<void> {
-  await postDesktopBridge('/__mini/show-main')
-}
-
-export async function startMiniWindowDrag(): Promise<void> {
-  if (!desktopBridgeAvailable()) return
-  const internals = (window as TauriBridgeWindow).__TAURI_INTERNALS__
-  try {
-    await internals?.invoke?.('plugin:window|start_dragging', { label: 'mini' })
-  } catch {
-    // Dragging is optional; a failed invoke must not break the widget.
-  }
-}
-
-export function readMiniLocked(): boolean {
-  try {
-    return localStorage.getItem(miniLockedKey) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function writeMiniLocked(locked: boolean): void {
-  try {
-    if (locked) localStorage.setItem(miniLockedKey, '1')
-    else localStorage.removeItem(miniLockedKey)
-  } catch {
-    // Storage can be refused; the lock still works for this window session.
-  }
+  await postDesktopBridge('/__overlay/show-main')
 }

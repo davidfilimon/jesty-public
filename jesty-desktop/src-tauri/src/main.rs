@@ -18,7 +18,6 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 mod audio;
 mod discord;
 mod media;
-mod mini;
 mod offline;
 mod overlay;
 mod power;
@@ -108,7 +107,7 @@ fn main() {
 
             // Start the loopback bridge even in development so the Vite proxy
             // can reach the desktop routes (taskbar/media, offline files and the
-            // mini player). The webview itself still loads from devUrl in dev.
+            // overlay). The webview itself still loads from devUrl in dev.
             let bridge_port = start_ui_server(app.handle().clone())?;
             let url = if tauri::is_dev() {
                 app.config()
@@ -121,7 +120,7 @@ fn main() {
                     .parse()
                     .expect("valid UI URL")
             };
-            mini::init(url.as_str());
+            overlay::init(url.as_str());
             overlay::init(url.as_str());
             let allowed_origin = (
                 url.scheme().to_string(),
@@ -192,8 +191,6 @@ fn main() {
             });
 
             let show_item = MenuItem::with_id(app, "show", "Show Jesty", true, None::<&str>)?;
-            let mini_item =
-                MenuItem::with_id(app, "mini", "Show / hide mini player", true, None::<&str>)?;
             let overlay_item = MenuItem::with_id(
                 app,
                 "overlay",
@@ -202,7 +199,7 @@ fn main() {
                 None::<&str>,
             )?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Jesty", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &mini_item, &overlay_item, &quit_item])?;
+            let menu = Menu::with_items(app, &[&show_item, &overlay_item, &quit_item])?;
             let tray_builder = TrayIconBuilder::with_id("jesty-tray");
             #[cfg(target_os = "macos")]
             let tray_builder =
@@ -215,9 +212,6 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
-                    "mini" => {
-                        let _ = mini::toggle(app);
-                    }
                     "overlay" => {
                         let _ = overlay::toggle(app);
                     }
@@ -522,45 +516,6 @@ fn audio_route(
     })
 }
 
-fn mini_route(
-    method: &Method,
-    path: &str,
-    raw_url: &str,
-    app: &tauri::AppHandle,
-) -> Option<Response<std::io::Cursor<Vec<u8>>>> {
-    if !path.starts_with("/__mini/") {
-        return None;
-    }
-    if method != &Method::Post {
-        return Some(json_response(405, json!({ "error": "use POST" })));
-    }
-
-    match path {
-        "/__mini/toggle" => Some(match mini::toggle(app) {
-            Ok(visible) => json_response(200, json!({ "visible": visible })),
-            Err(error) => json_response(500, json!({ "error": error })),
-        }),
-        "/__mini/resize" => {
-            let width = offline::query_param(raw_url, "width")
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(380.0);
-            let height = offline::query_param(raw_url, "height")
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(116.0);
-            let placement = mini::resize(app, width, height);
-            Some(json_response(
-                200,
-                json!({ "ok": true, "placement": placement }),
-            ))
-        }
-        "/__mini/show-main" => {
-            show_main_window(app);
-            Some(json_response(200, json!({ "ok": true })))
-        }
-        _ => Some(json_response(404, json!({ "error": "not found" }))),
-    }
-}
-
 fn overlay_route(
     method: &Method,
     path: &str,
@@ -573,7 +528,10 @@ fn overlay_route(
     if path == "/__overlay/status" && method == &Method::Get {
         return Some(json_response(
             200,
-            json!({ "interactive": overlay::interactive() }),
+            json!({
+                "interactive": overlay::interactive(),
+                "visible": overlay::visible(app),
+            }),
         ));
     }
     if method != &Method::Post {
@@ -593,6 +551,41 @@ fn overlay_route(
                 Ok(active) => json_response(200, json!({ "interactive": active })),
                 Err(error) => json_response(500, json!({ "error": error })),
             })
+        }
+        "/__overlay/visible" => {
+            let visible = offline::query_param(raw_url, "visible")
+                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(match overlay::set_visible(app, visible) {
+                Ok(shown) => json_response(200, json!({ "visible": shown })),
+                Err(error) => json_response(500, json!({ "error": error })),
+            })
+        }
+        "/__overlay/focusable" => {
+            let focusable = offline::query_param(raw_url, "focusable")
+                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(match overlay::set_focusable(app, focusable) {
+                Ok(()) => json_response(200, json!({ "ok": true, "focusable": focusable })),
+                Err(error) => json_response(500, json!({ "error": error })),
+            })
+        }
+        "/__overlay/show-main" => {
+            show_main_window(app);
+            Some(json_response(200, json!({ "ok": true })))
+        }
+        "/__overlay/resize" => {
+            let width = offline::query_param(raw_url, "width")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(380.0);
+            let height = offline::query_param(raw_url, "height")
+                .and_then(|value| value.parse::<f64>().ok())
+                .unwrap_or(116.0);
+            let placement = overlay::resize(app, width, height);
+            Some(json_response(
+                200,
+                json!({ "ok": true, "placement": placement }),
+            ))
         }
         _ => Some(json_response(404, json!({ "error": "not found" }))),
     }
@@ -856,11 +849,10 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
         .unwrap_or("/");
     let method = request.method().clone();
 
-    // The update, media and mini-window bridge endpoints use the same per-launch
+    // The update, media and overlay bridge endpoints use the same per-launch
     // token as offline files, so another local process or tab cannot drive the app.
     if (path.starts_with("/__update/")
         || path.starts_with("/__media/")
-        || path.starts_with("/__mini/")
         || path.starts_with("/__overlay/")
         || path.starts_with("/__audio/")
         || path.starts_with("/__keybinds/"))
@@ -881,11 +873,6 @@ fn serve_request(mut request: tiny_http::Request, app: &tauri::AppHandle) {
     }
 
     if let Some(response) = audio_route(&method, path, &raw_url, &request) {
-        let _ = request.respond(response);
-        return;
-    }
-
-    if let Some(response) = mini_route(&method, path, &raw_url, app) {
         let _ = request.respond(response);
         return;
     }

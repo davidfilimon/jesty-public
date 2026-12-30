@@ -110,8 +110,8 @@ function sendQueue(channel: BroadcastChannel, input: MiniPlayerHostInput): void 
 }
 
 /**
- * Publishes playback state and answers commands for the separate mini-player
- * window. Only active inside the desktop shell; browser builds skip it.
+ * Publishes playback state and answers commands for the overlay window. Only
+ * active inside the desktop shell; browser builds skip it.
  */
 export function useMiniPlayerHost(input: MiniPlayerHostInput): void {
   const latest = useRef(input)

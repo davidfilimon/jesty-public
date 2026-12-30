@@ -2,7 +2,7 @@
 //!
 //! The UI stores the shortcuts in localStorage and POSTs them to `/__keybinds/*`.
 //! This module turns the W3C `KeyboardEvent.code` names into native global
-//! shortcuts, so playback and the mini player respond even when Jesty is in the
+//! shortcuts, so playback and the overlay respond even when Jesty is in the
 //! background or only its tray icon is visible.
 
 use serde_json::{json, Map, Value};
@@ -25,7 +25,7 @@ enum Action {
     PlayPause,
     Previous,
     Next,
-    ToggleMiniPlayer,
+    ToggleOverlay,
     VolumeUp,
     VolumeDown,
 }
@@ -35,7 +35,7 @@ impl Action {
         Action::PlayPause,
         Action::Previous,
         Action::Next,
-        Action::ToggleMiniPlayer,
+        Action::ToggleOverlay,
         Action::VolumeUp,
         Action::VolumeDown,
     ];
@@ -45,7 +45,7 @@ impl Action {
             Action::PlayPause => "playPause",
             Action::Previous => "previous",
             Action::Next => "next",
-            Action::ToggleMiniPlayer => "toggleMiniPlayer",
+            Action::ToggleOverlay => "toggleOverlay",
             Action::VolumeUp => "volumeUp",
             Action::VolumeDown => "volumeDown",
         }
@@ -57,7 +57,7 @@ impl Action {
             "playPause" => Some(Action::PlayPause),
             "previous" => Some(Action::Previous),
             "next" => Some(Action::Next),
-            "toggleMiniPlayer" => Some(Action::ToggleMiniPlayer),
+            "toggleOverlay" => Some(Action::ToggleOverlay),
             "volumeUp" => Some(Action::VolumeUp),
             "volumeDown" => Some(Action::VolumeDown),
             _ => None,
@@ -70,7 +70,7 @@ impl Action {
             Action::PlayPause => "Play / pause",
             Action::Previous => "Previous track",
             Action::Next => "Next track",
-            Action::ToggleMiniPlayer => "Show / hide mini player",
+            Action::ToggleOverlay => "Show / hide overlay",
             Action::VolumeUp => "Volume up",
             Action::VolumeDown => "Volume down",
         }
@@ -83,13 +83,12 @@ impl Action {
             Action::Next => Some("next"),
             Action::VolumeUp => Some("volumeUp"),
             Action::VolumeDown => Some("volumeDown"),
-            Action::ToggleMiniPlayer => None,
+            Action::ToggleOverlay => None,
         }
     }
 }
 
-/// Synchronizes unregister/re-register calls coming from the main and mini
-/// webviews, which can both hold the keybind settings hook.
+/// Synchronizes unregister/re-register calls coming from the settings UI.
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 static LAST_BINDINGS: Mutex<Vec<(Action, Shortcut)>> = Mutex::new(Vec::new());
@@ -248,17 +247,8 @@ fn register_plugin_locked(
             })),
         }
     }
-    // Fixed hotkey for the click-through overlay HUD. It is re-registered with
-    // the user bindings so sync/suspend cycles keep it alive.
-    let overlay_shortcut = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyJ);
-    let _ = manager.on_shortcut(overlay_shortcut, move |app, _shortcut, event| {
-        if event.state == ShortcutState::Pressed && !SUSPENDED.load(Ordering::SeqCst) {
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                let _ = crate::overlay::toggle_interactive(&handle);
-            });
-        }
-    });
+    // Fixed hotkey for the click-through overlay HUD is now a user binding
+    // (`toggleOverlay`, Alt+Shift+J by default) instead of a hardcoded shortcut.
     (registered, errors)
 }
 
@@ -390,10 +380,10 @@ fn perform(app: &AppHandle, action: Action) {
         dispatch_media_event(app, event);
         return;
     }
-    if action == Action::ToggleMiniPlayer {
+    if action == Action::ToggleOverlay {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let _ = crate::mini::toggle(&handle);
+            let _ = crate::overlay::toggle_interactive(&handle);
         });
     }
 }
@@ -582,7 +572,10 @@ mod wayland_portal {
         format!("jesty_{prefix}_{}_{n}", std::process::id())
     }
 
-    fn expected_request_path(connection: &gio::DBusConnection, token: &str) -> Result<String, String> {
+    fn expected_request_path(
+        connection: &gio::DBusConnection,
+        token: &str,
+    ) -> Result<String, String> {
         let unique = connection
             .unique_name()
             .ok_or_else(|| "session bus has no unique name".to_string())?;
@@ -682,7 +675,9 @@ mod wayland_portal {
             gio::DBusSignalFlags::NONE,
             move |signal| {
                 if let Some((session, id, _ts, _opts)) =
-                    signal.parameters.get::<(ObjectPath, String, u64, Variant)>()
+                    signal
+                        .parameters
+                        .get::<(ObjectPath, String, u64, Variant)>()
                 {
                     if session.as_str() == activated_session {
                         if let Some(action) = Action::from_id(&id) {
@@ -712,7 +707,9 @@ mod wayland_portal {
             gio::DBusSignalFlags::NONE,
             move |signal| {
                 if let Some((session, id, _ts, _opts)) =
-                    signal.parameters.get::<(ObjectPath, String, u64, Variant)>()
+                    signal
+                        .parameters
+                        .get::<(ObjectPath, String, u64, Variant)>()
                 {
                     if session.as_str() == deactivated_session {
                         if let Some(action) = Action::from_id(&id) {
@@ -892,7 +889,7 @@ mod tests {
             "playPause": "F8",
             "previous": "F7",
             "next": "F8",
-            "toggleMiniPlayer": null,
+            "toggleOverlay": null,
             "volumeUp": "NotAKey",
             "volumeDown": "F10",
         })));
@@ -912,7 +909,7 @@ mod tests {
         assert_eq!(Action::Next.media_event(), Some("next"));
         assert_eq!(Action::VolumeUp.media_event(), Some("volumeUp"));
         assert_eq!(Action::VolumeDown.media_event(), Some("volumeDown"));
-        assert_eq!(Action::ToggleMiniPlayer.media_event(), None);
+        assert_eq!(Action::ToggleOverlay.media_event(), None);
         for action in Action::ALL {
             assert_eq!(Action::from_id(action.id()), Some(action));
             assert!(!action.label().is_empty());

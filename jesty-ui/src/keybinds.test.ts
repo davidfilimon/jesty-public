@@ -27,12 +27,12 @@ afterEach(() => {
 })
 
 describe('keybinds', () => {
-  it('uses F7/F8/F9/F6/F10/F11 as defaults', () => {
+  it('uses F7/F8/F9, Alt+Shift+J, F10/F11 as defaults', () => {
     expect(readKeybindSettings()).toEqual({
       playPause: 'F8',
       previous: 'F7',
       next: 'F9',
-      toggleMiniPlayer: 'F6',
+      toggleOverlay: 'Alt+Shift+KeyJ',
       volumeUp: 'F11',
       volumeDown: 'F10',
     })
@@ -43,7 +43,7 @@ describe('keybinds', () => {
       playPause: 'KeyP',
       previous: null,
       next: 'MediaTrackNext',
-      toggleMiniPlayer: 'KeyM',
+      toggleOverlay: 'KeyM',
       volumeUp: 'KeyU',
       volumeDown: 'KeyD',
     })
@@ -52,7 +52,7 @@ describe('keybinds', () => {
       playPause: 'KeyP',
       previous: null,
       next: 'MediaTrackNext',
-      toggleMiniPlayer: 'KeyM',
+      toggleOverlay: 'KeyM',
       volumeUp: 'KeyU',
       volumeDown: 'KeyD',
     })
@@ -68,7 +68,7 @@ describe('keybinds', () => {
       playPause: 'F8',
       previous: 'F7',
       next: 'F1',
-      toggleMiniPlayer: 'F6',
+      toggleOverlay: 'Alt+Shift+KeyJ',
       volumeUp: 'F11',
       volumeDown: 'F10',
     })
@@ -79,7 +79,7 @@ describe('keybinds', () => {
       playPause: 'F8',
       previous: 'F7',
       next: 'F12',
-      toggleMiniPlayer: 'F6',
+      toggleOverlay: 'Alt+Shift+KeyJ',
       volumeUp: 'F11',
       volumeDown: 'F10',
     })
@@ -92,6 +92,19 @@ describe('keybinds', () => {
     expect(keybindLabel('Ctrl+Shift+KeyP')).toBe('Ctrl+Shift+P')
     expect(keybindLabel('Ctrl+Alt+Digit1')).toBe('Ctrl+Alt+1')
     expect(keybindLabel(null)).toBe('Not set')
+  })
+
+  it('labels Alt as Option on macOS', () => {
+    const original = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+    Object.defineProperty(window.navigator, 'platform', {
+      configurable: true,
+      value: 'MacIntel',
+    })
+    try {
+      expect(keybindLabel('Alt+Shift+KeyJ')).toBe('Option+Shift+J')
+    } finally {
+      if (original) Object.defineProperty(window.navigator, 'platform', original)
+    }
   })
 
   it('normalizes chord order and rejects malformed chords', () => {
@@ -136,7 +149,7 @@ describe('keybinds', () => {
       playPause: 'KeyP',
       previous: null,
       next: 'MediaTrackNext',
-      toggleMiniPlayer: 'KeyM',
+      toggleOverlay: 'KeyM',
       volumeUp: 'KeyU',
       volumeDown: 'KeyD',
     })
@@ -154,7 +167,7 @@ describe('keybinds', () => {
         playPause: 'KeyP',
         previous: null,
         next: 'MediaTrackNext',
-        toggleMiniPlayer: 'KeyM',
+        toggleOverlay: 'KeyM',
         volumeUp: 'KeyU',
         volumeDown: 'KeyD',
       },

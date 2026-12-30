@@ -106,7 +106,7 @@ If the key is ever regenerated, update both the config and the secret.
 
 - Closing the window does not quit: it hides Jesty to the system tray and keeps
   the webview (and playback) alive. The tray menu has **Show Jesty**, **Show /
-  hide mini player** and **Quit Jesty**; only Quit exits the process. A second
+  hide overlay HUD** and **Quit Jesty**; only Quit exits the process. A second
   launch is caught by `tauri-plugin-single-instance` and just re-shows the running
   window, so it never starts a second copy on a different loopback origin.
 - In release builds the UI is embedded in the binary and served from a tiny
@@ -123,16 +123,24 @@ If the key is ever regenerated, update both the config and the secret.
   loopback origin, so the UI can offer updates without needing Tauri IPC
   permissions. The bridge also starts during `tauri dev` and Vite proxies the
   `/__*` routes to it, so the same desktop features work in development.
-- A second, frameless always-on-top window (`?mini=1`) is toggled with the
-  *Show / hide mini player* keybind (F6 by default, configurable in Profile →
-  Keybinds). It can be dragged from its header or top-right grip, locked in
-  place, and remembers its position in `mini-player.json` in the app config
-  directory. Playback state is synced with the main window over a same-origin
-  `BroadcastChannel`; queue search, listening-party controls and lyrics are
-  available from its compact panels. Panels open below the player when there is
-  room, and otherwise open upward so the bar stays on screen near the bottom.
-  The volume popover closes on an outside click or when the mini window loses
-  focus to another window or the desktop.
+- An always-on-top overlay window (`?overlay=1`) floats over other apps. In its
+  passive state it is a compact click-through card (cover, title, artist,
+  progress, app logo) that ignores cursor events so it does not interrupt games
+  or steal focus. Its position snaps per edge after leaving interactive mode:
+  it sticks to whichever screen edges it is near (bottom edge without jumping
+  to a corner, or a corner when it touches both or was dragged off-screen) and
+  remembers that dock in `overlay-anchor.json` in the app config directory.
+  The **Show / hide overlay** keybind (`Alt+Shift+J` on Windows/Linux,
+  `Option+Shift+J` on macOS by default, configurable in Profile → Keybinds)
+  toggles interactive mode: the card expands into the full player surface
+  (transport, seek, volume popover, like, queue with search and tuners, synced
+  lyrics, listening parties, Radio DJ) sized to fit inside the screen from the
+  docked edges, with panels opening upward when there is no room below. `Esc`,
+  the lock button or losing focus returns it to the click-through card.
+  Playback state is synced with the main window over a same-origin
+  `BroadcastChannel`. On Windows the window is non-activating so clicking its
+  controls does not alt-tab a game; text fields (queue search, party code)
+  temporarily enable keyboard focus while typing.
 - Playback shortcuts are registered as native global shortcuts through
   `tauri-plugin-global-shortcut`, so they work while Jesty is in the background
   or hidden in the tray. Single keys and modifier combinations (`Cmd/Ctrl`,

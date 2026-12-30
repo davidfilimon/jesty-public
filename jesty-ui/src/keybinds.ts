@@ -5,7 +5,7 @@ export type KeybindAction =
   | 'playPause'
   | 'previous'
   | 'next'
-  | 'toggleMiniPlayer'
+  | 'toggleOverlay'
   | 'volumeUp'
   | 'volumeDown'
 
@@ -14,7 +14,7 @@ export interface KeybindSettings {
   playPause: string | null
   previous: string | null
   next: string | null
-  toggleMiniPlayer: string | null
+  toggleOverlay: string | null
   volumeUp: string | null
   volumeDown: string | null
 }
@@ -23,7 +23,7 @@ export const keybindActions: ReadonlyArray<{ id: KeybindAction; label: string }>
   { id: 'playPause', label: 'Play / pause' },
   { id: 'previous', label: 'Previous track' },
   { id: 'next', label: 'Next track' },
-  { id: 'toggleMiniPlayer', label: 'Show / hide mini player' },
+  { id: 'toggleOverlay', label: 'Show / hide overlay' },
   { id: 'volumeUp', label: 'Volume up' },
   { id: 'volumeDown', label: 'Volume down' },
 ]
@@ -52,7 +52,7 @@ export const defaultKeybindSettings: KeybindSettings = {
   playPause: 'F8',
   previous: 'F7',
   next: 'F9',
-  toggleMiniPlayer: 'F6',
+  toggleOverlay: 'Alt+Shift+KeyJ',
   volumeUp: 'F11',
   volumeDown: 'F10',
 }
@@ -98,9 +98,9 @@ export function normalizeKeybindSettings(value: unknown): KeybindSettings {
     next: raw.next === undefined
       ? defaultKeybindSettings.next
       : normalizeBinding(raw.next, defaultKeybindSettings.next),
-    toggleMiniPlayer: raw.toggleMiniPlayer === undefined
-      ? defaultKeybindSettings.toggleMiniPlayer
-      : normalizeBinding(raw.toggleMiniPlayer, defaultKeybindSettings.toggleMiniPlayer),
+    toggleOverlay: raw.toggleOverlay === undefined
+      ? defaultKeybindSettings.toggleOverlay
+      : normalizeBinding(raw.toggleOverlay, defaultKeybindSettings.toggleOverlay),
     volumeUp: raw.volumeUp === undefined
       ? defaultKeybindSettings.volumeUp
       : normalizeBinding(raw.volumeUp, defaultKeybindSettings.volumeUp),
@@ -289,16 +289,24 @@ function keyCodeLabel(code: string): string {
   return names[code] ?? code
 }
 
+function isApplePlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const platform = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
 function metaModifierLabel(): string {
   if (typeof navigator === 'undefined') return 'Meta'
-  const platform = `${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`
-  if (/mac|iphone|ipad|ipod/i.test(platform)) return 'Cmd'
-  if (/win/i.test(platform)) return 'Win'
+  if (isApplePlatform()) return 'Cmd'
+  if (/win/i.test(navigator.platform ?? '')) return 'Win'
   return 'Super'
 }
 
 function modifierLabel(modifier: KeybindModifier): string {
-  return modifier === 'Meta' ? metaModifierLabel() : modifier
+  if (modifier === 'Meta') return metaModifierLabel()
+  // macOS shows Alt as Option, matching the keyboard legend.
+  if (modifier === 'Alt' && isApplePlatform()) return 'Option'
+  return modifier
 }
 
 /** A short printable label for a KeyboardEvent.code or chord such as F7 or Ctrl+Shift+KeyP. */

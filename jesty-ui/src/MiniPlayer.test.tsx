@@ -160,9 +160,33 @@ describe('MiniPlayer', () => {
         .toBe('up')
     })
     expect(fetchMock).toHaveBeenCalledWith(
-      '/__mini/resize?width=380&height=560',
+      '/__overlay/resize?width=380&height=560',
       expect.objectContaining({ method: 'POST' }),
     )
+  })
+
+  it('uses the overlay bridge and exits instead of hiding', async () => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    ;(window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ = true
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, placement: 'down' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const onExit = vi.fn()
+    render(<MiniPlayer onExit={onExit} />)
+    emit({})
+
+    fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/__overlay/resize?width=380&height=560',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Lock overlay' }))
+    expect(onExit).toHaveBeenCalledTimes(1)
   })
 
   it('shows the queue panel with the tuner and search commands', () => {

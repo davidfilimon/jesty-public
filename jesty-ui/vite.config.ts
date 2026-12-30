@@ -5,14 +5,13 @@ export default defineConfig(({ mode }) => {
   const serverUrl = loadEnv(mode, process.cwd(), '').JESTY_SERVER_URL || 'http://127.0.0.1:5080'
   // The desktop shell binds its local bridge on this port (even in dev), and
   // these routes carry the per-launch token in a header. Proxy them so the
-  // taskbar/media, offline and mini-player calls work under `tauri dev` too.
+  // taskbar/media, offline and overlay calls work under `tauri dev` too.
   const desktopBridge = 'http://127.0.0.1:43117'
   const proxy = {
     '/api': { target: serverUrl, changeOrigin: true },
     '/health': { target: serverUrl, changeOrigin: true },
     '/__media': { target: desktopBridge, changeOrigin: true },
     '/__audio': { target: desktopBridge, changeOrigin: true },
-    '/__mini': { target: desktopBridge, changeOrigin: true },
     '/__overlay': { target: desktopBridge, changeOrigin: true },
     '/__offline': { target: desktopBridge, changeOrigin: true },
     '/__update': { target: desktopBridge, changeOrigin: true },

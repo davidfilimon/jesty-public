@@ -22,12 +22,7 @@ import {
   MINI_PANEL_HEIGHT,
   MINI_WIDTH,
   miniPlayerChannelName,
-  readMiniLocked,
-  resizeMiniPlayer,
   showMainWindow,
-  startMiniWindowDrag,
-  toggleMiniPlayerWindow,
-  writeMiniLocked,
   type HostToMiniMessage,
   type MiniLyricsPayload,
   type MiniPanelPlacement,
@@ -37,8 +32,22 @@ import {
   type MiniToHostMessage,
 } from './miniPlayerBridge'
 import './MiniPlayer.css'
+import {
+  readOverlayLocked,
+  resizeOverlay,
+  setOverlayFocusable,
+  startOverlayWindowDrag,
+  writeOverlayLocked,
+} from './overlayBridge'
 
 type MiniPanel = 'queue' | 'lyrics' | 'party' | null
+
+export interface MiniPlayerProps {
+  /** Leaves interactive mode and returns the overlay to click-through. */
+  onExit?: () => void
+}
+
+/** The full player surface shown inside the interactive overlay window. */
 
 const tuners: Array<{ id: MiniQueueTuner; label: string }> = [
   { id: 'all', label: 'All' },
@@ -123,7 +132,12 @@ function MiniSongCover({
   return <CoverArt song={miniSongAsSong(song)} accessToken={accessToken} size="sm" />
 }
 
-export default function MiniPlayer() {
+export default function MiniPlayer({ onExit }: MiniPlayerProps) {
+  // On Windows the overlay is non-activating so it does not alt-tab a game;
+  // text fields temporarily enable keyboard focus while they are being used.
+  function setHostFocus(focusable: boolean) {
+    void setOverlayFocusable(focusable)
+  }
   const [state, setState] = useState<MiniPlaybackState>(emptyMiniPlaybackState)
   const [queue, setQueue] = useState<MiniSong[]>([])
   const [queueIndex, setQueueIndex] = useState(-1)
@@ -132,7 +146,7 @@ export default function MiniPlayer() {
   const [panelPlacement, setPanelPlacement] = useState<MiniPanelPlacement>('down')
   const panelPlacementRef = useRef<MiniPanelPlacement>('down')
   const [volumeOpen, setVolumeOpen] = useState(false)
-  const [locked, setLocked] = useState(readMiniLocked)
+  const [locked, setLocked] = useState(readOverlayLocked)
   const [activeLyricIndex, setActiveLyricIndex] = useState(-1)
   const [search, setSearch] = useState('')
   const [results, setResults] = useState<MiniSong[]>([])
@@ -183,7 +197,7 @@ export default function MiniPlayer() {
 
   async function resizePanel(width: number, height: number) {
     const request = ++resizeRequestRef.current
-    const placement = await resizeMiniPlayer(width, height)
+    const placement = await resizeOverlay(width, height)
     if (request !== resizeRequestRef.current || placement === panelPlacementRef.current) return
     panelPlacementRef.current = placement
     setPanelPlacement(placement)
@@ -352,7 +366,7 @@ export default function MiniPlayer() {
     }
     function onWindowBlur() {
       // Clicking the desktop, another app or the main window never reaches the
-      // webview as a pointer event, but the mini player loses focus.
+      // webview as a pointer event, but the overlay loses focus.
       closeVolume()
     }
     function onVisibilityChange() {
@@ -403,6 +417,7 @@ export default function MiniPlayer() {
   useEffect(() => () => {
     if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current)
     if (volumeSendTimerRef.current !== null) window.clearTimeout(volumeSendTimerRef.current)
+    void setOverlayFocusable(false)
   }, [])
 
   function seek(value: number) {
@@ -420,7 +435,7 @@ export default function MiniPlayer() {
   function toggleLock() {
     setLocked((current) => {
       const next = !current
-      writeMiniLocked(next)
+      writeOverlayLocked(next)
       return next
     })
   }
@@ -430,7 +445,7 @@ export default function MiniPlayer() {
     const target = event.target
     if (target instanceof HTMLElement && target.closest('button, input, select, textarea')) return
     event.preventDefault()
-    void startMiniWindowDrag()
+    void startOverlayWindowDrag()
   }
 
   function togglePanel(next: MiniPanel) {
@@ -644,9 +659,9 @@ export default function MiniPlayer() {
           <button
             className="mini-window-button"
             type="button"
-            aria-label="Hide mini player"
-            title="Hide mini player"
-            onClick={() => void toggleMiniPlayerWindow()}
+            aria-label="Lock overlay"
+            title="Lock overlay (Esc)"
+            onClick={() => onExit?.()}
           >
             <Icon name="close" size={13} />
           </button>
@@ -668,7 +683,7 @@ export default function MiniPlayer() {
                 {state.song ? state.song.title : state.authenticated ? 'Nothing playing' : 'Sign in to Jesty'}
               </strong>
               <span className="mini-now__artist">
-                {state.song ? (state.song.artist || 'Unknown artist') : 'Mini player'}
+                {state.song ? (state.song.artist || 'Unknown artist') : 'Jesty'}
               </span>
             </span>
             <button
@@ -860,6 +875,9 @@ export default function MiniPlayer() {
                   value={search}
                   placeholder="Search songs to add…"
                   aria-label="Search songs to add to the queue"
+                  onPointerDown={() => setHostFocus(true)}
+                  onFocus={() => setHostFocus(true)}
+                  onBlur={() => setHostFocus(false)}
                   onChange={(event) => {
                     setSearch(event.target.value)
                     setResults([])
@@ -1044,6 +1062,9 @@ export default function MiniPlayer() {
                       maxLength={12}
                       placeholder="Party code"
                       aria-label="Party code"
+                      onPointerDown={() => setHostFocus(true)}
+                      onFocus={() => setHostFocus(true)}
+                      onBlur={() => setHostFocus(false)}
                       onChange={(event) => {
                         setPartyCode(event.target.value
                           .toUpperCase()

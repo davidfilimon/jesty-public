@@ -4,6 +4,10 @@ html[data-overlay='true'] #root {
   margin: 0;
   width: 100%;
   height: 100%;
+  /* index.css gives body a 320px minimum for the main app; the passive HUD
+     window is narrower and would otherwise lay out wider than the window. */
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
   background: transparent !important;
   color: var(--text, #f5f5f7);
@@ -18,7 +22,7 @@ html[data-overlay='true'][data-theme='light'] {
   box-sizing: border-box;
   width: 100%;
   height: 100vh;
-  padding: 2px;
+  padding: 0;
   background: transparent;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
   user-select: none;
@@ -30,25 +34,25 @@ html[data-overlay='true'][data-theme='light'] {
   box-sizing: border-box;
 }
 
-/* Same compact surface as the mini player, but floating over games/apps. */
+/* Compact card docked against the screen edge. */
 .overlay-card {
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: 100%;
+  overflow: hidden;
   padding: 6px 9px 5px;
   border-radius: 14px;
   border: 1px solid var(--line-strong, rgba(255, 255, 255, 0.12));
   background: var(--canvas, #121214);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.4);
   color: var(--text, #f5f5f7);
-  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+  transition: border-color 180ms ease, background-color 180ms ease;
 }
 
 html[data-overlay='true'][data-theme='light'] .overlay-card {
   border-color: rgba(0, 0, 0, 0.12);
   background: var(--canvas, #f5f5f7);
   color: #17171b;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
 }
 
 .overlay-card[data-interactive='true'] {
@@ -59,11 +63,24 @@ html[data-overlay='true'][data-theme='light'] .overlay-card {
 /* Passive mode: half-size badge with only cover, title and progress. */
 .overlay-card[data-interactive='false'] {
   padding: 4px 7px 3px;
-  border-radius: 12px;
+  border-radius: 14px;
 }
 
 .overlay-card[data-interactive='false'] .overlay-card__row {
   gap: 7px;
+}
+
+.overlay-card--flash {
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.overlay-logo {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  opacity: 0.9;
 }
 
 .overlay-card[data-interactive='false'] .overlay-cover,
@@ -85,11 +102,6 @@ html[data-overlay='true'][data-theme='light'] .overlay-card {
 .overlay-card[data-interactive='false'] .overlay-progress {
   height: 2px;
   margin-top: 2px;
-}
-
-.overlay-card--flash {
-  border-color: rgba(255, 255, 255, 0.34);
-  box-shadow: 0 14px 42px rgba(0, 0, 0, 0.48), 0 0 24px rgba(250, 36, 60, 0.18);
 }
 
 .overlay-card__row {

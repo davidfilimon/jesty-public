@@ -1,4 +1,7 @@
 import { desktopBridgeAvailable, desktopBridgeHeaders } from './desktopBridge'
+import type { MiniPanelPlacement } from './miniPlayerBridge'
+
+const overlayLockedKey = 'jesty-overlay-locked'
 
 interface TauriBridgeWindow extends Window {
   __TAURI_INTERNALS__?: {
@@ -29,6 +32,11 @@ export async function toggleOverlayWindow(): Promise<void> {
 
 export async function setOverlayInteractive(interactive: boolean): Promise<void> {
   await postDesktopBridge(`/__overlay/mode?interactive=${interactive ? 1 : 0}`)
+}
+
+/** Windows only: lets the overlay take keyboard focus while typing in a field. */
+export async function setOverlayFocusable(focusable: boolean): Promise<void> {
+  await postDesktopBridge(`/__overlay/focusable?focusable=${focusable ? 1 : 0}`)
 }
 
 export async function setOverlayVisible(visible: boolean): Promise<boolean | null> {
@@ -75,5 +83,46 @@ export async function startOverlayWindowDrag(): Promise<void> {
     await internals?.invoke?.('plugin:window|start_dragging', { label: 'overlay' })
   } catch {
     // Dragging is optional; a failed invoke must not break the HUD.
+  }
+}
+
+/** Resizes the interactive overlay for its player panels. */
+export async function resizeOverlay(
+  width: number,
+  height: number,
+): Promise<MiniPanelPlacement> {
+  if (!desktopBridgeAvailable()) return 'down'
+  const params = new URLSearchParams({
+    width: String(Math.round(width)),
+    height: String(Math.round(height)),
+  })
+  try {
+    const response = await fetch(`/__overlay/resize?${params.toString()}`, {
+      method: 'POST',
+      headers: desktopBridgeHeaders(),
+    })
+    if (!response.ok) return 'down'
+    const payload = await response.json() as { placement?: unknown }
+    return payload.placement === 'up' ? 'up' : 'down'
+  } catch {
+    // The shell may be restarting; keep the panel below the controls.
+    return 'down'
+  }
+}
+
+export function readOverlayLocked(): boolean {
+  try {
+    return localStorage.getItem(overlayLockedKey) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writeOverlayLocked(locked: boolean): void {
+  try {
+    if (locked) localStorage.setItem(overlayLockedKey, '1')
+    else localStorage.removeItem(overlayLockedKey)
+  } catch {
+    // Storage can be refused; the lock still works for this window session.
   }
 }

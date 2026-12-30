@@ -71,12 +71,13 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   FakeBroadcastChannel.instances = []
+  localStorage.clear()
   delete (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__
   delete (window as Window & { __jestyOverlayMode?: (next: boolean) => void }).__jestyOverlayMode
 })
 
 describe('Overlay', () => {
-  it('shows the current track, requests lyrics and displays Radio DJ On Air', async () => {
+  it('keeps the passive badge compact and renders the full player when interactive', async () => {
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
@@ -91,34 +92,25 @@ describe('Overlay', () => {
     emitState({})
     expect(screen.getByText('First Train')).toBeTruthy()
     expect(screen.getByText('Daft Punk')).toBeTruthy()
-    expect(channel?.sent).toContainEqual({ type: 'requestLyrics', songId: 'song-1' })
-    expect(screen.queryByText('Alt+Shift+J for controls')).toBeNull()
-
-    emit({
-      type: 'lyrics',
-      songId: 'song-1',
-      lyrics: {
-        syncedLyrics: '[00:00.00]First line\n[00:30.00]Current line\n[00:34.00]Next line',
-        plainLyrics: null,
-        instrumental: false,
-      },
-    })
-    // Passive mode stays compact: no lyrics, only the track and progress.
-    expect(screen.queryByText('Current line')).toBeNull()
+    // Passive mode stays compact: no transport, panels or lyrics.
+    expect(screen.queryByRole('button', { name: 'Next track' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
 
     act(() => {
       const modeWindow = window as Window & { __jestyOverlayMode?: (next: boolean) => void }
       modeWindow.__jestyOverlayMode?.(true)
     })
-    expect(await screen.findByText('Current line')).toBeTruthy()
-    expect(screen.getByText('Next line')).toBeTruthy()
-
-    emitState({ radioDj: { script: 'Oh, this is a banger!', voiceLabel: 'Jesty FM' } })
-    expect(screen.getByText('ON AIR')).toBeTruthy()
-    expect(screen.getByText('Oh, this is a banger!')).toBeTruthy()
+    // The interactive overlay mounts the full player surface.
+    const miniChannel = FakeBroadcastChannel.instances.at(-1)
+    expect(miniChannel).not.toBe(channel)
+    emitState({})
+    expect(await screen.findByRole('button', { name: 'Queue' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Lyrics' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Listening party' })).toBeTruthy()
+    expect(screen.getByRole('slider', { name: 'Seek' })).toBeTruthy()
   })
 
-  it('becomes interactive on the native mode hook and goes passive on Escape', async () => {
+  it('forwards transport commands and returns to passive on Escape', async () => {
     vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
     ;(window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ = true
     const fetchMock = vi.fn().mockResolvedValue({
@@ -129,21 +121,17 @@ describe('Overlay', () => {
     render(<Overlay />)
     emitState({})
 
-    expect(screen.queryByRole('button', { name: 'Next track' })).toBeNull()
     act(() => {
       const modeWindow = window as Window & { __jestyOverlayMode?: (next: boolean) => void }
       modeWindow.__jestyOverlayMode?.(true)
     })
+    emitState({})
 
-    const channel = FakeBroadcastChannel.instances[0]
+    const channel = FakeBroadcastChannel.instances.at(-1)
     fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
     expect(channel?.sent).toContainEqual({ type: 'toggle' })
     fireEvent.click(screen.getByRole('button', { name: 'Next track' }))
     expect(channel?.sent).toContainEqual({ type: 'next' })
-    fireEvent.change(screen.getByRole('slider', { name: 'Overlay volume' }), {
-      target: { value: '0.5' },
-    })
-    expect(channel?.sent).toContainEqual({ type: 'setVolume', volume: 0.5 })
 
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => {
@@ -153,5 +141,29 @@ describe('Overlay', () => {
       )
     })
     expect(screen.queryByRole('button', { name: 'Next track' })).toBeNull()
+  })
+
+  it('resizes the overlay window when the player opens a panel', async () => {
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    ;(window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ = true
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ ok: true, placement: 'down' }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<Overlay />)
+    act(() => {
+      const modeWindow = window as Window & { __jestyOverlayMode?: (next: boolean) => void }
+      modeWindow.__jestyOverlayMode?.(true)
+    })
+    emitState({})
+
+    fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/__overlay/resize?width=380&height=560',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
   })
 })

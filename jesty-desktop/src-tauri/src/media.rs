@@ -109,6 +109,33 @@ mod imp {
         });
     }
 
+    /// Called by the desktop power watcher on system sleep/wake so the OS media
+    /// UI immediately shows the paused transport state, even when the webview is
+    /// frozen before it can deliver its own paused state frame.
+    pub fn mark_paused(app: &AppHandle) {
+        if let Ok(mut guard) = STATE.lock() {
+            guard.playing = false;
+        }
+        let _ = app.run_on_main_thread(|| unsafe {
+            let info: Id = msg_send![class!(MPNowPlayingInfoCenter), defaultCenter];
+            let _: () = msg_send![info, setPlaybackState: 2usize]; // MPNowPlayingPlaybackStatePaused
+            let current: Id = msg_send![info, nowPlayingInfo];
+            if !current.is_null() {
+                let mutable: Id = msg_send![current, mutableCopy];
+                if !mutable.is_null() {
+                    let zero: Id = msg_send![class!(NSNumber), numberWithDouble: 0.0];
+                    let _: () = msg_send![
+                        mutable,
+                        setObject: zero
+                        forKey: ns_string(c"MPNowPlayingInfoPropertyPlaybackRate")
+                    ];
+                    let _: () = msg_send![info, setNowPlayingInfo: mutable];
+                    let _: () = msg_send![mutable, release];
+                }
+            }
+        });
+    }
+
     pub fn sync_state(app: &AppHandle, payload: &serde_json::Value) {
         let next_state = {
             let mut guard = match STATE.lock() {
@@ -370,6 +397,7 @@ mod imp {
 
     pub fn init(_app: &AppHandle) {}
     pub fn sync_state(_app: &AppHandle, _payload: &serde_json::Value) {}
+    pub fn mark_paused(_app: &AppHandle) {}
 }
 
-pub use imp::{init, sync_state};
+pub use imp::{init, mark_paused, sync_state};

@@ -3890,6 +3890,9 @@ describe('Jesty UI', () => {
     const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
     bridge.__jestySystemEvent?.('sleep')
     expect(pause).toHaveBeenCalledTimes(1)
+    // Removing src makes it physically impossible for WebKit/CoreAudio to
+    // resume the stream by itself while the machine is asleep.
+    expect(audio.getAttribute('src')).toBeNull()
 
     Object.defineProperty(audio, 'paused', { configurable: true, value: false })
     bridge.__jestySystemEvent?.('wake')
@@ -3916,6 +3919,7 @@ describe('Jesty UI', () => {
     fireEvent.keyDown(document, { code: 'Space', key: ' ' })
     await waitFor(() => expect(play).toHaveBeenCalledTimes(1))
     expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
+    expect(audio.getAttribute('src')).toBe('/api/songs/song-1/stream')
   })
 
   it('does not stop playback when a delayed wake event follows an explicit play', async () => {
@@ -4105,15 +4109,114 @@ describe('Jesty UI', () => {
 
     // Music that kept playing with the display off must not be interrupted.
     const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+    bridge.__jestySystemEvent?.('screenSleep')
     bridge.__jestySystemEvent?.('screenWake')
     expect(pause).not.toHaveBeenCalled()
 
-    // If the player was paused, the same event arms the late-resume guard.
+    // If the player was paused when the display slept, wake arms the guard.
     Object.defineProperty(audio, 'paused', { configurable: true, value: true })
+    bridge.__jestySystemEvent?.('screenSleep')
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
     bridge.__jestySystemEvent?.('screenWake')
+    expect(pause).toHaveBeenCalled()
+    pause.mockClear()
     Object.defineProperty(audio, 'paused', { configurable: true, value: false })
     fireEvent.play(audio)
     expect(pause).toHaveBeenCalledTimes(1)
+  })
+
+  it('detaches the audio source and blocks playback when screenSleep was missed', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+    await waitFor(() => expect(
+      screen.getByLabelText('Audio player').getAttribute('src'),
+    ).toBe('/api/songs/song-1/stream'))
+    const audio = screen.getByLabelText('Audio player') as HTMLAudioElement
+    Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+    audio.currentTime = 42
+    fireEvent.play(audio)
+    pause.mockClear()
+    play.mockClear()
+    vi.mocked(getPlaybackTicket).mockClear()
+
+    // The lid froze the WebView before screenSleep arrived; screenWake must not
+    // assume playback was wanted just because WebKit resumed the element.
+    const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+    bridge.__jestySystemEvent?.('screenWake')
+    expect(pause).toHaveBeenCalled()
+    expect(audio.getAttribute('src')).toBeNull()
+
+    // An explicit Play restores the stream with a fresh ticket and position.
+    fireEvent.keyDown(document, { code: 'Space', key: ' ' })
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(1))
+    expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
+    expect(audio.getAttribute('src')).toBe('/api/songs/song-1/stream')
+    fireEvent.loadedMetadata(audio)
+    expect(audio.currentTime).toBeGreaterThanOrEqual(42)
+    expect(audio.currentTime).toBeLessThan(43)
+  })
+
+  it('ignores a media session play command while the wake guard is armed', async () => {
+    const handlers: Record<string, () => void> = {}
+    const mediaSession = {
+      metadata: null as unknown,
+      playbackState: 'none',
+      setActionHandler: vi.fn((action: string, handler: (() => void) | null) => {
+        if (handler) handlers[action] = handler
+        else delete handlers[action]
+      }),
+      setPositionState: vi.fn(),
+    }
+    class FakeMediaMetadata {
+      constructor(_init: Record<string, unknown>) { /* metadata is not asserted here */ }
+    }
+    Object.defineProperty(navigator, 'mediaSession', { configurable: true, value: mediaSession })
+    vi.stubGlobal('MediaMetadata', FakeMediaMetadata)
+
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLikedSongs).mockResolvedValue(songs)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    try {
+      render(<App />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Liked songs' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Play all' }))
+      await waitFor(() => expect(
+        screen.getByLabelText('Audio player').getAttribute('src'),
+      ).toBe('/api/songs/song-1/stream'))
+      const audio = screen.getByLabelText('Audio player')
+      Object.defineProperty(audio, 'paused', { configurable: true, value: false })
+      fireEvent.play(audio)
+      play.mockClear()
+      vi.mocked(getPlaybackTicket).mockClear()
+
+      const bridge = window as Window & { __jestySystemEvent?: (action: string) => void }
+      bridge.__jestySystemEvent?.('sleep')
+      bridge.__jestySystemEvent?.('wake')
+      const playHandler = handlers.play
+      expect(playHandler).toBeTruthy()
+      playHandler?.()
+      expect(play).not.toHaveBeenCalled()
+      expect(getPlaybackTicket).not.toHaveBeenCalled()
+      expect(audio.getAttribute('src')).toBeNull()
+
+      // The listener's own Space press still starts playback after wake.
+      Object.defineProperty(audio, 'paused', { configurable: true, value: true })
+      fireEvent.keyDown(document, { code: 'Space', key: ' ' })
+      await waitFor(() => expect(play).toHaveBeenCalledTimes(1))
+      expect(getPlaybackTicket).toHaveBeenCalledWith(authTokens.accessToken, 'song-1')
+    } finally {
+      Reflect.deleteProperty(navigator, 'mediaSession')
+      vi.unstubAllGlobals()
+    }
   })
 
   it('opens a conversation and sends a message', async () => {

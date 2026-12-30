@@ -300,6 +300,9 @@ const sidebarRailQuery = '(max-width: 1100px)'
 const desktopShell =
   (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
   || '__TAURI_INTERNALS__' in window
+// The OS media stack can replay the last transport command for a few seconds
+// after the lid opens while the audio route reconnects.
+const WAKE_MEDIA_SESSION_GUARD_MS = 8_000
 
 /** Lets the keybind recorder claim a media button before it controls playback. */
 function captureKeybindCode(code: string): boolean {
@@ -1981,7 +1984,14 @@ function LibraryScreen({
   const lastExplicitPlayAtRef = useRef(0)
   const sleepEpochRef = useRef(0)
   const sleepEventSeenRef = useRef(false)
+  const screenSleepSeenRef = useRef(false)
   const screenSleepPausedRef = useRef(false)
+  const lastSystemWakeAtRef = useRef(0)
+  // Removing <audio src> at sleep/wake keeps WebKit/Bluetooth from resuming
+  // the stream from native code; the position is restored on the next Play.
+  const detachedPositionRef = useRef<number | null>(null)
+  const syncNativePausedRef = useRef<() => void>(() => {})
+  const syncNativePlaybackRef = useRef<() => void>(() => {})
   const hiddenEpochRef = useRef(0)
   // After sleep, the WebView can keep an <audio> element whose stream/ticket or
   // audio pipeline is dead: play() then runs silently until the source is
@@ -2623,7 +2633,11 @@ function LibraryScreen({
     if (!audio || !url) return
     const song = currentSongRef.current
     const wasRadio = isRadioRef.current
-    const position = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0
+    const detachedPosition = detachedPositionRef.current
+    detachedPositionRef.current = null
+    const position = detachedPosition !== null
+      ? Math.max(0, detachedPosition)
+      : Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0
     const run = (async () => {
       let nextUrl = url
       if (!wasRadio && song && !url.startsWith('blob:') && !url.startsWith('data:')) {
@@ -2639,9 +2653,7 @@ function LibraryScreen({
       playbackUrlRef.current = nextUrl
       if (!wasRadio) {
         const key = activeDeckRef.current
-        if (deckLoadedUrlRef.current[key] === url) {
-          deckLoadedUrlRef.current[key] = nextUrl
-        }
+        deckLoadedUrlRef.current[key] = nextUrl
         if (position > 0) {
           pendingSeekRef.current = { position, at: Date.now(), playing: true }
         }
@@ -3657,7 +3669,10 @@ function LibraryScreen({
   }, [playbackRevision, playbackUrl, currentSong?.id])
 
   useEffect(() => {
-    if (playbackUrl) audioNeedsRecoveryRef.current = false
+    if (playbackUrl) {
+      audioNeedsRecoveryRef.current = false
+      detachedPositionRef.current = null
+    }
   }, [playbackUrl])
 
   // Keep the newest handlers reachable from the Media Session and native
@@ -4787,6 +4802,12 @@ function LibraryScreen({
     ],
   )
 
+  syncNativePausedRef.current = () => syncNativeMediaState(buildNativeMediaState(false, false))
+  syncNativePlaybackRef.current = () => {
+    const audio = audioRef.current
+    syncNativeMediaState(buildNativeMediaState(false, audio ? !audio.paused : false))
+  }
+
   useEffect(() => {
     syncNativeMediaState(buildNativeMediaState(false))
   }, [buildNativeMediaState])
@@ -4807,6 +4828,49 @@ function LibraryScreen({
       for (const element of [deckARef.current, deckBRef.current, radioRef.current]) {
         if (element && !element.paused) element.pause()
       }
+    }
+    const markPausedUi = () => {
+      setIsPlaying(false)
+      setMediaSessionPlaybackState('paused')
+      syncNativePausedRef.current()
+    }
+    const detachDecks = () => {
+      const activeAudio = audioRef.current
+      const attached = Boolean(activeAudio?.getAttribute('src'))
+      if (playbackUrlRef.current && attached) {
+        detachedPositionRef.current = activeAudio && Number.isFinite(activeAudio.currentTime)
+          ? Math.max(0, activeAudio.currentTime)
+          : 0
+        audioNeedsRecoveryRef.current = true
+      }
+      for (const element of [deckARef.current, deckBRef.current, radioRef.current]) {
+        if (!element) continue
+        if (!element.paused) element.pause()
+        if (element.getAttribute('src')) {
+          element.removeAttribute('src')
+          try {
+            element.load()
+          } catch {
+            // Some test/webview implementations do not implement load().
+          }
+        }
+      }
+      if (crossfadeTimerRef.current !== null) {
+        window.clearTimeout(crossfadeTimerRef.current)
+        crossfadeTimerRef.current = null
+      }
+      const pending = crossfadePendingRef.current
+      if (pending) {
+        crossfadePendingRef.current = null
+        pending.incoming.volume = 0
+      }
+      preparedCrossfadeRef.current = null
+      const retired = retiringDeckRef.current
+      if (retired) {
+        retiringDeckRef.current = null
+        retired.volume = 0
+      }
+      deckLoadedUrlRef.current = { a: '', b: '' }
     }
     const armGuard = () => {
       autoResumeBlockedRef.current = true
@@ -4839,14 +4903,20 @@ function LibraryScreen({
         sleepEpochRef.current = explicitPlayEpochRef.current
         autoResumeBlockedRef.current = Boolean(playbackUrlRef.current)
         audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
-        if (!audio.paused) audio.pause()
+        markPausedUi()
+        detachDecks()
         return
       }
       if (action === 'screenSleep') {
+        screenSleepSeenRef.current = true
         screenSleepPausedRef.current = audio.paused
+        // A display sleep while music plays must not interrupt it, but a paused
+        // player drops its source so a late wake cannot start it by itself.
+        if (audio.paused) detachDecks()
         return
       }
       if (action === 'wake') {
+        lastSystemWakeAtRef.current = Date.now()
         // The shell reports when the machine actually went to sleep. That tells
         // an explicit Play pressed after waking from one pressed just before the
         // lid closed, even when the sleep event never reached the WebView.
@@ -4855,9 +4925,13 @@ function LibraryScreen({
             || (sleepEventSeenRef.current
               && explicitPlayEpochRef.current !== sleepEpochRef.current)
           sleepEventSeenRef.current = false
-          if (playedSinceSleep) return
+          if (playedSinceSleep) {
+            syncNativePlaybackRef.current()
+            return
+          }
           audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
-          if (!audio.paused) audio.pause()
+          markPausedUi()
+          detachDecks()
           armGuard()
           return
         }
@@ -4870,24 +4944,33 @@ function LibraryScreen({
         const startedJustNow = !sleepEventSeenRef.current
           && Date.now() - lastExplicitPlayAtRef.current < 10_000
         sleepEventSeenRef.current = false
-        if (playedSinceSleep || startedJustNow) return
+        if (playedSinceSleep || startedJustNow) {
+          syncNativePlaybackRef.current()
+          return
+        }
         // The device stack can resume the element once it is back; keep it still.
         // The stream/decoder may also be dead, so the next explicit play reloads
         // it with a fresh ticket instead of running silently.
         audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
-        audio.pause()
+        markPausedUi()
+        detachDecks()
         armGuard()
         return
       }
       if (action === 'screenWake') {
+        lastSystemWakeAtRef.current = Date.now()
         // Only the display woke (the machine stayed awake). If the player was
-        // paused when the display went off, a late resume must not start it;
-        // if it was playing, the music continues and the guard would break that.
+        // playing when the display went off, the music continues. If screenSleep
+        // never reached this WebView (the lid closed and the process froze), do
+        // not assume music was supposed to keep playing: detach and arm the guard.
+        const sleepSeen = screenSleepSeenRef.current
         const pausedAtSleep = screenSleepPausedRef.current
+        screenSleepSeenRef.current = false
         screenSleepPausedRef.current = false
-        if (!pausedAtSleep && !audio.paused) return
+        if (sleepSeen && !pausedAtSleep && !audio.paused) return
         audioNeedsRecoveryRef.current = Boolean(playbackUrlRef.current)
-        if (!audio.paused) audio.pause()
+        markPausedUi()
+        detachDecks()
         armGuard()
       }
     }
@@ -4905,6 +4988,7 @@ function LibraryScreen({
       if (document.visibilityState !== 'visible') return
       const hiddenFor = hiddenAtRef.current === null ? 0 : Date.now() - hiddenAtRef.current
       hiddenAtRef.current = null
+      if (hiddenFor >= 1_000) lastSystemWakeAtRef.current = Date.now()
       const playedWhileHidden = explicitPlayEpochRef.current !== hiddenEpochRef.current
       if (playedWhileHidden) return
       const pausedBefore = audioPausedOnHideRef.current
@@ -4946,7 +5030,9 @@ function LibraryScreen({
       sleepEventSeenRef.current = true
       sleepEpochRef.current = explicitPlayEpochRef.current
       audioNeedsRecoveryRef.current = true
-      pauseDecks()
+      lastSystemWakeAtRef.current = Date.now()
+      markPausedUi()
+      detachDecks()
       armGuard()
     }, 1000)
 
@@ -5079,7 +5165,19 @@ function LibraryScreen({
     // RemoteCommandListenerMac never clears them when audio starts playing.
     const cleanup = setMediaSessionHandlers({
       play: () => {
-        if (!captureKeybindCode('MediaPlayPause')) actions.play()
+        if (captureKeybindCode('MediaPlayPause')) return
+        // The OS media stack can send a play command on its own when the audio
+        // route returns after a lid open; only in-app clicks/Space or a media
+        // key shortcut are allowed to disarm the wake guard.
+        const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+        const justWoke = Date.now() - lastSystemWakeAtRef.current < WAKE_MEDIA_SESSION_GUARD_MS
+        if (hidden
+          || autoResumeBlockedRef.current
+          || Date.now() < playGuardUntilRef.current
+          || justWoke) {
+          return
+        }
+        actions.play()
       },
       pause: () => {
         if (!captureKeybindCode('MediaPlayPause')) actions.pause()

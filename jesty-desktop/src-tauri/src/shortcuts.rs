@@ -13,9 +13,9 @@ use std::thread;
 use std::time::Duration;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
-};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+#[cfg(not(target_os = "windows"))]
+use tauri_plugin_global_shortcut::{ShortcutEvent, ShortcutState};
 
 const VOLUME_REPEAT_INTERVAL: Duration = Duration::from_millis(120);
 const VOLUME_REPEAT_STEPS: usize = 50;
@@ -376,6 +376,7 @@ fn parse_code(value: &str) -> Option<Code> {
     Some(code)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn handle_shortcut(app: &AppHandle, action: Action, event: ShortcutEvent) {
     if SUSPENDED.load(Ordering::SeqCst) {
         return;
@@ -866,8 +867,8 @@ mod windows_hook {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN,
-        WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+        WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -900,11 +901,7 @@ mod windows_hook {
         });
     }
 
-    unsafe extern "system" fn keyboard_proc(
-        code: i32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
+    unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             let event = wparam.0 as u32;
             let keyboard = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
@@ -931,11 +928,20 @@ mod windows_hook {
         let Some(app) = APP.get().cloned() else {
             return;
         };
+        let virtual_key = VIRTUAL_KEY(vk);
+        // The overlay window is non-activating on Windows, so Esc never reaches
+        // the webview unless an input has focus; close interactive mode here.
+        if virtual_key == VK_ESCAPE && crate::overlay::interactive() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = crate::overlay::set_interactive(&handle, false);
+            });
+            return;
+        }
         let bindings = LAST_BINDINGS
             .lock()
             .map(|bindings| bindings.clone())
             .unwrap_or_default();
-        let virtual_key = VIRTUAL_KEY(vk);
         for (action, shortcut) in bindings {
             if code_to_vk(&shortcut.key) != Some(virtual_key) {
                 continue;

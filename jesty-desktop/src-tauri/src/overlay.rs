@@ -779,14 +779,25 @@ mod windows_watcher {
         }
         let app = app.clone();
         std::thread::spawn(move || {
+            let mut was_interactive = false;
             let mut was_down = false;
             loop {
                 std::thread::sleep(Duration::from_millis(25));
-                if !INTERACTIVE.load(Ordering::SeqCst) {
+                let interactive = INTERACTIVE.load(Ordering::SeqCst);
+                if !interactive {
+                    was_interactive = false;
                     was_down = false;
                     continue;
                 }
                 let down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                if !was_interactive {
+                    // The hotkey can be pressed while a mouse button is already
+                    // held (for example in a game); only clicks that start
+                    // after the overlay became interactive should close it.
+                    was_interactive = true;
+                    was_down = down;
+                    continue;
+                }
                 if down && !was_down {
                     let outside = unsafe {
                         let mut point = POINT::default();

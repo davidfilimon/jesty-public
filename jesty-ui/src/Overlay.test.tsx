@@ -92,7 +92,7 @@ describe('Overlay', () => {
     expect(screen.getByText('First Train')).toBeTruthy()
     expect(screen.getByText('Daft Punk')).toBeTruthy()
     expect(channel?.sent).toContainEqual({ type: 'requestLyrics', songId: 'song-1' })
-    expect(screen.getByText('Alt+Shift+J for controls')).toBeTruthy()
+    expect(screen.queryByText('Alt+Shift+J for controls')).toBeNull()
 
     emit({
       type: 'lyrics',
@@ -102,6 +102,13 @@ describe('Overlay', () => {
         plainLyrics: null,
         instrumental: false,
       },
+    })
+    // Passive mode stays compact: no lyrics, only the track and progress.
+    expect(screen.queryByText('Current line')).toBeNull()
+
+    act(() => {
+      const modeWindow = window as Window & { __jestyOverlayMode?: (next: boolean) => void }
+      modeWindow.__jestyOverlayMode?.(true)
     })
     expect(await screen.findByText('Current line')).toBeTruthy()
     expect(screen.getByText('Next line')).toBeTruthy()

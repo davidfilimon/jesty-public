@@ -31,19 +31,41 @@ export async function setOverlayInteractive(interactive: boolean): Promise<void>
   await postDesktopBridge(`/__overlay/mode?interactive=${interactive ? 1 : 0}`)
 }
 
-export async function getOverlayInteractive(): Promise<boolean> {
-  if (!desktopBridgeAvailable()) return false
+export async function setOverlayVisible(visible: boolean): Promise<boolean | null> {
+  if (!desktopBridgeAvailable()) return null
+  try {
+    const response = await fetch(`/__overlay/visible?visible=${visible ? 1 : 0}`, {
+      method: 'POST',
+      headers: desktopBridgeHeaders(),
+    })
+    if (!response.ok) return null
+    const payload = await response.json() as { visible?: unknown }
+    return payload.visible === true
+  } catch {
+    return null
+  }
+}
+
+export async function getOverlayStatus(): Promise<{ interactive: boolean; visible: boolean }> {
+  if (!desktopBridgeAvailable()) return { interactive: false, visible: false }
   try {
     const response = await fetch('/__overlay/status', {
       method: 'GET',
       headers: desktopBridgeHeaders(),
     })
-    if (!response.ok) return false
-    const payload = await response.json() as { interactive?: unknown }
-    return payload.interactive === true
+    if (!response.ok) return { interactive: false, visible: false }
+    const payload = await response.json() as { interactive?: unknown; visible?: unknown }
+    return {
+      interactive: payload.interactive === true,
+      visible: payload.visible === true,
+    }
   } catch {
-    return false
+    return { interactive: false, visible: false }
   }
+}
+
+export async function getOverlayInteractive(): Promise<boolean> {
+  return (await getOverlayStatus()).interactive
 }
 
 export async function startOverlayWindowDrag(): Promise<void> {

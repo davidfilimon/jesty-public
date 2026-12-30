@@ -6,7 +6,8 @@ import App from './App.tsx'
 import MiniPlayer from './MiniPlayer.tsx'
 import Overlay from './Overlay.tsx'
 import { isMiniPlayerWindow } from './miniPlayerBridge'
-import { isOverlayWindow } from './overlayBridge'
+import { isOverlayWindow, setOverlayVisible } from './overlayBridge'
+import { readOverlayPreference } from './overlaySettings'
 import { watchTextSuggestions } from './textSuggestions'
 
 // The webview's own autocomplete, autocorrect and spell-check cards sit over the
@@ -53,4 +54,11 @@ if ('serviceWorker' in navigator && !desktopShell && !miniWindow && !overlayWind
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => undefined)
   })
+}
+
+// Reopen the floating HUD on launch when the listener enabled it in Profile.
+if (desktopShell && !miniWindow && !overlayWindow && readOverlayPreference()) {
+  window.setTimeout(() => {
+    void setOverlayVisible(true)
+  }, 700)
 }

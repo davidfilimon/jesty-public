@@ -8,14 +8,18 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
 };
 
 const OVERLAY_LABEL: &str = "overlay";
-// Matches the mini player's compact footprint so the two desktop surfaces feel
-// like the same family.
-const OVERLAY_WIDTH: f64 = 380.0;
-const OVERLAY_HEIGHT: f64 = 116.0;
+// Interactive mode matches the mini player's compact footprint; the passive
+// click-through HUD is roughly half that size and shows only cover, title and
+// progress.
+const INTERACTIVE_WIDTH: f64 = 380.0;
+const INTERACTIVE_HEIGHT: f64 = 116.0;
+const PASSIVE_WIDTH: f64 = 196.0;
+const PASSIVE_HEIGHT: f64 = 64.0;
 
 static UI_BASE_URL: OnceLock<String> = OnceLock::new();
 static INTERACTIVE: AtomicBool = AtomicBool::new(false);
@@ -35,7 +39,7 @@ pub fn toggle(app: &AppHandle) -> Result<bool, String> {
         }
 
         window.show().map_err(|error| error.to_string())?;
-        place_top_right(&window);
+        place_top_right(&window, PASSIVE_WIDTH, PASSIVE_HEIGHT);
         set_interactive(app, false)?;
         return Ok(true);
     }
@@ -55,7 +59,7 @@ pub fn toggle_interactive(app: &AppHandle) -> Result<bool, String> {
 
     if !window.is_visible().unwrap_or(false) {
         window.show().map_err(|error| error.to_string())?;
-        place_top_right(&window);
+        place_top_right(&window, PASSIVE_WIDTH, PASSIVE_HEIGHT);
     }
 
     let next = !INTERACTIVE.load(Ordering::SeqCst);
@@ -67,12 +71,43 @@ pub fn interactive() -> bool {
     INTERACTIVE.load(Ordering::SeqCst)
 }
 
+pub fn visible(app: &AppHandle) -> bool {
+    app.get_webview_window(OVERLAY_LABEL)
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false)
+}
+
+/// Settings toggle: show the HUD in passive mode or hide it entirely.
+pub fn set_visible(app: &AppHandle, visible: bool) -> Result<bool, String> {
+    if !visible {
+        if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+            set_interactive(app, false)?;
+            window.hide().map_err(|error| error.to_string())?;
+        }
+        return Ok(false);
+    }
+
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        let was_visible = window.is_visible().unwrap_or(false);
+        window.show().map_err(|error| error.to_string())?;
+        if !was_visible {
+            place_top_right(&window, PASSIVE_WIDTH, PASSIVE_HEIGHT);
+        }
+        set_interactive(app, false)?;
+        return Ok(true);
+    }
+
+    create_window(app)?;
+    Ok(true)
+}
+
 pub fn set_interactive(app: &AppHandle, interactive: bool) -> Result<bool, String> {
     let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
         return Err("the overlay window has not been created yet".to_string());
     };
 
     INTERACTIVE.store(interactive, Ordering::SeqCst);
+    resize_overlay(&window, interactive)?;
     window
         .set_ignore_cursor_events(!interactive)
         .map_err(|error| error.to_string())?;
@@ -106,7 +141,7 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
 
     let window = WebviewWindowBuilder::new(app, OVERLAY_LABEL, WebviewUrl::External(overlay_url))
         .title("Jesty overlay")
-        .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        .inner_size(PASSIVE_WIDTH, PASSIVE_HEIGHT)
         .transparent(true)
         .decorations(false)
         .always_on_top(true)
@@ -136,7 +171,7 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
 
     let _ = window.set_ignore_cursor_events(true);
-    place_top_right(&window);
+    place_top_right(&window, PASSIVE_WIDTH, PASSIVE_HEIGHT);
 
     let app_handle = app.clone();
     let event_window = window.clone();
@@ -149,6 +184,7 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
         }
         tauri::WindowEvent::Focused(false) => {
             if INTERACTIVE.swap(false, Ordering::SeqCst) {
+                let _ = resize_overlay(&event_window, false);
                 let _ = event_window.set_ignore_cursor_events(true);
                 let _ = event_window
                     .eval("window.__jestyOverlayMode&&window.__jestyOverlayMode(false)");
@@ -161,7 +197,7 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn place_top_right(window: &WebviewWindow) {
+fn place_top_right(window: &WebviewWindow, width: f64, height: f64) {
     let Some(monitor) = window
         .primary_monitor()
         .ok()
@@ -172,12 +208,50 @@ fn place_top_right(window: &WebviewWindow) {
     };
     let work_area = monitor.work_area();
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
-    let width = (OVERLAY_WIDTH * scale).round() as i32;
+    let width_px = (width * scale).round() as i32;
+    let height_px = (height * scale).round() as i32;
     let margin = (16.0 * scale).round() as i32;
-    let x = work_area.position.x + work_area.size.width as i32 - width - margin;
+    let x = work_area.position.x + work_area.size.width as i32 - width_px - margin;
     let y = work_area.position.y + margin;
+    let y = if work_area.size.height as i32 > height_px + margin {
+        y
+    } else {
+        work_area.position.y
+    };
     let _ = window.set_position(PhysicalPosition::new(
         x.max(work_area.position.x),
         y.max(work_area.position.y),
     ));
+}
+
+/// Resizes the HUD while keeping its top-right corner anchored, so expanding
+/// from the compact passive card grows leftwards without moving under the
+/// cursor or off-screen.
+fn resize_overlay(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
+    let (width, height) = if interactive {
+        (INTERACTIVE_WIDTH, INTERACTIVE_HEIGHT)
+    } else {
+        (PASSIVE_WIDTH, PASSIVE_HEIGHT)
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let new_w = (width * scale).round() as i32;
+    let new_h = (height * scale).round() as i32;
+    if let (Ok(old), Ok(pos)) = (window.outer_size(), window.outer_position()) {
+        let mut x = pos.x as i64 + old.width as i64 - new_w as i64;
+        let mut y = pos.y as i64;
+        if let Some(monitor) = window.current_monitor().ok().flatten() {
+            let work = monitor.work_area();
+            let min_x = work.position.x as i64;
+            let max_x = work.position.x as i64 + work.size.width as i64 - new_w as i64;
+            let min_y = work.position.y as i64;
+            let max_y = work.position.y as i64 + work.size.height as i64 - new_h as i64;
+            x = x.clamp(min_x, max_x.max(min_x));
+            y = y.clamp(min_y, max_y.max(min_y));
+        }
+        let _ = window.set_position(PhysicalPosition::new(x as i32, y as i32));
+    }
+    window
+        .set_size(LogicalSize::new(width, height))
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }

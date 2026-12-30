@@ -57,6 +57,7 @@ export default function Overlay() {
   const baseRef = useRef({ position: 0, at: Date.now(), playing: false, duration: 0 })
   const songIdRef = useRef<string | null>(null)
   const flashTimerRef = useRef<number | null>(null)
+  const modeVersionRef = useRef(0)
 
   function send(message: MiniToHostMessage) {
     try {
@@ -77,11 +78,15 @@ export default function Overlay() {
 
   useEffect(() => {
     let active = true
+    const version = modeVersionRef.current
     void getOverlayInteractive().then((value) => {
-      if (active) setInteractive(value)
+      if (active && modeVersionRef.current === version) setInteractive(value)
     })
     const modeWindow = window as Window & { __jestyOverlayMode?: (next: boolean) => void }
-    modeWindow.__jestyOverlayMode = (next) => setInteractive(Boolean(next))
+    modeWindow.__jestyOverlayMode = (next) => {
+      modeVersionRef.current += 1
+      setInteractive(Boolean(next))
+    }
     return () => {
       active = false
       delete modeWindow.__jestyOverlayMode
@@ -233,11 +238,11 @@ export default function Overlay() {
           <div className="overlay-meta">
             <div className="overlay-title-row">
               <strong className="overlay-title" title={title}>{title}</strong>
-              {radioDj && <span className="overlay-onair">ON AIR</span>}
-              {state.party && <span className="overlay-party">{state.party.code}</span>}
+              {interactive && radioDj && <span className="overlay-onair">ON AIR</span>}
+              {interactive && state.party && <span className="overlay-party">{state.party.code}</span>}
             </div>
             <span className="overlay-artist" title={subtitle}>{subtitle}</span>
-            {radioDj ? (
+            {interactive && (radioDj ? (
               <span className="overlay-line overlay-line--dj" title={radioDj.script}>
                 {radioDj.script}
               </span>
@@ -255,14 +260,12 @@ export default function Overlay() {
               </span>
             ) : (
               <span className="overlay-line overlay-line--muted">
-                {interactive
-                  ? 'Space play/pause · arrows seek · Esc locks'
-                  : 'Alt+Shift+J for controls'}
+                Space play/pause · arrows seek · Esc locks
               </span>
-            )}
+            ))}
           </div>
-          <div className="overlay-row-actions">
-            {interactive && (
+          {interactive && (
+            <div className="overlay-row-actions">
               <button
                 className="overlay-icon-button"
                 type="button"
@@ -272,19 +275,19 @@ export default function Overlay() {
               >
                 <Icon name="lock" size={13} />
               </button>
-            )}
-            <button
-              className={`overlay-icon-button overlay-like${state.liked ? ' overlay-icon-button--active' : ''}`}
-              type="button"
-              aria-label={state.liked ? 'Unlike song' : 'Like song'}
-              title={state.liked ? 'Unlike' : 'Like'}
-              aria-pressed={state.liked}
-              disabled={!state.canLike}
-              onClick={() => send({ type: 'like' })}
-            >
-              <Icon name="heart" size={15} />
-            </button>
-          </div>
+              <button
+                className={`overlay-icon-button overlay-like${state.liked ? ' overlay-icon-button--active' : ''}`}
+                type="button"
+                aria-label={state.liked ? 'Unlike song' : 'Like song'}
+                title={state.liked ? 'Unlike' : 'Like'}
+                aria-pressed={state.liked}
+                disabled={!state.canLike}
+                onClick={() => send({ type: 'like' })}
+              >
+                <Icon name="heart" size={15} />
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="overlay-progress" aria-label="Playback progress">

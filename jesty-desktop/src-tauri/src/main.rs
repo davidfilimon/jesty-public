@@ -573,7 +573,10 @@ fn overlay_route(
     if path == "/__overlay/status" && method == &Method::Get {
         return Some(json_response(
             200,
-            json!({ "interactive": overlay::interactive() }),
+            json!({
+                "interactive": overlay::interactive(),
+                "visible": overlay::visible(app),
+            }),
         ));
     }
     if method != &Method::Post {
@@ -591,6 +594,15 @@ fn overlay_route(
                 .unwrap_or(false);
             Some(match overlay::set_interactive(app, interactive) {
                 Ok(active) => json_response(200, json!({ "interactive": active })),
+                Err(error) => json_response(500, json!({ "error": error })),
+            })
+        }
+        "/__overlay/visible" => {
+            let visible = offline::query_param(raw_url, "visible")
+                .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            Some(match overlay::set_visible(app, visible) {
+                Ok(shown) => json_response(200, json!({ "visible": shown })),
                 Err(error) => json_response(500, json!({ "error": error })),
             })
         }

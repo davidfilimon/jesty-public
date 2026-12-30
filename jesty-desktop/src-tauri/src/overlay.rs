@@ -241,6 +241,8 @@ pub fn set_interactive(app: &AppHandle, interactive: bool) -> Result<bool, Strin
         .map_err(|error| error.to_string())?;
     if interactive {
         let _ = window.show();
+        // Keep the HUD above the Windows taskbar while interactive.
+        let _ = window.set_always_on_top(true);
         // Windows keeps the overlay non-activating so clicking it over a game
         // does not alt-tab; keyboard focus is granted only while typing in a
         // text field (set_focusable).
@@ -311,6 +313,8 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
     let dock = load_dock(app);
     *DOCK.lock().unwrap_or_else(|error| error.into_inner()) = dock;
     place_docked(&window, PASSIVE_WIDTH, PASSIVE_HEIGHT, dock);
+    #[cfg(target_os = "windows")]
+    windows_watcher::start(app);
 
     let event_window = window.clone();
     window.on_window_event(move |event| match event {
@@ -318,6 +322,8 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
             api.prevent_close();
             INTERACTIVE.store(false, Ordering::SeqCst);
             let _ = resize_overlay(&event_window, false);
+            #[cfg(target_os = "windows")]
+            let _ = event_window.set_focusable(false);
             let _ = event_window.set_ignore_cursor_events(true);
             let _ = event_window.hide();
         }
@@ -327,6 +333,8 @@ fn create_window(app: &AppHandle) -> Result<(), String> {
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = Placement::Down;
                 let _ = resize_overlay(&event_window, false);
+                #[cfg(target_os = "windows")]
+                let _ = event_window.set_focusable(false);
                 let _ = event_window.set_ignore_cursor_events(true);
                 let _ = event_window
                     .eval("window.__jestyOverlayMode&&window.__jestyOverlayMode(false)");
@@ -385,22 +393,14 @@ fn resize_window(
     let monitor = current_monitor(&window);
 
     let result = match monitor {
-        Some(monitor) => {
-            let work_area = monitor.work_area();
-            place_window(
-                (current_position.x, current_position.y),
-                (current_size.width, current_size.height),
-                (desired_width, desired_height),
-                (
-                    work_area.position.x,
-                    work_area.position.y,
-                    work_area.size.width,
-                    work_area.size.height,
-                ),
-                preferred,
-                collapsed_height,
-            )
-        }
+        Some(monitor) => place_window(
+            (current_position.x, current_position.y),
+            (current_size.width, current_size.height),
+            (desired_width, desired_height),
+            dock_bounds(&monitor),
+            preferred,
+            collapsed_height,
+        ),
         None => WindowPlacement {
             x: current_position.x,
             y: if preferred == Placement::Up && desired_height < current_size.height {
@@ -623,18 +623,13 @@ fn dock_from_window(window: &WebviewWindow) -> Dock {
     let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
         return fallback;
     };
-    let work = monitor.work_area();
+    let bounds = dock_bounds(&monitor);
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
     let threshold = (SNAP_THRESHOLD * scale).round() as i64;
     let (horizontal, vertical) = dock_axes(
         (position.x, position.y),
         (size.width, size.height),
-        (
-            work.position.x,
-            work.position.y,
-            work.size.width,
-            work.size.height,
-        ),
+        bounds,
         threshold,
     );
     Dock {
@@ -684,17 +679,39 @@ fn current_monitor(window: &WebviewWindow) -> Option<tauri::Monitor> {
         .or_else(|| window.primary_monitor().ok().flatten())
 }
 
+/// Bounds the overlay may dock to. Windows uses the full monitor so the
+/// always-on-top overlay can sit over the taskbar; macOS and Linux keep the
+/// work area so the card avoids the menu bar, Dock and desktop panels.
+fn dock_bounds(monitor: &tauri::Monitor) -> (i32, i32, u32, u32) {
+    #[cfg(target_os = "windows")]
+    {
+        let position = monitor.position();
+        let size = monitor.size();
+        (position.x, position.y, size.width, size.height)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let work = monitor.work_area();
+        (
+            work.position.x,
+            work.position.y,
+            work.size.width,
+            work.size.height,
+        )
+    }
+}
+
 fn place_docked(window: &WebviewWindow, width: f64, height: f64, dock: Dock) {
     let Some(monitor) = current_monitor(window) else {
         return;
     };
-    let work = monitor.work_area();
+    let bounds = dock_bounds(&monitor);
     let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
     let width_px = (width * scale).round() as i32;
     let height_px = (height * scale).round() as i32;
     let (x, y) = dock_position(
-        (work.position.x, work.position.y),
-        (work.size.width, work.size.height),
+        (bounds.0, bounds.1),
+        (bounds.2, bounds.3),
         scale,
         dock,
         width_px,
@@ -724,10 +741,10 @@ fn resize_overlay(window: &WebviewWindow, interactive: bool) -> Result<(), Strin
         dock
     };
     if let Some(monitor) = current_monitor(window) {
-        let work = monitor.work_area();
+        let bounds = dock_bounds(&monitor);
         let (x, y) = dock_position(
-            (work.position.x, work.position.y),
-            (work.size.width, work.size.height),
+            (bounds.0, bounds.1),
+            (bounds.2, bounds.3),
             scale,
             dock,
             new_w,
@@ -740,6 +757,68 @@ fn resize_overlay(window: &WebviewWindow, interactive: bool) -> Result<(), Strin
         .set_size(LogicalSize::new(width, height))
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Watches for clicks outside the interactive overlay on Windows. The window is
+/// non-activating there (`WS_EX_NOACTIVATE`), so it never receives a focus-loss
+/// event like macOS/Linux; this restores the same behaviour: a click elsewhere
+/// returns the overlay to its passive card (and snaps it to the nearest edges).
+#[cfg(target_os = "windows")]
+mod windows_watcher {
+    use super::*;
+    use std::time::Duration;
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    static STARTED: OnceLock<()> = OnceLock::new();
+
+    pub fn start(app: &AppHandle) {
+        if STARTED.set(()).is_err() {
+            return;
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let mut was_down = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(25));
+                if !INTERACTIVE.load(Ordering::SeqCst) {
+                    was_down = false;
+                    continue;
+                }
+                let down = unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
+                if down && !was_down {
+                    let outside = unsafe {
+                        let mut point = POINT::default();
+                        if GetCursorPos(&mut point).is_err() {
+                            false
+                        } else {
+                            app.get_webview_window(OVERLAY_LABEL)
+                                .map(|window| {
+                                    match (window.outer_position(), window.outer_size()) {
+                                        (Ok(position), Ok(size)) => {
+                                            point.x < position.x
+                                                || point.y < position.y
+                                                || point.x >= position.x + size.width as i32
+                                                || point.y >= position.y + size.height as i32
+                                        }
+                                        _ => false,
+                                    }
+                                })
+                                .unwrap_or(false)
+                        }
+                    };
+                    if outside {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            let _ = set_interactive(&handle, false);
+                        });
+                    }
+                }
+                was_down = down;
+            }
+        });
+    }
 }
 
 #[cfg(test)]

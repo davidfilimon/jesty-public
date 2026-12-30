@@ -121,7 +121,7 @@ fn main() {
                     .expect("valid UI URL")
             };
             overlay::init(url.as_str());
-            overlay::init(url.as_str());
+            shortcuts::init(app.handle());
             let allowed_origin = (
                 url.scheme().to_string(),
                 url.host_str().unwrap_or("").to_string(),

@@ -195,6 +195,9 @@ final class PlayerModel: ObservableObject {
     private var timeControlObservers: [NSKeyValueObservation] = []
     private var presenceTask: Task<Void, Never>?
     private var loadGeneration = 0
+    /// Song whose stream already needed a fresh ticket once; a second failure
+    /// shows the error instead of retrying in a loop.
+    private var streamRecoverySongId: UUID?
     /// True once the item for the current track has actually produced audio. The
     /// now-playing clock must not start before this, or the lock screen runs ahead
     /// of a track that is still being fetched or buffered.
@@ -236,7 +239,7 @@ final class PlayerModel: ObservableObject {
     private var localRadioCursor = 0
     /// The next track's stream URL fetched while the current one is still
     /// playing, so advancing needs no ticket round trip (gapless handoff).
-    private var preloadedNext: (songId: UUID, url: URL, gainDb: Double?)?
+    private var preloadedNext: (songId: UUID, url: URL, gainDb: Double?, expiresAt: Date)?
     /// Base volume for this track after loudness normalisation; crossfade fades
     /// the player down to zero from this level.
     private var baseVolume: Float = 1
@@ -740,9 +743,14 @@ final class PlayerModel: ObservableObject {
     private func applyFollowPlayState(_ playing: Bool) {
         guard !isRadio, currentSong != nil, playing != isPlaying else { return }
         if playing {
-            activateAudioSession()
-            player.play()
             isPlaying = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.activateAudioSessionAndWait()
+                if self.isPlaying {
+                    self.player.play()
+                }
+            }
         } else {
             cancelCrossfade()
             player.pause()
@@ -1044,7 +1052,7 @@ final class PlayerModel: ObservableObject {
         // Avoid both sides of the swap: the old entry leaves the queue, so without
         // this, replacing the same slot again would bounce between the same two
         // songs. The list is capped like the request's exclusion list.
-        for id in [target.id, replacement.song.id] where !radioTailAvoid.contains(id) {
+        for id in [target.song.id, replacement.song.id] where !radioTailAvoid.contains(id) {
             radioTailAvoid.append(id)
         }
         if radioTailAvoid.count > 200 {
@@ -1100,7 +1108,7 @@ final class PlayerModel: ObservableObject {
         clock.duration = 0
         errorMessage = nil
         isPlaying = true
-        activateAudioSession()
+        await activateAudioSessionAndWait()
         updateNowPlayingInfo()
         sendPresence()
 
@@ -1151,6 +1159,9 @@ final class PlayerModel: ObservableObject {
         if isPlaying {
             fadeTask?.cancel()
             cancelCrossfade()
+            // A fade-in cancelled mid-way (or a crossfade) can leave the deck at
+            // volume 0; restore the audible level before pausing so Play resumes it.
+            player.volume = audibleBaseVolume * radioDJVolumeScale
             player.pause()
             stopRadioDJ(restoreMusic: true)
             isPlaying = false
@@ -1162,9 +1173,15 @@ final class PlayerModel: ObservableObject {
             }
         } else {
             errorMessage = nil
-            activateAudioSession()
-            player.play()
             isPlaying = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.activateAudioSessionAndWait()
+                // A pause pressed while the session activated must win.
+                if self.isPlaying {
+                    self.player.play()
+                }
+            }
             if needsNewPlayOnResume, let song = currentSong {
                 needsNewPlayOnResume = false
                 beginActivePlay(for: song, at: clock.position)
@@ -1194,7 +1211,9 @@ final class PlayerModel: ObservableObject {
             }
             resumesAfterInterruption = true
             interruptionPausedAt = Date()
+            fadeTask?.cancel()
             cancelCrossfade()
+            player.volume = audibleBaseVolume * radioDJVolumeScale
             player.pause()
             stopRadioDJ(restoreMusic: true)
             isPlaying = false
@@ -1244,7 +1263,9 @@ final class PlayerModel: ObservableObject {
 
         resumesAfterInterruption = false
         interruptionPausedAt = nil
+        fadeTask?.cancel()
         cancelCrossfade()
+        player.volume = audibleBaseVolume * radioDJVolumeScale
         player.pause()
         stopRadioDJ(restoreMusic: true)
         isPlaying = false
@@ -1272,9 +1293,15 @@ final class PlayerModel: ObservableObject {
         }
 
         errorMessage = nil
-        activateAudioSession()
-        player.play()
         isPlaying = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.activateAudioSessionAndWait()
+            if self.isPlaying {
+                self.player.volume = self.audibleBaseVolume * self.radioDJVolumeScale
+                self.player.play()
+            }
+        }
         if needsNewPlayOnResume, let song = currentSong {
             needsNewPlayOnResume = false
             beginActivePlay(for: song, at: clock.position)
@@ -1613,8 +1640,9 @@ final class PlayerModel: ObservableObject {
                 items = try await session.authorized { api, token in
                     try await api.similarSongs(
                         songId: seedSongId,
-                        count: max(1, min(50, remaining + queued.count)),
-                        token: token
+                        count: max(1, min(50, remaining)),
+                        token: token,
+                        exclude: Array(queued.suffix(200)) + avoid
                     )
                 }
             } else {
@@ -1698,19 +1726,21 @@ final class PlayerModel: ObservableObject {
         qos: .userInitiated
     )
 
-    private func activateAudioSession() {
-        // AVAudioSession.setActive talks to mediaserverd synchronously and can
-        // stall the main thread; a dedicated serial queue preserves ordering.
-        audioSessionQueue.async {
-            let audioSession = AVAudioSession.sharedInstance()
-            // The library is 48 kHz MP3; asking for the same rate avoids an extra
-            // resampling step, which is what made playback sound noisy.
-            try? audioSession.setCategory(.playback, mode: .default, options: [])
-            try? audioSession.setPreferredSampleRate(48_000)
-            try? audioSession.setActive(true)
-            // The route is often only populated once the session is active.
-            Task { @MainActor in
-                EqualizerStore.shared.refreshOutput()
+    /// AVAudioSession.setActive talks to mediaserverd synchronously, so the work
+    /// runs on a serial queue; the caller waits until the session is active
+    /// before calling play(), otherwise a stream right after an interruption or
+    /// alarm can be rejected by iOS.
+    private func activateAudioSessionAndWait() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            audioSessionQueue.async {
+                let audioSession = AVAudioSession.sharedInstance()
+                try? audioSession.setCategory(.playback, mode: .default, options: [])
+                try? audioSession.setPreferredSampleRate(48_000)
+                try? audioSession.setActive(true)
+                Task { @MainActor in
+                    EqualizerStore.shared.refreshOutput()
+                }
+                continuation.resume()
             }
         }
     }
@@ -1760,7 +1790,7 @@ final class PlayerModel: ObservableObject {
         cancelCrossfade()
 
         self.session = session
-        activateAudioSession()
+        await activateAudioSessionAndWait()
         isRadio = false
         schedulePrefetch()
         radioStation = nil
@@ -1779,7 +1809,8 @@ final class PlayerModel: ObservableObject {
         party?.playbackChanged()
 
         // A downloaded track never needs the server, so it also starts when the
-        // phone has no connection at all.
+        // phone has no connection at all. Wait for the cold-start index first.
+        await offline?.ensureLoaded()
         if let localURL = offline?.localURL(for: song.id)
             ?? PlaybackCache.shared.localURL(for: song) {
             let item = await makePlayerItem(url: localURL)
@@ -1787,7 +1818,8 @@ final class PlayerModel: ObservableObject {
                 return
             }
             player.replaceCurrentItem(with: item)
-            activateAudioSession()
+            streamRecoverySongId = nil
+            await activateAudioSessionAndWait()
             isPlaying = autoplay
             if autoplay {
                 player.play()
@@ -1813,7 +1845,9 @@ final class PlayerModel: ObservableObject {
 
         do {
             let stream: (url: URL, gainDb: Double?)
-            if let preloaded = preloadedNext, preloaded.songId == song.id {
+            if let preloaded = preloadedNext,
+               preloaded.songId == song.id,
+               preloaded.expiresAt > Date().addingTimeInterval(15) {
                 preloadedNext = nil
                 stream = (preloaded.url, preloaded.gainDb)
             } else {
@@ -1861,7 +1895,8 @@ final class PlayerModel: ObservableObject {
                 return
             }
             player.replaceCurrentItem(with: item)
-            activateAudioSession()
+            streamRecoverySongId = nil
+            await activateAudioSessionAndWait()
             // A pause pressed while the ticket was loading must win over autoplay.
             let shouldPlay = autoplay && isPlaying
             isPlaying = shouldPlay
@@ -2000,7 +2035,9 @@ final class PlayerModel: ObservableObject {
             ?? PlaybackCache.shared.localURL(for: song) {
             return (localURL, nil)
         }
-        if let preloaded = preloadedNext, preloaded.songId == song.id {
+        if let preloaded = preloadedNext,
+           preloaded.songId == song.id,
+           preloaded.expiresAt > Date().addingTimeInterval(15) {
             preloadedNext = nil
             return (preloaded.url, preloaded.gainDb)
         }
@@ -2207,7 +2244,9 @@ final class PlayerModel: ObservableObject {
             return
         }
         let nextSong = queue[nextIndex].song
-        if preloadedNext?.songId == nextSong.id { return }
+        if let preloaded = preloadedNext,
+           preloaded.songId == nextSong.id,
+           preloaded.expiresAt > Date().addingTimeInterval(15) { return }
         if offline?.localURL(for: nextSong.id) != nil
             || PlaybackCache.shared.localURL(for: nextSong) != nil {
             preloadedNext = nil
@@ -2234,7 +2273,7 @@ final class PlayerModel: ObservableObject {
                 components.queryItems = items
             }
             guard let url = components.url else { return }
-            self.preloadedNext = (nextSong.id, url, ticket.gainDb)
+            self.preloadedNext = (nextSong.id, url, ticket.gainDb, ticket.expiresAt)
         }
     }
 
@@ -2272,7 +2311,7 @@ final class PlayerModel: ObservableObject {
             } catch {
                 // A downloaded track plays without the server, so a play heard
                 // offline is kept on the phone instead of being dropped.
-                if PendingPlayStore.isConnectionFailure(error) {
+                if PendingPlayStore.isRetryableFailure(error) {
                     self.pendingPlays?.queuePlay(
                         songId: song.id,
                         sessionId: playSession,
@@ -2342,7 +2381,7 @@ final class PlayerModel: ObservableObject {
             await pendingPlays?.flush(session: session)
         } catch {
             // Keep the result so the listen still counts once the server answers.
-            if PendingPlayStore.isConnectionFailure(error) {
+            if PendingPlayStore.isRetryableFailure(error) {
                 pendingPlays?.queueResult(
                     songId: play.songId,
                     sessionId: play.sessionId,
@@ -3038,6 +3077,12 @@ final class PlayerModel: ObservableObject {
                 guard let self else {
                     return
                 }
+                // A streaming ticket expires after 30 minutes. A track resumed
+                // after a long pause fails with the old URL; fetch a fresh ticket
+                // once and continue from the same position.
+                if await self.recoverFromStreamFailure(item: item) {
+                    return
+                }
                 self.isPlaying = false
                 self.errorMessage = item.error?.localizedDescription
                     ?? "This song could not be played."
@@ -3045,6 +3090,77 @@ final class PlayerModel: ObservableObject {
                 self.sendPresence()
             }
         }
+    }
+
+    /// Returns true when a fresh ticket was requested and playback restarted.
+    private func recoverFromStreamFailure(item: AVPlayerItem) async -> Bool {
+        guard item === player.currentItem,
+              !isRadio,
+              let song = currentSong,
+              let session,
+              streamRecoverySongId != song.id,
+              offline?.localURL(for: song.id) == nil,
+              PlaybackCache.shared.localURL(for: song) == nil
+        else {
+            return false
+        }
+        let wasPlaying = isPlaying || item === player.currentItem && player.timeControlStatus != .paused
+        let current = player.currentTime().seconds
+        let resume = current.isFinite && current > 0 ? current : clock.position
+        streamRecoverySongId = song.id
+        let generation = loadGeneration
+        guard let ticket = try? await session.authorized({ api, token in
+            try await api.playbackTicket(songId: song.id, token: token)
+        }) else {
+            isPlaying = false
+            errorMessage = "Could not continue streaming this song."
+            return true
+        }
+        guard generation == loadGeneration, currentSong?.id == song.id else { return true }
+        guard
+            let baseURL = session.api?.baseURL,
+            let resolved = resolvedStreamURL(ticket.streamUrl, base: baseURL),
+            var components = URLComponents(url: resolved, resolvingAgainstBaseURL: true),
+            components.host != nil
+        else {
+            isPlaying = false
+            errorMessage = "The server returned an invalid stream address."
+            return true
+        }
+        if let token = ticket.ticket, !token.isEmpty {
+            var items = components.queryItems ?? []
+            items.removeAll { $0.name == "ticket" }
+            items.append(URLQueryItem(name: "ticket", value: token))
+            components.queryItems = items
+        }
+        guard let url = components.url else {
+            isPlaying = false
+            errorMessage = "The server returned an invalid stream address."
+            return true
+        }
+        let newItem = await makePlayerItem(url: url)
+        guard generation == loadGeneration, currentSong?.id == song.id else { return true }
+        player.replaceCurrentItem(with: newItem)
+        observeEnd(of: newItem)
+        observeStatus(of: newItem)
+        if resume > 0.5 {
+            await player.seek(to: CMTime(seconds: min(resume, clock.duration > 0 ? clock.duration : resume), preferredTimescale: 600))
+        }
+        currentGainDb = ticket.gainDb
+        baseVolume = PlaybackPreferences.volume(for: ticket.gainDb)
+        player.volume = audibleBaseVolume * radioDJVolumeScale
+        errorMessage = nil
+        if wasPlaying {
+            await activateAudioSessionAndWait()
+            player.play()
+            isPlaying = true
+            if activePlay == nil {
+                beginActivePlay(for: song, at: resume)
+            }
+        }
+        updateNowPlayingInfo()
+        sendPresence()
+        return true
     }
 
     private func observeEnd(of item: AVPlayerItem) {
@@ -3166,7 +3282,9 @@ final class PlayerModel: ObservableObject {
         }
         resumesAfterInterruption = false
         interruptionPausedAt = nil
+        fadeTask?.cancel()
         cancelCrossfade()
+        player.volume = audibleBaseVolume * radioDJVolumeScale
         player.pause()
         stopRadioDJ(restoreMusic: true)
         isPlaying = false

@@ -441,16 +441,14 @@ export function useParty({
     updateParty(null)
     setBusy(false)
 
-    // Another tab/client of this account is the host. Leaving must not delete
-    // the party the real host is running; keep it suppressed for this account
-    // on this client so restore does not attach us again on reload.
-    if (current.hostUserId === tokens.userId
-      && current.hostClientId !== getPartyClientId()) {
-      setNotice('Stopped following the party.')
-      return
-    }
-
-    setNotice(current.hostUserId === tokens.userId ? 'Party ended.' : 'You left the party.')
+    // Another tab/client of this account is the host. The DELETE still goes out:
+    // the server keeps the party when that host is alive, and ends it when the
+    // old host went stale, so a laptop left behind cannot leave a zombie party.
+    const followOnly = current.hostUserId === tokens.userId
+      && current.hostClientId !== getPartyClientId()
+    setNotice(followOnly
+      ? 'Stopped following the party.'
+      : current.hostUserId === tokens.userId ? 'Party ended.' : 'You left the party.')
     const deleting = withAccessToken((token) => leaveParty(token, current.id))
       .catch(() => undefined)
       .finally(() => {

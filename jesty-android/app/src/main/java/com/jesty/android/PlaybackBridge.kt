@@ -8,7 +8,31 @@ import java.lang.ref.WeakReference
 interface PlaybackBridgeController {
     fun skipToNext()
     fun skipToPrevious()
+    /** Returns true when the controller consumed the command (e.g. sent it to a party host). */
+    fun handleSystemPlay(): Boolean = false
+    fun handleSystemPause(): Boolean = false
+    fun handleSystemSeek(positionMs: Long): Boolean = false
 }
+
+/// Queue and player state saved when the UI process's ViewModel goes away while
+/// audio keeps playing; a fresh PlayerController restores it from the service.
+data class SavedPlaybackState(
+    val currentSong: Song?,
+    val queue: List<Song>,
+    val queueIndex: Int,
+    val originalQueue: List<Song>,
+    val shuffle: Boolean,
+    val upNextTuner: UpNextTuner,
+    val isRadio: Boolean,
+    val radioStation: RadioStation?,
+    val position: Double,
+    val duration: Double,
+    val gainDb: Double?,
+    val baseVolume: Float,
+    val radioTailMode: Boolean,
+    val localRadioQueue: List<Song>,
+    val localRadioCursor: Int,
+)
 
 /// Process-wide bridge between the MediaSession in PlaybackService and the
 /// queue-owning PlayerController. The forwarding player advertises Next/Previous
@@ -26,6 +50,18 @@ object PlaybackBridge {
     @Volatile
     var canSkipPrevious: Boolean = false
         private set
+
+    @Volatile
+    var saved: SavedPlaybackState? = null
+        private set
+
+    fun saveSnapshot(state: SavedPlaybackState) {
+        saved = state
+    }
+
+    fun clearSnapshot() {
+        saved = null
+    }
 
     fun setOnCommandsChanged(listener: (() -> Unit)?) {
         onCommandsChanged = listener
@@ -73,4 +109,8 @@ object PlaybackBridge {
             }
         }
     }
+
+    fun systemPlay(): Boolean = controller?.get()?.handleSystemPlay() ?: false
+    fun systemPause(): Boolean = controller?.get()?.handleSystemPause() ?: false
+    fun systemSeek(positionMs: Long): Boolean = controller?.get()?.handleSystemSeek(positionMs) ?: false
 }

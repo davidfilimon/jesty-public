@@ -114,7 +114,7 @@ export function useOfflineDownloads(tokens: AuthTokens | null, withAccessToken: 
           if (!response.ok) throw new Error(`Could not download “${song.title}”.`)
           const blob = await response.blob()
           if (blob.size === 0) throw new Error(`“${song.title}” came back empty.`)
-          await saveOfflineSong(song, blob, scope)
+          await saveOfflineSong(song, blob, scope, ticket.gainDb)
           saved.push(song)
         } catch (cause) {
           failure ??= controller.signal.aborted

@@ -419,6 +419,59 @@ public sealed class PartyServiceTests
         Assert.False(parties.Get(created.Id, guestId)!.HostOnlyAudio);
     }
 
+
+    [Fact]
+    public void HostSwitchingDeviceTakesOverAStalePartyInsteadOfCreatingAZombie()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+        var songId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "laptop-client");
+        parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _);
+
+        // The host stopped publishing a while ago; the phone polling as a follower
+        // must not renew the host member and keep the party alive.
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.NotNull(parties.GetCurrent(hostId, "phone-client"));
+
+        // A new device creating a party after the old host went stale takes over
+        // the same party, can publish, and can end it.
+        var takenOver = parties.Create(hostId, "david", hasAvatar: false, "phone-client");
+        Assert.Equal(created.Id, takenOver.Id);
+        Assert.Equal("phone-client", takenOver.HostClientId);
+        Assert.NotNull(parties.UpdateState(
+            created.Id,
+            hostId,
+            "phone-client",
+            new PartyPlaybackUpdate(songId, [songId], 0, null, 0, true),
+            out var error));
+        Assert.Null(error);
+        Assert.True(parties.Leave(created.Id, hostId, "phone-client"));
+        Assert.Null(parties.Get(created.Id, guestId, "guest-client"));
+    }
+
+    [Fact]
+    public void AnotherClientOfTheHostDoesNotEndAnActiveParty()
+    {
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
+        var parties = new PartyService(clock);
+        var hostId = Guid.NewGuid();
+        var guestId = Guid.NewGuid();
+
+        var created = parties.Create(hostId, "david", hasAvatar: false, "laptop-client");
+        parties.Join(created.Code, guestId, "ana", hasAvatar: false, out _);
+        clock.Advance(TimeSpan.FromSeconds(2));
+
+        // The phone leaves the party being hosted on the laptop: the laptop stays.
+        Assert.True(parties.Leave(created.Id, hostId, "phone-client"));
+        var stillLive = parties.Get(created.Id, guestId, "guest-client");
+        Assert.NotNull(stillLive);
+        Assert.Equal("laptop-client", stillLive!.HostClientId);
+    }
+
     private sealed class TestClock(DateTimeOffset start) : TimeProvider
     {
         private DateTimeOffset now = start;

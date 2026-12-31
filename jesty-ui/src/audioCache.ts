@@ -18,6 +18,28 @@ const cacheName = 'jesty-audio'
 const maxEntries = audioPrefetchAhead + audioPrefetchBehind + 1
 
 const memory = new Map<string, string>()
+// Loudness gain travels with the cached audio: the player would otherwise start
+// every prefetched track at 0 dB while the first one played normalised.
+const gains = new Map<string, number | null>()
+const gainsStorageKey = 'jesty-audio-gains'
+
+function readStoredGains(): Record<string, number | null> {
+  try {
+    return JSON.parse(window.localStorage.getItem(gainsStorageKey) ?? '{}') as Record<string, number | null>
+  } catch {
+    return {}
+  }
+}
+
+function writeStoredGain(songId: string, gainDb: number | null): void {
+  try {
+    const stored = readStoredGains()
+    stored[songId] = gainDb
+    window.localStorage.setItem(gainsStorageKey, JSON.stringify(stored))
+  } catch {
+    // Storage can be unavailable; the in-memory map still serves this session.
+  }
+}
 const pending = new Map<string, Promise<string | null>>()
 const storing = new Set<string>()
 const order: string[] = []
@@ -77,6 +99,7 @@ function remember(songId: string, url: string) {
 
     const stale = memory.get(oldest)
     memory.delete(oldest)
+    gains.delete(oldest)
     if (stale) {
       URL.revokeObjectURL(stale)
     }
@@ -134,6 +157,23 @@ export function getCachedAudioUrl(songId: string): string | null {
   return memory.get(songId) ?? null
 }
 
+/** The ReplayGain value that came with the cached audio, if it was known. */
+export function getCachedAudioGain(songId: string): number | null {
+  if (gains.has(songId)) return gains.get(songId) ?? null
+  const stored = readStoredGains()[songId]
+  if (typeof stored === 'number' && Number.isFinite(stored)) {
+    gains.set(songId, stored)
+    return stored
+  }
+  return null
+}
+
+export function setCachedAudioGain(songId: string, gainDb: number | null | undefined): void {
+  const value = typeof gainDb === 'number' && Number.isFinite(gainDb) ? gainDb : null
+  gains.set(songId, value)
+  writeStoredGain(songId, value)
+}
+
 /** Whether a cached blob URL is still alive in memory. */
 export function isCachedAudioUrl(url: string): boolean {
   for (const cached of memory.values()) {
@@ -178,6 +218,7 @@ export async function storeCachedAudio(
   songId: string,
   blob: Blob,
   expectedEpoch?: number,
+  gainDb?: number | null,
 ): Promise<void> {
   if (blob.size === 0) {
     return
@@ -194,6 +235,9 @@ export async function storeCachedAudio(
   storing.add(songId)
   try {
     remember(songId, URL.createObjectURL(blob))
+    if (gainDb !== undefined) {
+      setCachedAudioGain(songId, gainDb)
+    }
     await writeImageToDisk(cacheName, diskKey(songId), blob)
     if (epoch !== cacheEpoch) return
     await pruneDisk()
@@ -208,6 +252,12 @@ export function clearAudioCache(): void {
     URL.revokeObjectURL(url)
   }
   memory.clear()
+  gains.clear()
+  try {
+    window.localStorage.removeItem(gainsStorageKey)
+  } catch {
+    // Ignore unavailable storage.
+  }
   order.length = 0
   pending.clear()
   storing.clear()

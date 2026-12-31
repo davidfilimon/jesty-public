@@ -969,6 +969,13 @@ export function sendPresence(
   )
 }
 
+export function clearPresence(accessToken: string, clientId: string): Promise<void> {
+  return request(
+    `/api/presence?clientId=${encodeURIComponent(clientId)}`,
+    { ...authorizedRequest(accessToken), method: 'DELETE' },
+  )
+}
+
 export interface DeviceInfo {
   clientId: string
   name: string | null
@@ -1171,8 +1178,18 @@ export async function getMessagePlaylistCover(
 
 // MARK: - Listening parties
 
+function partyAuthorizedRequest(accessToken: string, method?: 'DELETE'): RequestInit {
+  return {
+    ...(method ? { method } : {}),
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'X-Jesty-Party-Client': getPartyClientId(),
+    },
+  }
+}
+
 export function getCurrentParty(accessToken: string): Promise<PartyState | null> {
-  return request('/api/parties/current', authorizedRequest(accessToken))
+  return request('/api/parties/current', partyAuthorizedRequest(accessToken))
 }
 
 function partyRequest(
@@ -1198,7 +1215,14 @@ export function createParty(accessToken: string): Promise<PartyState> {
 export function joinParty(accessToken: string, code: string): Promise<PartyState> {
   return request(
     '/api/parties/join',
-    jsonRequest('POST', { code }, accessToken),
+    {
+      ...jsonRequest('POST', { code }, accessToken),
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        'X-Jesty-Party-Client': getPartyClientId(),
+      },
+    },
     'Could not join that party.',
   )
 }
@@ -1206,15 +1230,15 @@ export function joinParty(accessToken: string, code: string): Promise<PartyState
 export function getParty(accessToken: string, partyId: string): Promise<PartyState> {
   return request(
     `/api/parties/${encodeURIComponent(partyId)}`,
-    authorizedRequest(accessToken),
+    partyAuthorizedRequest(accessToken),
   )
 }
 
 export function leaveParty(accessToken: string, partyId: string): Promise<void> {
-  return request(`/api/parties/${encodeURIComponent(partyId)}`, {
-    ...authorizedRequest(accessToken),
-    method: 'DELETE',
-  })
+  return request(
+    `/api/parties/${encodeURIComponent(partyId)}`,
+    partyAuthorizedRequest(accessToken, 'DELETE'),
+  )
 }
 
 export function updatePartyPlayback(

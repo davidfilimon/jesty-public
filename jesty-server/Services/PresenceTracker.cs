@@ -179,6 +179,18 @@ public sealed class PresenceTracker(TimeProvider clock)
     /// account that was deleted, and removes it from the published snapshot so
     /// other listeners stop seeing it immediately.
     /// </summary>
+    /// <summary>Drops one client right away, used when a client signs out.</summary>
+    public void RemoveClient(Guid userId, string? clientId)
+    {
+        var normalizedClientId = NormalizeClientId(clientId);
+        sessions.TryRemove(Key(userId, normalizedClientId), out _);
+        if (activeClients.TryGetValue(userId, out var active)
+            && string.Equals(active.ClientId, normalizedClientId, StringComparison.Ordinal))
+        {
+            activeClients.TryRemove(userId, out _);
+        }
+    }
+
     public void Remove(Guid userId)
     {
         var prefix = $"{userId:N}|";

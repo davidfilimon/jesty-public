@@ -418,7 +418,7 @@ beforeEach(() => {
   })
   vi.mocked(getPlaybackTicket).mockResolvedValue({
     streamUrl: '/api/songs/song-1/stream',
-    expiresAt: '2026-12-02T15:00:00Z',
+    expiresAt: '2099-12-02T15:00:00Z',
   })
 })
 
@@ -722,7 +722,7 @@ describe('Jesty UI', () => {
     vi.mocked(getSongs).mockResolvedValue(songs)
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
       ticket: 'ticket-123',
     })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -2824,7 +2824,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
@@ -3126,8 +3126,8 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylists).mockResolvedValue([playlist])
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket)
-      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-1/stream', expiresAt: '2026-12-02T15:00:00Z' })
-      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-2/stream', expiresAt: '2026-12-02T15:00:00Z' })
+      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-1/stream', expiresAt: '2099-12-02T15:00:00Z' })
+      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-2/stream', expiresAt: '2099-12-02T15:00:00Z' })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
     openLibrary()
@@ -3159,7 +3159,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
@@ -3207,7 +3207,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     })
     vi.mocked(addSongToPlaylist).mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -3243,7 +3243,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylists).mockResolvedValue([playlist])
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     })
     vi.mocked(addSongToPlaylist).mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -3586,7 +3586,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
@@ -4624,7 +4624,7 @@ describe('Jesty UI', () => {
     vi.mocked(getLikedSongs).mockResolvedValue(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     const signals: AbortSignal[] = []
@@ -5726,7 +5726,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5779,7 +5779,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5821,7 +5821,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5867,7 +5867,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5905,7 +5905,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})

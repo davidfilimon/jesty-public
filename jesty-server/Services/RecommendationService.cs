@@ -1253,7 +1253,8 @@ public sealed class RecommendationService(
         Guid userId,
         Guid seedSongId,
         int count,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<Guid>? exclude = null)
     {
         var songs = await database.Songs.AsNoTracking().ToListAsync(cancellationToken);
         var songsById = songs.ToDictionary(song => song.Id);
@@ -1294,8 +1295,9 @@ public sealed class RecommendationService(
                 feature.MfccMean,
                 feature.MfccStd))
             .ToDictionaryAsync(feature => feature.SongId, cancellationToken);
+        var excluded = exclude is null ? null : exclude.ToHashSet();
         var recommendationSongs = songs
-            .Where(song => !Hidden(song))
+            .Where(song => !Hidden(song) && (excluded is null || !excluded.Contains(song.Id)))
             .Select(song => new RecommendationSong(
                 song.Id,
                 song.Title,

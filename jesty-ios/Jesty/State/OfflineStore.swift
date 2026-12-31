@@ -194,6 +194,12 @@ final class OfflineStore: ObservableObject {
         })
     }
 
+    /// Waits for the on-disk index before a cold-start lookup. Playing a
+    /// downloaded track right after launch must not see an empty file map.
+    func ensureLoaded() async {
+        await loadTask?.value
+    }
+
     func isDownloaded(_ playlistId: UUID) -> Bool {
         playlists.contains { $0.id == playlistId }
     }

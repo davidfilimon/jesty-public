@@ -41,6 +41,8 @@ interface OfflineDocument {
 }
 
 const memoryUrls = new Map<string, string>()
+const offlineGains = new Map<string, number | null>()
+const offlineGainsStorageKey = 'jesty-offline-gains'
 let offlineAccountId: string | null = readStoredAccountId()
 
 /** Explicit account/server scope for a download or its rollback. */
@@ -364,7 +366,11 @@ export async function saveOfflineSong(
   song: Song,
   blob: Blob,
   scope?: OfflineScope,
+  gainDb?: number | null,
 ): Promise<void> {
+  if (gainDb !== undefined) {
+    rememberOfflineGain(audioKey(song.id, scope?.account, scope?.server), gainDb)
+  }
   if (usesDiskStorage()) {
     const name = fileNameFor(song)
     const response = await fetch(
@@ -391,6 +397,35 @@ export async function saveOfflineSong(
   const existing = memoryUrls.get(cacheKey)
   if (existing) URL.revokeObjectURL(existing)
   memoryUrls.set(cacheKey, URL.createObjectURL(blob))
+}
+
+function rememberOfflineGain(key: string, gainDb: number | null): void {
+  const value = typeof gainDb === 'number' && Number.isFinite(gainDb) ? gainDb : null
+  offlineGains.set(key, value)
+  try {
+    const stored = JSON.parse(localStorage.getItem(offlineGainsStorageKey) ?? '{}') as Record<string, number | null>
+    stored[key] = value
+    localStorage.setItem(offlineGainsStorageKey, JSON.stringify(stored))
+  } catch {
+    // Storage can be refused; the in-memory map still covers this session.
+  }
+}
+
+/** The ReplayGain value stored with a downloaded track, if it was known. */
+export function offlineSongGain(songId: string, scope?: OfflineScope): number | null {
+  const key = audioKey(songId, scope?.account, scope?.server)
+  if (offlineGains.has(key)) return offlineGains.get(key) ?? null
+  try {
+    const stored = JSON.parse(localStorage.getItem(offlineGainsStorageKey) ?? '{}') as Record<string, number | null>
+    const value = stored[key]
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      offlineGains.set(key, value)
+      return value
+    }
+  } catch {
+    // Ignore unavailable storage.
+  }
+  return null
 }
 
 /** A playable URL for a downloaded track, or null when it is not on this device. */
@@ -421,6 +456,7 @@ export async function offlineSongUrl(songId: string): Promise<string | null> {
 
 export async function deleteOfflineSong(songId: string, scope?: OfflineScope): Promise<void> {
   const cacheKey = audioKey(songId, scope?.account, scope?.server)
+  offlineGains.delete(cacheKey)
   const cached = memoryUrls.get(cacheKey)
   if (cached) {
     URL.revokeObjectURL(cached)

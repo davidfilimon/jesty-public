@@ -1,5 +1,7 @@
 export interface ActiveDjPlayback {
   stop: () => void
+  /** Follows the player volume slider / mute while the host is speaking. */
+  setVolume: (volume: number) => void
 }
 
 export interface PlayRadioDjOptions {
@@ -102,6 +104,16 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
   const element = new Audio(options.blobUrl)
   element.volume = safeVolume
   audio = element
+  const setVolume = (volume: number) => {
+    const next = Math.min(1, Math.max(0, volume))
+    if (audio) {
+      try {
+        audio.volume = next
+      } catch {
+        // The element may already be detached during cleanup.
+      }
+    }
+  }
   const startAt = Math.max(0, options.startAtSeconds ?? 0)
 
   const startVoiceFadeIn = () => {
@@ -245,7 +257,7 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
         // Defer so the caller can finish assigning its playback handle before
         // onDone runs; the guest joined after the host's clip already ended.
         void Promise.resolve().then(finish)
-        return { stop }
+        return { stop, setVolume }
       }
       applyStart()
     }
@@ -268,5 +280,5 @@ export function playRadioDjClip(options: PlayRadioDjOptions): ActiveDjPlayback {
     beginPlayback()
   }
 
-  return { stop }
+  return { stop, setVolume }
 }

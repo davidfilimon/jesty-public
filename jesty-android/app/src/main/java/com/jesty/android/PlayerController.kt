@@ -1,7 +1,11 @@
 package com.jesty.android
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.compose.runtime.getValue
@@ -124,6 +128,17 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
     private var crossfadeJob: Job? = null
     private var crossfadeState: CrossfadeState? = null
     private var pendingHandoff: PendingHandoff? = null
+    private var noisyReceiverRegistered = false
+    private var streamRetrySongId: String? = null
+    // Unplugging headphones/Bluetooth during a crossfade or Radio DJ clip must
+    // pause both decks, not only the primary ExoPlayer.
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                handleAudioInterruption()
+            }
+        }
+    }
     // A queue owned by the radio keeps RADIO_TAIL tracks queued after the one
     // playing. Playlists and albums keep their own length until they end.
     private var radioTailMode = false
@@ -196,6 +211,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
+            if (playing) streamRetrySongId = null
             if (crossfadeState == null && pendingHandoff == null) {
                 isPlaying = playing
             }
@@ -223,6 +239,54 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             }
             error = playerError.message ?: "Could not play this song."
             isPlaying = false
+            val song = currentSong
+            // A streaming ticket expires after 30 minutes: a track resumed after a
+            // long pause or a long mix fails with the old URL. Fetch a fresh ticket
+            // once and continue from the same position instead of stopping.
+            if (!isRadio && song != null && streamRetrySongId != song.id) {
+                streamRetrySongId = song.id
+                val resumeMs = try {
+                    controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                } catch (_: Exception) {
+                    0L
+                }
+                val generation = playGeneration
+                scope.launch {
+                    val ticket = try {
+                        vm.playbackTicket(song.id)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (ticket == null) {
+                        if (generation == playGeneration && currentSong?.id == song.id) {
+                            error = "Could not play this song."
+                        }
+                        return@launch
+                    }
+                    if (generation != playGeneration || currentSong?.id != song.id) return@launch
+                    error = null
+                    lastGainDb = ticket.gainDb
+                    baseVolume = gainToVolume(lastGainDb)
+                    val item = songMediaItem(song, vm.streamUrl(ticket, song.id), ticket)
+                    withPlayer { player ->
+                        player.setMediaItem(item, resumeMs)
+                        player.volume = audible(baseVolume * djDuckFactor)
+                        player.prepare()
+                        player.play()
+                    }
+                }
+            }
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(suppressionReason: Int) {
+            // A call or another app took audio focus. ExoPlayer pauses the main
+            // deck itself, but the crossfade / handoff / Radio DJ decks are
+            // separate players and must pause too.
+            if (suppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                if (crossfadeState != null || pendingHandoff != null || radioDjSpeaking || djPlayer != null) {
+                    handleAudioInterruption()
+                }
+            }
         }
     }
 
@@ -242,10 +306,23 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                 val queued = pendingActions.toList()
                 pendingActions.clear()
                 queued.forEach { action -> action(connected) }
+                restorePlaybackSnapshot(connected)
             } catch (_: Exception) {
                 error = "Could not connect to the audio service."
             }
         }, ContextCompat.getMainExecutor(appContext))
+        try {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            ContextCompat.registerReceiver(
+                appContext,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        } catch (_: Exception) {
+            // The primary ExoPlayer still pauses on its own becoming-noisy listener.
+        }
 
         scope.launch {
             while (isActive) {
@@ -1060,6 +1137,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             context = appContext,
             audioAttributes = attributes,
             handleAudioFocus = false,
+            handleAudioBecomingNoisy = true,
         )
         crossfadePlayer = player
         return player
@@ -1158,6 +1236,16 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         }
     }
 
+    private fun ticketExpired(ticket: PlaybackTicket?): Boolean {
+        val raw = ticket?.expiresAt?.takeIf { it.isNotBlank() } ?: return false
+        return try {
+            java.time.OffsetDateTime.parse(raw).toInstant()
+                .isBefore(java.time.Instant.now().plusSeconds(15))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun maybeStartCrossfade(remaining: Double) {
         if (crossfadeState != null || crossfadeJob != null || pendingHandoff != null) return
         if (isRadio || vm.party.isFollowing) return
@@ -1166,6 +1254,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         val nextSong = queue[nextIndex]
         val prepared = preparedNext
         if (prepared == null || prepared.songId != nextSong.id) return
+        if (ticketExpired(prepared.ticket)) {
+            // The cached ticket is past its expiry; fetch a fresh one instead of
+            // starting the incoming deck on a dead URL.
+            preparedNext = null
+            prefetchNextForCrossfade()
+            return
+        }
         val currentLevel = (controller?.volume ?: baseVolume) / djDuckFactor.coerceAtLeast(0.01f)
         val oldVolume = currentLevel.coerceAtLeast(0.0001f)
         val targetVolume = gainToVolume(prepared.gainDb)
@@ -1474,7 +1569,10 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         manual: Boolean = true,
     ) {
         val prepared = preparedNext?.takeIf {
-            it.songId == song.id && startPositionSeconds == null && pendingTransferSeek == null
+            it.songId == song.id
+                && startPositionSeconds == null
+                && pendingTransferSeek == null
+                && !ticketExpired(it.ticket)
         }
         stopRadioDj(restoreDurationMs = 250)
         if (preparedDj?.forSongId != song.id) {
@@ -1803,7 +1901,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             var started = false
             try {
                 val fetched = if (tuner == UpNextTuner.Similar && seed != null) {
-                    vm.fetchSimilarSongs(seed, 20).map { it.song }
+                    vm.fetchSimilarSongs(seed, 20, exclude).map { it.song }
                 } else {
                     vm.fetchRecommendations(exclude, seed, needed, filters).map { it.song }
                 }
@@ -1828,6 +1926,9 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
                     withPlayer { player -> player.pause() }
                 }
             } catch (_: Exception) {
+                // A newer play/skip may have replaced the queue while the request
+                // was failing; never append this stale chunk to the new queue.
+                if (generation != playGeneration) return@launch
                 if (local.isNotEmpty()) {
                     val start = queue.size
                     queue = queue + local
@@ -1877,7 +1978,7 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         scope.launch {
             try {
                 val fetched = if (tuner == UpNextTuner.Similar && seed != null) {
-                    vm.fetchSimilarSongs(seed, 20).map { it.song }
+                    vm.fetchSimilarSongs(seed, 20, exclude).map { it.song }
                 } else {
                     vm.fetchRecommendations(exclude, seed, serverNeeded, filters).map { it.song }
                 }
@@ -2005,7 +2106,12 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             queue = if (current != null) listOf(current) + rest else rest
             queueIndex = if (current != null) 0 else queueIndex
         } else {
-            val restored = if (originalQueue.isNotEmpty()) originalQueue else queue
+            val base = if (originalQueue.isNotEmpty()) originalQueue else queue
+            // Songs added while shuffled (play next / add to queue) are not in the
+            // original snapshot; keep them instead of dropping them on unshuffle.
+            val known = base.mapTo(HashSet()) { it.id }
+            val added = queue.filter { it.id != current?.id && it.id !in known }
+            val restored = base + added
             queue = restored
             queueIndex = current?.let { song -> restored.indexOfFirst { it.id == song.id } }
                 ?.takeIf { it >= 0 } ?: queueIndex
@@ -2019,9 +2125,13 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             vm.party.sendCommand(action = "queueNext", songId = song.id)
             return
         }
+        val currentId = currentSong?.id
         val updated = queue.toMutableList()
-        updated.removeAll { it.id == song.id }
-        val currentIndex = updated.indexOfFirst { it.id == currentSong?.id }.coerceAtLeast(0)
+        // Adding the playing track again must not remove the row that is playing.
+        if (song.id != currentId) {
+            updated.removeAll { it.id == song.id }
+        }
+        val currentIndex = updated.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
         updated.add(min(currentIndex + 1, updated.size), song)
         cancelCrossfadeIfActive()
         queue = updated
@@ -2036,8 +2146,8 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
             vm.party.sendCommand(action = "queueEnd", songId = song.id)
             return
         }
-        val updated = queue.filter { it.id != song.id } + song
         val currentId = currentSong?.id
+        val updated = queue.filter { it.id == currentId || it.id != song.id } + song
         cancelCrossfadeIfActive()
         queue = updated
         queueIndex = updated.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
@@ -2157,7 +2267,155 @@ class PlayerController(private val vm: JestyViewModel, context: Context) : Playb
         syncMediaSession()
     }
 
+    private fun restorePlaybackSnapshot(connected: Player) {
+        val saved = PlaybackBridge.saved ?: return
+        if (connected.currentMediaItem == null) {
+            PlaybackBridge.clearSnapshot()
+            return
+        }
+        currentSong = saved.currentSong
+        queue = saved.queue
+        queueIndex = saved.queueIndex
+        originalQueue = saved.originalQueue
+        shuffle = saved.shuffle
+        upNextTuner = saved.upNextTuner
+        isRadio = saved.isRadio
+        radioStation = saved.radioStation
+        radioTailMode = saved.radioTailMode
+        localRadioQueue = saved.localRadioQueue
+        localRadioCursor = saved.localRadioCursor
+        position = saved.position
+        duration = saved.duration
+        lastGainDb = saved.gainDb
+        baseVolume = saved.baseVolume
+        isPlaying = connected.isPlaying
+        isBuffering = connected.playbackState == Player.STATE_BUFFERING
+        val currentPosition = try { connected.currentPosition } catch (_: Exception) { -1L }
+        if (currentPosition >= 0) position = currentPosition / 1000.0
+        syncMediaSession()
+        if (!isRadio && currentSong != null) {
+            prefetchNextForCrossfade()
+            ensureRadioTail()
+        }
+        vm.onPlaybackChanged()
+    }
+
+    /// Pauses every deck the controller owns: the primary ExoPlayer in the
+    /// service plus the crossfade / handoff / Radio DJ players. Used for calls,
+    /// audio-focus loss and unplugged headphones.
+    private fun handleAudioInterruption() {
+        if (crossfadeState != null) {
+            settleCrossfade(keepPlaying = false)
+        }
+        pendingHandoff?.let { handoff ->
+            try {
+                handoff.secondary.pause()
+            } catch (_: Exception) {
+                // The secondary deck may already be released.
+            }
+            completeHandoff()
+        }
+        if (radioDjSpeaking || djPlayer != null || djStartJob != null) {
+            stopRadioDj(restoreDurationMs = null, applyVolume = true)
+        }
+        withPlayer { player ->
+            try {
+                if (player.playWhenReady || player.isPlaying) player.pause()
+            } catch (_: Exception) {
+                // The service may be disconnecting.
+            }
+        }
+        isPlaying = false
+        vm.onPlaybackChanged()
+    }
+
+    override fun handleSystemPlay(): Boolean {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "play")
+            return true
+        }
+        if (crossfadeState != null) settleCrossfade(keepPlaying = true)
+        pendingHandoff?.let { completeHandoff() }
+        return false
+    }
+
+    override fun handleSystemPause(): Boolean {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "pause")
+            return true
+        }
+        stopRadioDj(restoreDurationMs = 400)
+        if (crossfadeState != null) settleCrossfade(keepPlaying = false)
+        pendingHandoff?.let { handoff ->
+            try {
+                handoff.secondary.pause()
+            } catch (_: Exception) {
+                // Already released.
+            }
+            completeHandoff()
+        }
+        return false
+    }
+
+    override fun handleSystemSeek(positionMs: Long): Boolean {
+        if (vm.party.isFollowing && !applyingPartyCommand) {
+            vm.party.sendCommand(action = "seek", positionSeconds = positionMs / 1000.0)
+            return true
+        }
+        if (crossfadeState != null) settleCrossfade(keepPlaying = isPlaying)
+        pendingHandoff?.let { handoff ->
+            try {
+                handoff.secondary.pause()
+            } catch (_: Exception) {
+                // Already released.
+            }
+            completeHandoff()
+        }
+        position = positionMs / 1000.0
+        lastPosition = positionMs / 1000.0
+        vm.onPlaybackChanged()
+        return false
+    }
+
     fun release() {
+        val connectedPlaying = try {
+            controller?.let { it.isPlaying || it.playWhenReady } ?: false
+        } catch (_: Exception) {
+            false
+        }
+        val continuesPlaying = isPlaying || connectedPlaying || crossfadeState != null || pendingHandoff != null
+        if (continuesPlaying) {
+            if (crossfadeState != null) settleCrossfade(keepPlaying = true)
+            PlaybackBridge.saveSnapshot(
+                SavedPlaybackState(
+                    currentSong = currentSong,
+                    queue = queue,
+                    queueIndex = queueIndex,
+                    originalQueue = originalQueue,
+                    shuffle = shuffle,
+                    upNextTuner = upNextTuner,
+                    isRadio = isRadio,
+                    radioStation = radioStation,
+                    position = position,
+                    duration = duration,
+                    gainDb = lastGainDb,
+                    baseVolume = baseVolume,
+                    radioTailMode = radioTailMode,
+                    localRadioQueue = localRadioQueue,
+                    localRadioCursor = localRadioCursor,
+                )
+            )
+        } else {
+            PlaybackBridge.clearSnapshot()
+        }
+        if (noisyReceiverRegistered) {
+            try {
+                appContext.unregisterReceiver(noisyReceiver)
+            } catch (_: Exception) {
+                // Already unregistered.
+            }
+            noisyReceiverRegistered = false
+        }
         PlaybackBridge.detach(this)
         djSettleJob?.cancel()
         djSettleJob = null

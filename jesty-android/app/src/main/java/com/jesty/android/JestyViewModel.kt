@@ -16,6 +16,7 @@ import coil.ImageLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -446,10 +447,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     val refreshToken = latest.refreshToken.takeIf { it.isNotBlank() }
                         ?: throw ApiException(401, "Sign in again.")
                     val refreshed = try {
-                        val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
-                        JestyJson.decodeFromString<AuthTokens>(
-                            api.raw("POST", "/api/auth/refresh", body = body)
-                        )
+                        // The server rotates the refresh token as soon as it answers;
+                        // a cancelled screen/tab must not drop the new pair and leave
+                        // the next request signing the user out.
+                        withContext(NonCancellable) {
+                            val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
+                            JestyJson.decodeFromString<AuthTokens>(
+                                api.raw("POST", "/api/auth/refresh", body = body)
+                            )
+                        }
                     } catch (refreshError: ApiException) {
                         // Only drop the session if it is still the one whose refresh
                         // token the server rejected; a sign-out or a new sign-in that
@@ -484,190 +490,12 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun expireSession() {
         if (tokens == null) return
-        updateTokens(null)
-        viewModelScope.launch {
-            stopBackgroundLoops()
-            party.reset()
-            player.stop()
-            offline.deactivate()
-            pendingPlays.deactivate()
-            songs = emptyList()
-            libraryMeta = null
-            likedIds = emptySet()
-            ratings = emptyMap()
-            playlists = emptyList()
-            smartPlaylists = emptyList()
-            tasteProfile = null
-            tasteBusy = false
-            tasteError = null
-            home = null
-            homeError = null
-            libraryError = null
-            actionError = null
-            actionNotice = null
-            friends = emptyList()
-            messageThreads = emptyList()
-            unreadMessages = 0
-            sharedPlaylists = emptyList()
-            releases = emptyList()
-            releasesSeenDate = null
-            devices = null
-            sessions = emptyList()
-            accountProfile = null
-            lyricsCache.clear()
-            clearImageCaches()
-        }
-    }
-
-    suspend fun <T> withApi(block: suspend (ApiClient, String) -> T): T =
-        authorized { token -> block(api, token) }
-
-    private fun activateOffline() {
-        val current = tokens ?: return
-        offline.activate(current.userId, serverUrl)
-        pendingPlays.activate(current.userId, serverUrl)
-    }
-
-    private fun startBackgroundLoops() {
-        presenceJob?.cancel()
-        devicesJob?.cancel()
-        messagesJob?.cancel()
-        presenceJob = viewModelScope.launch {
-            while (isActive) {
-                sendPresenceNow()
-                flushPendingPlays()
-                delay(20_000)
-            }
-        }
-        devicesJob = viewModelScope.launch {
-            while (isActive) {
-                pollDevices()
-                delay(5_000)
-            }
-        }
-        // The unread badge belongs to the whole app, not only the Friends tab.
-        messagesJob = viewModelScope.launch {
-            while (isActive) {
-                loadMessageThreadsSuspend()
-                delay(15_000)
-            }
-        }
-    }
-
-    private fun stopBackgroundLoops() {
-        presenceJob?.cancel()
-        devicesJob?.cancel()
-        messagesJob?.cancel()
-        presenceJob = null
-        devicesJob = null
-        messagesJob = null
-    }
-
-    fun login(username: String, password: String) {
-        viewModelScope.launch {
-            signingIn = true
-            authError = null
-            try {
-                val body = buildJsonObject {
-                    put("username", username.trim())
-                    put("password", password)
-                    put("clientId", clientId())
-                    put("deviceName", deviceName())
-                }.toString()
-                val result = JestyJson.decodeFromString<AuthTokens>(
-                    api.raw("POST", "/api/auth/login", body = body)
-                )
-                updateTokens(result)
-                activateOffline()
-                startBackgroundLoops()
-                loadAll()
-            } catch (error: Exception) {
-                authError = if (error is ApiException && error.status == 401) {
-                    "Invalid username or password."
-                } else {
-                    friendlyError(error)
-                }
-            } finally {
-                signingIn = false
-            }
-        }
-    }
-
-    fun register(username: String, email: String, password: String, inviteCode: String) {
-        viewModelScope.launch {
-            signingIn = true
-            authError = null
-            try {
-                val body = buildJsonObject {
-                    put("username", username.trim())
-                    if (email.isNotBlank()) put("email", email.trim())
-                    put("password", password)
-                    if (inviteCode.isNotBlank()) put("inviteCode", inviteCode.trim())
-                    put("clientId", clientId())
-                    put("deviceName", deviceName())
-                }.toString()
-                val result = JestyJson.decodeFromString<AuthTokens>(
-                    api.raw("POST", "/api/auth/register", body = body)
-                )
-                updateTokens(result)
-                activateOffline()
-                startBackgroundLoops()
-                loadAll()
-            } catch (error: Exception) {
-                authError = if (error is ApiException && error.status == 409) {
-                    "That username or email is already registered."
-                } else {
-                    friendlyError(error)
-                }
-            } finally {
-                signingIn = false
-            }
-        }
-    }
-
-    fun signOut() {
-        val current = tokens
-        // Clear the local session immediately; revoking the refresh token is best
-        // effort and must never hold the user on a spinner while offline.
         stopBackgroundLoops()
         party.reset()
         player.stop()
+        // Same full reset as signing out, so an expired admin session does not
+        // leave admin state behind for the next account that signs in.
         clearLocalSession(removeDownloads = false)
-        if (current != null) {
-            viewModelScope.launch {
-                try {
-                    withTimeoutOrNull(2_000) {
-                        val body = buildJsonObject { put("refreshToken", current.refreshToken) }.toString()
-                        api.send("POST", "/api/auth/logout", body = body)
-                    }
-                } catch (_: Exception) {
-                    // Signing out locally must succeed even if the server is unreachable.
-                }
-            }
-        }
-    }
-
-    fun clearAccountDeleteError() {
-        accountDeleteError = null
-    }
-
-    fun deleteAccount() {
-        if (accountDeleteBusy) return
-        viewModelScope.launch {
-            accountDeleteBusy = true
-            accountDeleteError = null
-            try {
-                authorized { token -> api.send("DELETE", "/api/account", token) }
-                stopBackgroundLoops()
-                party.reset()
-                player.stop()
-                clearLocalSession(removeDownloads = true)
-            } catch (error: Exception) {
-                accountDeleteError = friendlyError(error)
-            } finally {
-                accountDeleteBusy = false
-            }
-        }
     }
 
     private fun clearLocalSession(removeDownloads: Boolean) {
@@ -2032,8 +1860,19 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun fetchSimilarSongs(songId: String, count: Int = 20): List<Recommendation> =
-        authorized { token -> api.get<List<Recommendation>>("/api/songs/$songId/similar?count=$count", token) }
+    suspend fun fetchSimilarSongs(
+        songId: String,
+        count: Int = 20,
+        exclude: List<String> = emptyList(),
+    ): List<Recommendation> {
+        val excluded = exclude.takeLast(200).joinToString(",")
+        val path = if (excluded.isEmpty()) {
+            "/api/songs/$songId/similar?count=$count"
+        } else {
+            "/api/songs/$songId/similar?count=$count&exclude=$excluded"
+        }
+        return authorized { token -> api.get<List<Recommendation>>(path, token) }
+    }
 
     suspend fun fetchPublicProfile(userId: String): PublicUserProfile =
         authorized { token -> api.get<PublicUserProfile>("/api/users/$userId/profile", token) }

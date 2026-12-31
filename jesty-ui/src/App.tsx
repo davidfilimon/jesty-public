@@ -26,6 +26,7 @@ import {
   getRadioRecommendations,
   getSharedPlaylists,
   getLikedSongs,
+  clearPresence,
   getLibraryMeta,
   getLibraryStatus,
   getLibraryRoot,
@@ -155,6 +156,7 @@ import {
   audioPrefetchAhead,
   audioPrefetchBehind,
   clearAudioCache,
+  getCachedAudioGain,
   getCachedAudioUrl,
   isCachedAudioUrl,
   loadCachedAudioUrl,
@@ -183,6 +185,7 @@ import {
   isSongDownloaded,
   offlineDownloadsSupported,
   offlinePlaylistDetails,
+  offlineSongGain,
   offlineSongUrl,
   removeOfflinePlaylist,
   setOfflineAccount,
@@ -1494,6 +1497,14 @@ interface PreparedCrossfadeTrack {
   index: number
   url: string
   gainDb: number | null
+  /** When the streaming ticket behind `url` stops working; absent for blobs. */
+  expiresAt?: string
+}
+
+function preparedTrackExpired(track: PreparedCrossfadeTrack): boolean {
+  if (!track.expiresAt) return false
+  const expiresAt = Date.parse(track.expiresAt)
+  return Number.isNaN(expiresAt) || expiresAt <= Date.now() + 15_000
 }
 
 interface VolumeFadeStep {
@@ -1502,6 +1513,8 @@ interface VolumeFadeStep {
   to: number
   /** Crossfade decks use an equal-power pair so the middle does not dip. */
   curve?: 'linear' | 'cosine' | 'sine'
+  /** The incoming crossfade deck keeps its target even when muted to 0. */
+  incoming?: boolean
 }
 
 interface VolumeFade {
@@ -2022,6 +2035,9 @@ function LibraryScreen({
   const playbackUrlRef = useRef(playbackUrl)
   const audioNeedsRecoveryRef = useRef(false)
   const audioRecoveryRef = useRef<Promise<void> | null>(null)
+  // The song whose stream already failed once; a second failure shows the
+  // notice instead of re-fetching a ticket in a loop.
+  const audioRecoveryAttemptRef = useRef<string | null>(null)
   const hiddenAtRef = useRef<number | null>(null)
   const audioPausedOnHideRef = useRef(false)
   const resumePlaybackRef = useRef<() => void>(() => {})
@@ -2716,7 +2732,8 @@ function LibraryScreen({
           : targetVolumeRef.current
       }
       playGuardUntilRef.current = 0
-      await audio.play().catch(() => undefined)
+      const played = await audio.play().then(() => true).catch(() => false)
+      if (played) audioRecoveryAttemptRef.current = null
     })()
     audioRecoveryRef.current = run
     try {
@@ -2842,7 +2859,7 @@ function LibraryScreen({
     if (!fade) return false
     let matched = false
     for (const step of fade.steps) {
-      if (step.audio === audio && step.to > 0) {
+      if (step.audio === audio && (step.incoming || step.to > 0)) {
         step.to = target
         matched = true
       }
@@ -2863,7 +2880,7 @@ function LibraryScreen({
       // A linear ramp brings the music back gently instead of surging up right
       // as the host finishes the last syllable.
       startVolumeFade(
-        [{ audio: deck, from: deck.volume, to: target, curve: 'linear' }],
+        [{ audio: deck, from: deck.volume, to: target, curve: 'linear', incoming: true }],
         durationMs,
       )
     } else {
@@ -3724,6 +3741,10 @@ function LibraryScreen({
     }
   }, [playbackUrl])
 
+  useEffect(() => {
+    audioRecoveryAttemptRef.current = null
+  }, [currentSong?.id])
+
   // Keep the newest handlers reachable from the Media Session and native
   // MPRemoteCommandCenter callbacks, which are registered only once.
   const previousTrackRef = useRef(onPlayPrevious)
@@ -3983,6 +4004,18 @@ function LibraryScreen({
     else onAddToQueue(song)
   }
 
+  // Signing out must not leave a listening party running on the server.
+  async function signOutWithPartyLeave() {
+    if (partySession.party) {
+      try {
+        await partySession.leave()
+      } catch {
+        // A failed leave must not keep the account signed in.
+      }
+    }
+    onLogout()
+  }
+
   // Any member can change the shared transport; the host's client applies it.
   const partyFollowing = Boolean(partySession.party && !partySession.isHost)
   const partyIsActive = Boolean(partySession.party)
@@ -4218,7 +4251,7 @@ function LibraryScreen({
     startVolumeFade(
       [
         { audio: outgoing, from: outgoing.volume, to: 0, curve: 'cosine' },
-        { audio: incoming, from: 0, to: incomingTarget, curve: 'sine' },
+        { audio: incoming, from: 0, to: incomingTarget, curve: 'sine', incoming: true },
       ],
       durationMs,
       () => {
@@ -4310,7 +4343,7 @@ function LibraryScreen({
         const duckedVolume = clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
         if (!volumeFadeRef.current) {
           startVolumeFade(
-            [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine' }],
+            [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine', incoming: true }],
             180,
           )
         }
@@ -4432,7 +4465,7 @@ function LibraryScreen({
     const duckedVolume = clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
     if (!volumeFadeRef.current) {
       startVolumeFade(
-        [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine' }],
+        [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine', incoming: true }],
         180,
       )
     }
@@ -4531,6 +4564,21 @@ function LibraryScreen({
       return
     }
     if (audio !== activeDeck()) return
+    const song = currentSongRef.current ?? currentSong
+    const currentUrl = playbackUrlRef.current
+    if (!isRadioRef.current
+      && song
+      && currentUrl
+      && !currentUrl.startsWith('blob:')
+      && !currentUrl.startsWith('data:')
+      && audioRecoveryAttemptRef.current !== song.id) {
+      // A streaming ticket expires after 30 minutes: a source resumed after a
+      // long pause, or a long mix, fails with the old URL. Fetch a fresh ticket
+      // and continue from the same position instead of showing an error.
+      audioRecoveryAttemptRef.current = song.id
+      void recoverActivePlayback()
+      return
+    }
     if (playbackUrl) {
       setPlayerNotice(isRadio
         ? 'Could not stream this radio station.'
@@ -4666,7 +4714,8 @@ function LibraryScreen({
       preparedCrossfadeRef.current = null
       return
     }
-    if (preparedCrossfadeRef.current?.song.id === nextSong.id) {
+    const existingPrepared = preparedCrossfadeRef.current
+    if (existingPrepared?.song.id === nextSong.id && !preparedTrackExpired(existingPrepared)) {
       loadPreparedCrossfadeDeckIfReady()
       return
     }
@@ -5392,9 +5441,17 @@ function LibraryScreen({
       return
     }
     for (const step of volumeFadeRef.current.steps) {
-      if (step.audio === active && step.to > 0) step.to = effectiveTarget
+      if (step.audio === active && (step.incoming || step.to > 0)) step.to = effectiveTarget
     }
   }, [targetVolume, partyHostOnlyAudio])
+
+  // The host clip is a separate element, so it must follow the volume slider
+  // and Mute while it is already speaking.
+  useEffect(() => {
+    activeDjRef.current?.setVolume(
+      partyHostOnlyAudio ? 0 : radioDjHostVolume(volume, playbackGainDbRef.current),
+    )
+  }, [volume, partyHostOnlyAudio])
 
   useEffect(() => {
     function handleSpacebar(event: KeyboardEvent) {
@@ -5407,12 +5464,16 @@ function LibraryScreen({
       }
 
       event.preventDefault()
-      togglePlayback()
+      if (partyFollowing) {
+        partyTransportRef.current({ action: audioRef.current?.paused ? 'play' : 'pause' })
+      } else {
+        togglePlayback()
+      }
     }
 
     window.addEventListener('keydown', handleSpacebar)
     return () => window.removeEventListener('keydown', handleSpacebar)
-  }, [currentSong, playbackUrl, togglePlayback])
+  }, [currentSong, partyFollowing, playbackUrl, togglePlayback])
 
   async function submitPlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -6140,7 +6201,7 @@ function LibraryScreen({
             </div>
           )}
 
-          <button className="icon-button mobile-signout" type="button" onClick={onLogout} aria-label="Sign out">
+          <button className="icon-button mobile-signout" type="button" onClick={() => void signOutWithPartyLeave()} aria-label="Sign out">
             <Icon name="signout" size={17} />
           </button>
         </nav>
@@ -6166,7 +6227,7 @@ function LibraryScreen({
                 <small>{isAdmin ? 'Administrator' : 'User'}</small>
               </span>
             </button>
-            <button className="icon-button sidebar-signout" type="button" onClick={onLogout} aria-label="Sign out" title="Sign out">
+            <button className="icon-button sidebar-signout" type="button" onClick={() => void signOutWithPartyLeave()} aria-label="Sign out" title="Sign out">
               <Icon name="signout" size={17} />
             </button>
           </div>
@@ -6584,7 +6645,7 @@ function LibraryScreen({
               onLibraryChanged={onLibraryChanged}
               onGenreLookupStatus={handleMetadataStatus}
               onAnalysisStatus={setAnalysisJob}
-              onLogout={onLogout}
+              onLogout={() => void signOutWithPartyLeave()}
               showKeybinds={desktopShell}
               showEqualizer={desktopShell}
             />
@@ -8843,6 +8904,26 @@ function App() {
     clearAvatarCache()
     clearOfflineMemoryUrls()
     setOfflineAccount(null)
+    // The desktop shell lives outside React: clear Discord RPC, the macOS Now
+    // Playing entry and the Windows taskbar thumbnail on every sign-out.
+    syncNativeMediaState({
+      canPrevious: false,
+      canNext: false,
+      canSeek: false,
+      canLike: false,
+      liked: false,
+      canShuffle: false,
+      shuffle: false,
+      playing: false,
+      position: 0,
+      duration: 0,
+      title: '',
+      artist: '',
+      album: '',
+      coverUrl: '',
+      discordPresence: false,
+      reassert: false,
+    })
   }, [])
 
   // Jobs (imports, analysis, genre lookup) change the shelves and the facets
@@ -9309,7 +9390,22 @@ function App() {
         return await action(current.accessToken)
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
-        const refreshed = await refreshTokens(current.refreshToken)
+        let refreshed: AuthTokens
+        try {
+          refreshed = await refreshTokens(current.refreshToken)
+        } catch (refreshError) {
+          // The refresh token was revoked (another device signed out or the
+          // password changed). Clear the session instead of leaving the logged-in
+          // UI failing every request with 401 until a manual reload.
+          if (refreshError instanceof ApiError && refreshError.status === 401) {
+            rememberAuthTokens(null)
+            tokensRef.current = null
+            setTokens(null)
+            resetSessionState()
+            setAuthError('Your session expired. Please sign in again.')
+          }
+          throw refreshError
+        }
         // The session may have been signed out or replaced while the refresh was in
         // flight; never resurrect a session the user just left. A concurrent refresh
         // that already stored this same rotated pair is not a sign-out.
@@ -9320,7 +9416,7 @@ function App() {
         return action(accepted.accessToken)
       }
     },
-    [acceptRefreshedTokens],
+    [acceptRefreshedTokens, resetSessionState],
   )
 
   // The Messages badge is shared by every tab: poll the unread count while the
@@ -9539,7 +9635,7 @@ function App() {
         if (!response.ok) return
         const blob = await response.blob()
         if (controller.signal.aborted || audioCacheGeneration() !== cacheGeneration) return
-        await storeCachedAudio(track.id, blob, cacheGeneration)
+        await storeCachedAudio(track.id, blob, cacheGeneration, ticket.gainDb)
       } catch {
         // Best effort: the ticketed stream still plays when the track is needed.
       } finally {
@@ -9757,7 +9853,13 @@ function App() {
   // button and by the automatic sign-out when the refresh token is rejected, so
   // neither path leaves covers, audio or a half-playing queue behind.
   async function handleLogout(revoke = true) {
-    const refreshToken = tokensRef.current?.refreshToken
+    const currentSession = tokensRef.current
+    const refreshToken = currentSession?.refreshToken
+    // Take this window offline immediately and stop publishing playback, so a
+    // signed-out desktop does not keep a stale presence or Now Playing entry.
+    if (currentSession) {
+      void clearPresence(currentSession.accessToken, getClientId()).catch(() => undefined)
+    }
     rememberAuthTokens(null)
     tokensRef.current = null
     setTokens(null)
@@ -10253,6 +10355,7 @@ function App() {
     // A blob URL evicted from the audio cache is dead: fall back to a fresh
     // ticket instead of starting the standby deck from a revoked source.
     const preparedForSong = preparedNext?.song.id === song.id
+      && !preparedTrackExpired(preparedNext)
       && (!preparedNext.url.startsWith('blob:') || isCachedAudioUrl(preparedNext.url))
       ? preparedNext
       : null
@@ -10322,7 +10425,7 @@ function App() {
           recordPlayOrQueue(song.id, playContextFor(song, sessionId))
           markPlayingSong(song.id)
           setPlaybackUrl(offlineAudio)
-          setPlaybackGainDb(null)
+          setPlaybackGainDb(offlineSongGain(song.id))
           setPlaybackRevision((revision) => revision + 1)
           return
         }
@@ -10348,7 +10451,7 @@ function App() {
         recordPlayOrQueue(song.id, playContextFor(song, sessionId))
         markPlayingSong(song.id)
         setPlaybackUrl(prefetchedAudio)
-        setPlaybackGainDb(null)
+        setPlaybackGainDb(getCachedAudioGain(song.id))
         setPlaybackRevision((revision) => revision + 1)
         return
       }
@@ -10416,12 +10519,22 @@ function App() {
       if (isSongDownloaded(nextSong.id)) {
         const offlineAudio = await offlineSongUrl(nextSong.id)
         if (offlineAudio) {
-          return preparedForTrack({ song: nextSong, index: index + 1, url: offlineAudio, gainDb: null })
+          return preparedForTrack({
+            song: nextSong,
+            index: index + 1,
+            url: offlineAudio,
+            gainDb: offlineSongGain(nextSong.id),
+          })
         }
       }
       const cachedAudio = getCachedAudioUrl(nextSong.id) ?? await loadCachedAudioUrl(nextSong.id)
       if (cachedAudio) {
-        return preparedForTrack({ song: nextSong, index: index + 1, url: cachedAudio, gainDb: null })
+        return preparedForTrack({
+          song: nextSong,
+          index: index + 1,
+          url: cachedAudio,
+          gainDb: getCachedAudioGain(nextSong.id),
+        })
       }
       const ticket = await withFreshAccessToken((accessToken) => getPlaybackTicket(accessToken, nextSong.id))
       return preparedForTrack({
@@ -10429,6 +10542,7 @@ function App() {
         index: index + 1,
         url: playbackUrlFor(ticket),
         gainDb: ticket.gainDb ?? null,
+        expiresAt: ticket.expiresAt,
       })
     } catch {
       // The normal ended handler still advances to the next track if preloading fails.

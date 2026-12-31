@@ -234,4 +234,21 @@ private class JestyForwardingPlayer(player: Player) : ForwardingPlayer(player) {
     override fun seekToPreviousMediaItem() {
         if (PlaybackBridge.canSkipPrevious) PlaybackBridge.previous() else super.seekToPreviousMediaItem()
     }
+
+    // Lock-screen / Bluetooth Play, Pause and Seek must go through the queue
+    // owner so party guests and crossfade/Radio DJ decks follow them too.
+    override fun play() {
+        if (PlaybackBridge.systemPlay()) return
+        super.play()
+    }
+
+    override fun pause() {
+        if (PlaybackBridge.systemPause()) return
+        super.pause()
+    }
+
+    override fun seekTo(positionMs: Long) {
+        if (PlaybackBridge.systemSeek(positionMs)) return
+        super.seekTo(positionMs)
+    }
 }

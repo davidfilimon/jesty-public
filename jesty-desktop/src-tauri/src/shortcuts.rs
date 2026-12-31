@@ -13,9 +13,9 @@ use std::thread;
 use std::time::Duration;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_global_shortcut::{
-    Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
-};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+#[cfg(not(target_os = "windows"))]
+use tauri_plugin_global_shortcut::{ShortcutEvent, ShortcutState};
 
 const VOLUME_REPEAT_INTERVAL: Duration = Duration::from_millis(120);
 const VOLUME_REPEAT_STEPS: usize = 50;
@@ -119,6 +119,16 @@ const RESERVED_CODES: &[&str] = &[
 
 pub fn plugin() -> TauriPlugin<tauri::Wry> {
     tauri_plugin_global_shortcut::Builder::new().build()
+}
+
+/// Installs platform-specific global shortcut support. On Windows a low-level
+/// keyboard hook also receives keys while a game has focus (RegisterHotKey can
+/// be swallowed by raw-input games).
+pub fn init(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    windows_hook::install(app);
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
 }
 
 /// Replaces the active global shortcuts with the bindings from the UI payload.
@@ -229,27 +239,36 @@ fn register_plugin_locked(
     app: &AppHandle,
     resolved: &[(Action, Shortcut)],
 ) -> (Vec<&'static str>, Vec<Value>) {
-    let manager = app.global_shortcut();
-    let mut registered = Vec::new();
-    let mut errors = Vec::new();
-    if let Err(error) = manager.unregister_all() {
-        errors.push(json!({ "error": error.to_string() }));
+    // Windows binds the shortcuts through the low-level keyboard hook in
+    // `windows_hook` so they also fire while a game with raw input has focus.
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        let registered = resolved.iter().map(|(action, _)| action.id()).collect();
+        return (registered, Vec::new());
     }
-    for &(action, shortcut) in resolved {
-        let result = manager.on_shortcut(shortcut, move |app, _shortcut, event| {
-            handle_shortcut(app, action, event);
-        });
-        match result {
-            Ok(()) => registered.push(action.id()),
-            Err(error) => errors.push(json!({
-                "action": action.id(),
-                "error": error.to_string(),
-            })),
+    #[cfg(not(target_os = "windows"))]
+    {
+        let manager = app.global_shortcut();
+        let mut registered = Vec::new();
+        let mut errors = Vec::new();
+        if let Err(error) = manager.unregister_all() {
+            errors.push(json!({ "error": error.to_string() }));
         }
+        for &(action, shortcut) in resolved {
+            let result = manager.on_shortcut(shortcut, move |app, _shortcut, event| {
+                handle_shortcut(app, action, event);
+            });
+            match result {
+                Ok(()) => registered.push(action.id()),
+                Err(error) => errors.push(json!({
+                    "action": action.id(),
+                    "error": error.to_string(),
+                })),
+            }
+        }
+        (registered, errors)
     }
-    // Fixed hotkey for the click-through overlay HUD is now a user binding
-    // (`toggleOverlay`, Alt+Shift+J by default) instead of a hardcoded shortcut.
-    (registered, errors)
 }
 
 pub fn set_suspended(app: &AppHandle, suspended: bool) {
@@ -357,6 +376,7 @@ fn parse_code(value: &str) -> Option<Code> {
     Some(code)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn handle_shortcut(app: &AppHandle, action: Action, event: ShortcutEvent) {
     if SUSPENDED.load(Ordering::SeqCst) {
         return;
@@ -832,6 +852,262 @@ fn start_volume_repeat(app: &AppHandle, action: Action) {
 
 fn stop_volume_repeat(action: Action) {
     repeat_generation(action).fetch_add(1, Ordering::SeqCst);
+}
+
+/// Windows global hotkeys through a low-level keyboard hook. Unlike
+/// `RegisterHotKey`, which some games and elevated fullscreen windows swallow,
+/// `WH_KEYBOARD_LL` sees every key system-wide, so the configured shortcuts
+/// keep working while a game has focus.
+#[cfg(target_os = "windows")]
+mod windows_hook {
+    use super::*;
+    use std::cell::RefCell;
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
+        UnhookWindowsHookEx, HC_ACTION, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+        WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    thread_local! {
+        static HELD: RefCell<HashSet<u16>> = RefCell::new(HashSet::new());
+    }
+
+    pub fn install(app: &AppHandle) {
+        if APP.set(app.clone()).is_err() {
+            return;
+        }
+        std::thread::spawn(|| unsafe {
+            let module = GetModuleHandleW(None).ok();
+            let hook = match SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(keyboard_proc),
+                module.map(|module| HINSTANCE(module.0)),
+                0,
+            ) {
+                Ok(hook) => hook,
+                Err(_) => return,
+            };
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        });
+    }
+
+    unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code == HC_ACTION as i32 {
+            let event = wparam.0 as u32;
+            let keyboard = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+            let vk = keyboard.vkCode as u16;
+            if event == WM_KEYDOWN || event == WM_SYSKEYDOWN {
+                let repeated = HELD.with(|held| !held.borrow_mut().insert(vk));
+                if !repeated {
+                    trigger_pressed(vk);
+                }
+            } else if event == WM_KEYUP || event == WM_SYSKEYUP {
+                HELD.with(|held| {
+                    held.borrow_mut().remove(&vk);
+                });
+                trigger_released(vk);
+            }
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    fn trigger_pressed(vk: u16) {
+        if SUSPENDED.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(app) = APP.get().cloned() else {
+            return;
+        };
+        let virtual_key = VIRTUAL_KEY(vk);
+        // The overlay window is non-activating on Windows, so Esc never reaches
+        // the webview unless an input has focus; close interactive mode here.
+        if virtual_key == VK_ESCAPE && crate::overlay::interactive() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let _ = crate::overlay::set_interactive(&handle, false);
+            });
+            return;
+        }
+        let bindings = LAST_BINDINGS
+            .lock()
+            .map(|bindings| bindings.clone())
+            .unwrap_or_default();
+        for (action, shortcut) in bindings {
+            if code_to_vk(&shortcut.key) != Some(virtual_key) {
+                continue;
+            }
+            if !modifiers_match(shortcut.mods) {
+                continue;
+            }
+            match action {
+                Action::VolumeUp | Action::VolumeDown => start_volume_repeat(&app, action),
+                _ => perform(&app, action),
+            }
+            return;
+        }
+    }
+
+    fn trigger_released(vk: u16) {
+        let bindings = LAST_BINDINGS
+            .lock()
+            .map(|bindings| bindings.clone())
+            .unwrap_or_default();
+        let virtual_key = VIRTUAL_KEY(vk);
+        for (action, shortcut) in bindings {
+            if matches!(action, Action::VolumeUp | Action::VolumeDown)
+                && code_to_vk(&shortcut.key) == Some(virtual_key)
+            {
+                stop_volume_repeat(action);
+            }
+        }
+    }
+
+    fn key_down(key: VIRTUAL_KEY) -> bool {
+        unsafe { (GetAsyncKeyState(key.0 as i32) as u16 & 0x8000) != 0 }
+    }
+
+    fn modifiers_match(mods: Modifiers) -> bool {
+        let want_ctrl = mods.contains(Modifiers::CONTROL);
+        let want_alt = mods.contains(Modifiers::ALT);
+        let want_shift = mods.contains(Modifiers::SHIFT);
+        let want_meta = mods.intersects(Modifiers::SUPER | Modifiers::META);
+        key_down(VK_CONTROL) == want_ctrl
+            && key_down(VK_MENU) == want_alt
+            && key_down(VK_SHIFT) == want_shift
+            && (key_down(VK_LWIN) || key_down(VK_RWIN)) == want_meta
+    }
+
+    fn code_to_vk(key: &Code) -> Option<VIRTUAL_KEY> {
+        Some(match key {
+            Code::KeyA => VK_A,
+            Code::KeyB => VK_B,
+            Code::KeyC => VK_C,
+            Code::KeyD => VK_D,
+            Code::KeyE => VK_E,
+            Code::KeyF => VK_F,
+            Code::KeyG => VK_G,
+            Code::KeyH => VK_H,
+            Code::KeyI => VK_I,
+            Code::KeyJ => VK_J,
+            Code::KeyK => VK_K,
+            Code::KeyL => VK_L,
+            Code::KeyM => VK_M,
+            Code::KeyN => VK_N,
+            Code::KeyO => VK_O,
+            Code::KeyP => VK_P,
+            Code::KeyQ => VK_Q,
+            Code::KeyR => VK_R,
+            Code::KeyS => VK_S,
+            Code::KeyT => VK_T,
+            Code::KeyU => VK_U,
+            Code::KeyV => VK_V,
+            Code::KeyW => VK_W,
+            Code::KeyX => VK_X,
+            Code::KeyY => VK_Y,
+            Code::KeyZ => VK_Z,
+            Code::Digit0 => VK_0,
+            Code::Digit1 => VK_1,
+            Code::Digit2 => VK_2,
+            Code::Digit3 => VK_3,
+            Code::Digit4 => VK_4,
+            Code::Digit5 => VK_5,
+            Code::Digit6 => VK_6,
+            Code::Digit7 => VK_7,
+            Code::Digit8 => VK_8,
+            Code::Digit9 => VK_9,
+            Code::Equal => VK_OEM_PLUS,
+            Code::Comma => VK_OEM_COMMA,
+            Code::Minus => VK_OEM_MINUS,
+            Code::Period => VK_OEM_PERIOD,
+            Code::Semicolon => VK_OEM_1,
+            Code::Slash => VK_OEM_2,
+            Code::Backquote => VK_OEM_3,
+            Code::BracketLeft => VK_OEM_4,
+            Code::Backslash => VK_OEM_5,
+            Code::BracketRight => VK_OEM_6,
+            Code::Quote => VK_OEM_7,
+            Code::Backspace => VK_BACK,
+            Code::Tab => VK_TAB,
+            Code::Space => VK_SPACE,
+            Code::Enter => VK_RETURN,
+            Code::CapsLock => VK_CAPITAL,
+            Code::Escape => VK_ESCAPE,
+            Code::PageUp => VK_PRIOR,
+            Code::PageDown => VK_NEXT,
+            Code::End => VK_END,
+            Code::Home => VK_HOME,
+            Code::ArrowLeft => VK_LEFT,
+            Code::ArrowUp => VK_UP,
+            Code::ArrowRight => VK_RIGHT,
+            Code::ArrowDown => VK_DOWN,
+            Code::PrintScreen => VK_SNAPSHOT,
+            Code::Insert => VK_INSERT,
+            Code::Delete => VK_DELETE,
+            Code::F1 => VK_F1,
+            Code::F2 => VK_F2,
+            Code::F3 => VK_F3,
+            Code::F4 => VK_F4,
+            Code::F5 => VK_F5,
+            Code::F6 => VK_F6,
+            Code::F7 => VK_F7,
+            Code::F8 => VK_F8,
+            Code::F9 => VK_F9,
+            Code::F10 => VK_F10,
+            Code::F11 => VK_F11,
+            Code::F12 => VK_F12,
+            Code::F13 => VK_F13,
+            Code::F14 => VK_F14,
+            Code::F15 => VK_F15,
+            Code::F16 => VK_F16,
+            Code::F17 => VK_F17,
+            Code::F18 => VK_F18,
+            Code::F19 => VK_F19,
+            Code::F20 => VK_F20,
+            Code::F21 => VK_F21,
+            Code::F22 => VK_F22,
+            Code::F23 => VK_F23,
+            Code::F24 => VK_F24,
+            Code::NumLock => VK_NUMLOCK,
+            Code::Numpad0 => VK_NUMPAD0,
+            Code::Numpad1 => VK_NUMPAD1,
+            Code::Numpad2 => VK_NUMPAD2,
+            Code::Numpad3 => VK_NUMPAD3,
+            Code::Numpad4 => VK_NUMPAD4,
+            Code::Numpad5 => VK_NUMPAD5,
+            Code::Numpad6 => VK_NUMPAD6,
+            Code::Numpad7 => VK_NUMPAD7,
+            Code::Numpad8 => VK_NUMPAD8,
+            Code::Numpad9 => VK_NUMPAD9,
+            Code::NumpadAdd => VK_ADD,
+            Code::NumpadDecimal => VK_DECIMAL,
+            Code::NumpadDivide => VK_DIVIDE,
+            Code::NumpadEnter => VK_RETURN,
+            Code::NumpadMultiply => VK_MULTIPLY,
+            Code::NumpadSubtract => VK_SUBTRACT,
+            Code::ScrollLock => VK_SCROLL,
+            Code::AudioVolumeDown => VK_VOLUME_DOWN,
+            Code::AudioVolumeUp => VK_VOLUME_UP,
+            Code::AudioVolumeMute => VK_VOLUME_MUTE,
+            Code::MediaPlay => VK_PLAY,
+            Code::MediaPause => VK_PAUSE,
+            Code::MediaPlayPause => VK_MEDIA_PLAY_PAUSE,
+            Code::MediaStop => VK_MEDIA_STOP,
+            Code::MediaTrackNext => VK_MEDIA_NEXT_TRACK,
+            Code::MediaTrackPrevious => VK_MEDIA_PREV_TRACK,
+            Code::Pause => VK_PAUSE,
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]

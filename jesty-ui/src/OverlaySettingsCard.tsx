@@ -56,9 +56,10 @@ export function OverlaySettingsCard() {
         <h2 id="overlay-settings-heading">Overlay HUD</h2>
         <p>
           Shows a small always-on-top card over games and apps. It stays
-          click-through until you press Alt+Shift+J; Esc locks it back. The
-          passive card shows only cover, title and progress, while the
-          interactive card unlocks every control and lyrics.
+          click-through until you press the Show / hide overlay shortcut
+          (configurable in Profile → Keybinds); Esc locks it back. The passive
+          card shows only cover, title and progress, while the interactive card
+          unlocks every control and lyrics.
         </p>
       </div>
       <label className="checkbox-row playback-settings__toggle" htmlFor="desktop-overlay-enabled">

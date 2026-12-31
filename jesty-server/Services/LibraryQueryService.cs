@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Jesty.Music.Api.Domain;
@@ -10,7 +11,14 @@ public sealed record LibraryMeta(
     int SongCount,
     string LibraryVersion,
     string SearchMode,
-    int Threshold);
+    int Threshold,
+    string LikedVersion = "",
+    string RatingsVersion = "",
+    string PlaylistsVersion = "",
+    string MessagesVersion = "",
+    string ProfileVersion = "",
+    string HomeVersion = "",
+    string SharedPlaylistsVersion = "");
 
 public sealed record PagedSongs(
     Song[] Songs,
@@ -191,7 +199,8 @@ public sealed class LibraryQueryService
     public async Task<LibraryMeta> GetMetaAsync(
         int threshold,
         string? modeOverride = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Guid? userId = null)
     {
         var count = await database.Songs.CountAsync(cancellationToken);
         var version = await BuildVersionAsync(count, cancellationToken);
@@ -201,7 +210,174 @@ public sealed class LibraryQueryService
             "full" => "full",
             _ => count > threshold ? "paged" : "full",
         };
-        return new LibraryMeta(count, version, mode, threshold);
+        if (userId is not { } uid)
+        {
+            return new LibraryMeta(count, version, mode, threshold);
+        }
+
+        var liked = await StampAsync(
+            database.LikedSongs.AsNoTracking().Where(like => like.UserId == uid),
+            like => like.LikedAt,
+            cancellationToken);
+        var ratings = await StampAsync(
+            database.SongRatings.AsNoTracking().Where(rating => rating.UserId == uid),
+            rating => rating.RatedAt,
+            cancellationToken);
+        var playlists = await BuildPlaylistsVersionAsync(uid, cancellationToken);
+        var messages = await BuildMessagesVersionAsync(uid, cancellationToken);
+        var profile = await BuildProfileVersionAsync(uid, cancellationToken);
+        var home = await BuildHomeVersionAsync(uid, cancellationToken);
+        var sharedPlaylists = await BuildSharedPlaylistsVersionAsync(uid, cancellationToken);
+        return new LibraryMeta(
+            count,
+            version,
+            mode,
+            threshold,
+            liked,
+            ratings,
+            playlists,
+            messages,
+            profile,
+            home,
+            sharedPlaylists);
+    }
+
+    private static async Task<string> StampAsync<T>(
+        IQueryable<T> source,
+        System.Linq.Expressions.Expression<Func<T, DateTimeOffset>> timestamp,
+        CancellationToken cancellationToken)
+    {
+        var count = await source.CountAsync(cancellationToken);
+        if (count == 0)
+        {
+            return "0";
+        }
+
+        var latest = await source.MaxAsync(timestamp, cancellationToken);
+        return $"{count}-{latest.UtcTicks}";
+    }
+
+    private async Task<string> BuildPlaylistsVersionAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var playlists = database.Playlists.AsNoTracking()
+            .Where(playlist => playlist.UserId == userId
+                || playlist.Members.Any(member => member.UserId == userId));
+        var playlistVersion = await StampAsync(playlists, playlist => playlist.UpdatedAt, cancellationToken);
+        var playlistIds = database.Playlists
+            .Where(playlist => playlist.UserId == userId
+                || playlist.Members.Any(member => member.UserId == userId))
+            .Select(playlist => playlist.Id);
+        var songs = await StampAsync(
+            database.PlaylistSongs.AsNoTracking().Where(row => playlistIds.Contains(row.PlaylistId)),
+            row => row.AddedAt,
+            cancellationToken);
+        var members = await StampAsync(
+            database.PlaylistMembers.AsNoTracking().Where(member => playlistIds.Contains(member.PlaylistId)),
+            member => member.AddedAt,
+            cancellationToken);
+        var smart = await StampAsync(
+            database.UserSmartPlaylists.AsNoTracking().Where(item => item.UserId == userId),
+            item => item.UpdatedAt,
+            cancellationToken);
+        var covers = await StampAsync(
+            database.CollectionCovers.AsNoTracking()
+                .Where(cover => cover.UserId == null || cover.UserId == userId),
+            cover => cover.UpdatedAt,
+            cancellationToken);
+        return $"{playlistVersion}.{songs}.{members}.{smart}.{covers}";
+    }
+
+    private async Task<string> BuildMessagesVersionAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var messages = database.DirectMessages.AsNoTracking()
+            .Where(message => message.SenderId == userId || message.RecipientId == userId);
+        var stamp = await StampAsync(messages, message => message.CreatedAt, cancellationToken);
+        var unread = await database.DirectMessages.AsNoTracking()
+            .CountAsync(message => message.RecipientId == userId && message.ReadAt == null, cancellationToken);
+        return $"{stamp}.{unread}";
+    }
+
+    private async Task<string> BuildProfileVersionAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var account = await database.Users.AsNoTracking()
+            .Where(item => item.Id == userId)
+            .Select(item => new
+            {
+                item.Username,
+                item.Email,
+                item.Role,
+                item.AvatarContentType,
+                item.AvatarData,
+                item.ListenBrainzToken,
+                item.TasteGenresJson,
+                item.TasteOriginsJson,
+                item.TasteArtistsJson,
+                item.TasteConfigured
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (account is null)
+        {
+            return "0";
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        void Add(string? value)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(value ?? string.Empty);
+            hash.AppendData(bytes);
+            hash.AppendData([0]);
+        }
+
+        Add(account.Username);
+        Add(account.Email);
+        Add(account.Role);
+        Add(account.AvatarContentType);
+        if (account.AvatarData is { Length: > 0 } avatar)
+        {
+            hash.AppendData(BitConverter.GetBytes(avatar.Length));
+            hash.AppendData(avatar);
+        }
+        Add(account.ListenBrainzToken);
+        Add(account.TasteGenresJson);
+        Add(account.TasteOriginsJson);
+        Add(account.TasteArtistsJson);
+        Add(account.TasteConfigured ? "1" : "0");
+        var voice = await database.UserRadioVoices.AsNoTracking()
+            .Where(item => item.UserId == userId)
+            .Select(item => new { item.UpdatedAt, item.UseCustom })
+            .SingleOrDefaultAsync(cancellationToken);
+        Add(voice is null ? null : $"{voice.UpdatedAt.UtcTicks}-{voice.UseCustom}");
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private async Task<string> BuildHomeVersionAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var plays = await StampAsync(
+            database.PlayEvents.AsNoTracking().Where(play => play.UserId == userId),
+            play => play.PlayedAt,
+            cancellationToken);
+        var feedback = await StampAsync(
+            database.RecommendationFeedback.AsNoTracking().Where(item => item.UserId == userId),
+            item => item.CreatedAt,
+            cancellationToken);
+        var blocked = await StampAsync(
+            database.BlockedArtists.AsNoTracking().Where(item => item.UserId == userId),
+            item => item.CreatedAt,
+            cancellationToken);
+        return $"{plays}.{feedback}.{blocked}";
+    }
+
+    private async Task<string> BuildSharedPlaylistsVersionAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var shared = await StampAsync(
+            database.SharedPlaylists.AsNoTracking(),
+            item => item.SyncedAt,
+            cancellationToken);
+        var imports = await database.SharedPlaylistImports.AsNoTracking()
+            .CountAsync(item => item.UserId == userId, cancellationToken);
+        var dismissals = await database.SharedPlaylistDismissals.AsNoTracking()
+            .CountAsync(item => item.UserId == userId, cancellationToken);
+        return $"{shared}.{imports}.{dismissals}";
     }
 
     private async Task<string> BuildVersionAsync(int count, CancellationToken cancellationToken)

@@ -1477,6 +1477,14 @@ export interface LibraryMeta {
   libraryVersion: string
   searchMode: 'full' | 'paged'
   threshold: number
+  /** Per-shelf stamps: a resume reloads only what changed. Optional for older servers. */
+  likedVersion?: string
+  ratingsVersion?: string
+  playlistsVersion?: string
+  messagesVersion?: string
+  profileVersion?: string
+  homeVersion?: string
+  sharedPlaylistsVersion?: string
 }
 
 export interface PagedSongsResponse {
@@ -1766,6 +1774,16 @@ export interface GenreLookupStatus {
 
 export function getGenreLookup(accessToken: string): Promise<GenreLookupStatus | null> {
   return request('/api/library/genres', authorizedRequest(accessToken))
+}
+
+/** Read-only job progress available to every listener, not only admins. */
+export interface LibraryJobStatus {
+  analysis: AudioAnalysisStatus | null
+  genres: GenreLookupStatus | null
+}
+
+export function getLibraryStatus(accessToken: string): Promise<LibraryJobStatus> {
+  return request('/api/library/status', authorizedRequest(accessToken))
 }
 
 export function startGenreLookup(accessToken: string): Promise<GenreLookupStatus> {

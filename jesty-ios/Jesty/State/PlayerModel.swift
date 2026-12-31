@@ -485,6 +485,11 @@ final class PlayerModel: ObservableObject {
                 if let session = self.session {
                     await self.pendingPlays?.flush(session: session)
                 }
+                // A status probe that failed at launch (server asleep, no signal)
+                // must not keep the host silent for the whole session.
+                if PlaybackPreferences.radioDjEnabled {
+                    self.ensureRadioDJStatus()
+                }
             }
         }
 
@@ -2521,8 +2526,8 @@ final class PlayerModel: ObservableObject {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                // Probe once per session; the Profile screen retries explicitly.
-                self.radioDJStatusLoaded = true
+                // A failed probe leaves the status unloaded so the next foreground
+                // or track change retries instead of silencing the host forever.
                 self.radioDJServerReady = false
             }
         }

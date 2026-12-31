@@ -29,6 +29,7 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
   const [settings, update] = usePlaybackSettings()
   const [status, setStatus] = useState<RadioDjStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [statusBusy, setStatusBusy] = useState(false)
   const [previewBusy, setPreviewBusy] = useState(false)
   const [previewPlaying, setPreviewPlaying] = useState(false)
   const [previewError, setPreviewError] = useState('')
@@ -43,8 +44,25 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
   const previewBlobUrlRef = useRef<string | null>(null)
   const previewSeqRef = useRef(0)
 
+  const refreshStatus = async () => {
+    setStatusBusy(true)
+    try {
+      const next = await withAccessToken((token) => getRadioDjStatus(token))
+      setStatus(next)
+      if ((!next.enabled || !next.ttsConfigured) && settings.radioDjEnabled) {
+        update({ radioDjEnabled: false })
+      }
+    } catch {
+      setStatus(null)
+    } finally {
+      setLoaded(true)
+      setStatusBusy(false)
+    }
+  }
+
   useEffect(() => {
     let cancelled = false
+    setStatusBusy(true)
     void withAccessToken((token) => getRadioDjStatus(token))
       .then((next) => {
         if (cancelled) return
@@ -59,6 +77,9 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
           setStatus(null)
           setLoaded(true)
         }
+      })
+      .finally(() => {
+        if (!cancelled) setStatusBusy(false)
       })
     return () => {
       cancelled = true
@@ -395,11 +416,21 @@ export function RadioDjSettingsCard({ withAccessToken }: RadioDjSettingsCardProp
       )}
 
       {loaded && !available && (
-        <p className="radio-dj-settings__hint">
-          {status?.enabled && status.ttsConfigured
-            ? 'The Radio DJ voice server is not reachable right now.'
-            : 'Radio DJ is not enabled on this server.'}
-        </p>
+        <div className="radio-dj-settings__unavailable">
+          <p className="radio-dj-settings__hint">
+            {status?.enabled && status.ttsConfigured
+              ? 'The Radio DJ voice server is not reachable right now.'
+              : 'Radio DJ is not enabled on this server.'}
+          </p>
+          <button
+            className="text-button"
+            disabled={statusBusy}
+            onClick={() => void refreshStatus()}
+            type="button"
+          >
+            {statusBusy ? 'Checking…' : 'Check again'}
+          </button>
+        </div>
       )}
     </section>
   )

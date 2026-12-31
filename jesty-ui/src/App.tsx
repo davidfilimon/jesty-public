@@ -27,6 +27,7 @@ import {
   getSharedPlaylists,
   getLikedSongs,
   getLibraryMeta,
+  getLibraryStatus,
   getLibraryRoot,
   getPlaybackTicket,
   getPlaylist,
@@ -1518,6 +1519,8 @@ function LibraryScreen({
   libraryPaged,
   libraryTotal,
   libraryVersion,
+  sharedPlaylistsVersion,
+  messagesVersion,
   likedSongs,
   ratings,
   smartPlaylists,
@@ -1635,6 +1638,8 @@ function LibraryScreen({
   libraryPaged: boolean
   libraryTotal: number
   libraryVersion: string
+  sharedPlaylistsVersion: string
+  messagesVersion: string
   likedSongs: Song[]
   ratings: Record<string, number>
   smartPlaylists: SmartPlaylistSummary[]
@@ -1816,7 +1821,13 @@ function LibraryScreen({
   }, [withAccessToken])
   useEffect(() => {
     refreshSharedPlaylists()
-  }, [refreshSharedPlaylists])
+  }, [refreshSharedPlaylists, sharedPlaylistsVersion])
+  // A message that arrived while the app was in the background should show up
+  // in an open chat at once instead of waiting for its poll tick.
+  useEffect(() => {
+    if (!messagesVersion) return
+    setMessageRevision((value) => value + 1)
+  }, [messagesVersion])
   const visibleSharedPlaylists = sharedPlaylists.filter((item) => !item.dismissed)
   const pendingSharedPlaylists = visibleSharedPlaylists.filter((item) => !item.imported)
   const notificationCount = releases.unread + pendingSharedPlaylists.length
@@ -2022,7 +2033,7 @@ function LibraryScreen({
   const metadataRunning = metadataJob?.running === true
   // A second import would queue another metadata run over the same songs, so
   // imports wait until the current lookup is done.
-  const importsBlocked = isAdmin && metadataRunning
+  const importsBlocked = metadataRunning
   const metadataMatches = metadataJob?.matches ?? []
   // Files loose in the library root must not name the root folder next to the
   // artist; only the server knows where Music:Root points, so it is asked once.
@@ -2113,6 +2124,32 @@ function LibraryScreen({
         if (analysisRead.status === 'fulfilled') setAnalysisJob(analysis)
         if (genreRead.status === 'fulfilled') handleMetadataStatus(status)
         delay = analysis?.running || status?.running ? 2_000 : 20_000
+      } catch {
+        // A failed poll must not disturb playback; try again next time.
+      }
+      if (active) timer = window.setTimeout(() => void tick(), delay)
+    }
+    void tick()
+    return () => {
+      active = false
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [handleMetadataStatus, isAdmin, withAccessToken])
+
+  // Regular listeners cannot read the admin status endpoints, but the upload
+  // button is refused while metadata is being filled in, so they poll the
+  // read-only status instead of uploading a file only to get a 409.
+  useEffect(() => {
+    if (isAdmin) return
+    let active = true
+    let timer: number | undefined
+    const tick = async () => {
+      let delay = 30_000
+      try {
+        const status = await withAccessToken((token) => getLibraryStatus(token))
+        if (!active) return
+        if (status.genres !== undefined) handleMetadataStatus(status.genres)
+        delay = status.genres?.running ? 2_000 : 30_000
       } catch {
         // A failed poll must not disturb playback; try again next time.
       }
@@ -6283,7 +6320,7 @@ function LibraryScreen({
                   type="button"
                   onClick={openImportDialog}
                   disabled={importsBlocked}
-                  title={metadataRunning && isAdmin
+                  title={metadataRunning
                     ? 'Wait for the metadata update to finish'
                     : 'Add new songs'}
                 >
@@ -6514,6 +6551,7 @@ function LibraryScreen({
             <MessagesView
               key={messagePeer?.userId ?? 'messages'}
               accessToken={tokens.accessToken}
+              withAccessToken={withAccessToken}
               currentUserId={tokens.userId}
               onPlaySong={partyPlaySong}
               onOpenArtist={openArtist}
@@ -7448,6 +7486,7 @@ function LibraryScreen({
         <Suspense fallback={null}>
         <QuickChat
           accessToken={tokens.accessToken}
+          withAccessToken={withAccessToken}
           currentUserId={tokens.userId}
           person={quickChat}
           onClose={onCloseQuickChat}
@@ -8806,32 +8845,6 @@ function App() {
     setOfflineAccount(null)
   }, [])
 
-  // The Messages badge is shared by every tab: poll the unread count while the
-  // session is open, and let Messages clear it as soon as a chat is read.
-  useEffect(() => {
-    if (!tokens?.userId) {
-      return
-    }
-
-    let active = true
-    const load = async () => {
-      const current = tokensRef.current
-      if (!current) return
-      try {
-        const result = await getUnreadMessageCount(current.accessToken)
-        if (active) setMessageUnread(result.count)
-      } catch {
-        // The next tick retries; a transient server restart must not hide the badge.
-      }
-    }
-    void load()
-    const timer = window.setInterval(() => void load(), 25_000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [tokens?.userId])
-
   // Jobs (imports, analysis, genre lookup) change the shelves and the facets
   // without touching the filters, so bump a version to make the Home effect run.
   const markHomeStale = useCallback(() => {
@@ -9310,6 +9323,31 @@ function App() {
     [acceptRefreshedTokens],
   )
 
+  // The Messages badge is shared by every tab: poll the unread count while the
+  // session is open, and let Messages clear it as soon as a chat is read.
+  useEffect(() => {
+    if (!tokens?.userId) {
+      return
+    }
+
+    let active = true
+    const load = async () => {
+      if (!tokensRef.current) return
+      try {
+        const result = await withFreshAccessToken(getUnreadMessageCount)
+        if (active) setMessageUnread(result.count)
+      } catch {
+        // The next tick retries; a transient server restart must not hide the badge.
+      }
+    }
+    void load()
+    const timer = window.setInterval(() => void load(), 25_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [tokens?.userId, withFreshAccessToken])
+
   const refreshSmartPlaylists = useCallback(async () => {
     try {
       const list = await withFreshAccessToken((accessToken) => getSmartPlaylists(accessToken))
@@ -9578,8 +9616,9 @@ function App() {
     setShowProfile(true)
     setProfileError('')
     setProfileNotice('')
-    if (profile) return
 
+    // Always refresh: the profile may have changed on another device while the
+    // cached copy was still loaded in this session.
     setProfileLoading(true)
     try {
       setProfile(await withFreshAccessToken((accessToken) => getAccountProfile(accessToken)))
@@ -9787,14 +9826,89 @@ function App() {
       if (!session) return
       checkInFlight = true
       try {
+        // A connection that came back while the downloaded playlists were showing
+        // must reload from the server instead of keeping the offline snapshot.
+        if (offlineMode) {
+          await reloadSongs()
+          return
+        }
         // The server watches the music folder itself; a resume only needs the
         // small meta response to know whether the library changed.
         const meta = await withFreshAccessToken((accessToken) => getLibraryMeta(accessToken))
         const current = libraryMeta
-        if (meta.libraryVersion !== (current?.libraryVersion ?? '')
-          || meta.searchMode !== (current?.searchMode ?? '')) {
+        if (!current) return
+        if (meta.libraryVersion !== current.libraryVersion
+          || meta.searchMode !== current.searchMode) {
           await reloadSongs()
+          return
         }
+        const differs = (key: keyof LibraryMeta) => {
+          const next = meta[key]
+          const previous = current[key]
+          return (next ?? '') !== (previous ?? '')
+        }
+        const tasks: Promise<unknown>[] = []
+        if (differs('likedVersion')) {
+          tasks.push(withFreshAccessToken(getLikedSongs).then((likes) => {
+            setLikedSongs(likes)
+            // A like from another device also steers the Home shelves.
+            markHomeStale()
+          }))
+        }
+        if (differs('ratingsVersion')) {
+          tasks.push(withFreshAccessToken((accessToken) => getRatings(accessToken))
+            .catch(() => null)
+            .then((list) => {
+              if (!list) return
+              const next: Record<string, number> = {}
+              for (const item of list) next[item.songId] = item.rating
+              setRatings(next)
+            }))
+        }
+        if (differs('playlistsVersion')) {
+          tasks.push((async () => {
+            const [nextLikes, nextPlaylists, nextSmart] = await withFreshAccessToken((accessToken) =>
+              Promise.all([
+                getLikedSongs(accessToken),
+                getPlaylists(accessToken),
+                getSmartPlaylists(accessToken).catch(() => null),
+              ]))
+            setLikedSongs(nextLikes)
+            setPlaylists(nextPlaylists)
+            if (nextSmart) setSmartPlaylists(nextSmart)
+            if (isPlaylistCollection(activeCollection)) {
+              const detail = await withFreshAccessToken((accessToken) =>
+                getPlaylist(accessToken, activeCollection))
+              setSelectedPlaylist(detail)
+            }
+          })())
+        }
+        if (differs('messagesVersion')) {
+          tasks.push(withFreshAccessToken(getUnreadMessageCount)
+            .then((result) => {
+              setMessageUnread(result.count)
+              // Let an open chat pick up the new message right away.
+              setMessageUnreadVersion((value) => value + 1)
+            })
+            .catch(() => undefined))
+        }
+        if (differs('profileVersion')) {
+          tasks.push((async () => {
+            const taste = await withFreshAccessToken(getTasteProfile).catch(() => null)
+            if (taste) setTasteProfile(taste)
+            if (showProfile) {
+              setProfile(await withFreshAccessToken((accessToken) => getAccountProfile(accessToken)))
+            } else {
+              // Reload the profile next time it opens instead of showing old data.
+              setProfile(null)
+            }
+          })())
+        }
+        if (differs('homeVersion')) {
+          markHomeStale()
+        }
+        await Promise.allSettled(tasks)
+        setLibraryMeta((previous) => (previous ? { ...previous, ...meta } : meta))
       } catch {
         // Keep the loaded library when the background check fails; the next
         // resume retries.
@@ -9810,14 +9924,25 @@ function App() {
     function refreshOnFocus() {
       if (document.visibilityState === 'visible') void checkLibraryVersion()
     }
+    function refreshOnOnline() {
+      void checkLibraryVersion()
+    }
 
     document.addEventListener('visibilitychange', refreshWhenVisible)
     window.addEventListener('focus', refreshOnFocus)
+    window.addEventListener('online', refreshOnOnline)
+    // A window kept focusable on a second monitor never fires focus or
+    // visibility events, so check the cheap meta response on a slow timer too.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void checkLibraryVersion()
+    }, 60_000)
     return () => {
       document.removeEventListener('visibilitychange', refreshWhenVisible)
       window.removeEventListener('focus', refreshOnFocus)
+      window.removeEventListener('online', refreshOnOnline)
+      window.clearInterval(timer)
     }
-  }, [libraryMeta, reloadSongs, tokens?.userId, withFreshAccessToken])
+  }, [activeCollection, libraryMeta, markHomeStale, offlineMode, reloadSongs, showProfile, tokens?.userId, withFreshAccessToken])
 
   async function handleCreatePlaylist(name: string) {
     setActionError('')
@@ -11107,6 +11232,8 @@ function App() {
         libraryPaged={!offlineMode && libraryMeta?.searchMode === 'paged'}
         libraryTotal={libraryMeta?.songCount ?? songs.length}
         libraryVersion={libraryMeta?.libraryVersion ?? ''}
+        sharedPlaylistsVersion={libraryMeta?.sharedPlaylistsVersion ?? ''}
+        messagesVersion={libraryMeta?.messagesVersion ?? ''}
         currentSong={currentSong}
         duplicateBusy={duplicateBusy}
         duplicatePrompt={duplicatePrompt}

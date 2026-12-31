@@ -147,8 +147,15 @@ struct MainTabView: View {
             // The server watches the local folder itself; pick up new tracks or
             // metadata changes by checking the version before a full reload.
             Task {
-                if await library.refreshIfChanged(session: session) {
+                let changes = await library.refreshIfChanged(session: session)
+                if changes.contains(.catalogue) || changes.contains(.home) {
                     await home.refresh(session: session)
+                }
+                if changes.contains(.messages) {
+                    await messages.load(session: session)
+                }
+                if changes.contains(.profile) {
+                    await loadTasteProfile()
                 }
             }
             // Pick up songs added to a playlist that is downloaded here.

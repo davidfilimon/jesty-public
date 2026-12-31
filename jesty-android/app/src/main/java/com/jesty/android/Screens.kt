@@ -125,6 +125,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 import java.util.Calendar
@@ -881,13 +882,22 @@ fun MainScreen(viewModel: JestyViewModel) {
         viewModel.checkForUpdates(silent = true)
     }
     LaunchedEffect(Unit) {
-        if (viewModel.tokens?.role != "admin") return@LaunchedEffect
         while (true) {
-            viewModel.loadGenreLookup()
-            viewModel.loadAudioAnalysis()
+            if (viewModel.tokens?.role == "admin") {
+                viewModel.loadGenreLookup()
+                viewModel.loadAudioAnalysis()
+            } else {
+                // Regular listeners only get read-only progress so the import
+                // button can warn before an upload ends in a 409.
+                viewModel.loadLibraryStatus()
+            }
             val running = viewModel.genreStatus?.running == true || viewModel.analysisStatus?.running == true
             delay(if (running) 2000 else 20_000)
         }
+    }
+    // A local play marked Home stale; rebuild it when Home is visible.
+    LaunchedEffect(tab, viewModel.homeStale) {
+        if (tab == MainTab.Home && viewModel.homeStale) viewModel.loadHome()
     }
 
     Scaffold(
@@ -2394,8 +2404,8 @@ fun PlaylistDetailScreen(
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val id = details?.id ?: summary?.id
         if (uri != null && id != null) {
-            viewModel.uploadPlaylistCover(id, uri)
-            reloadNonce += 1
+            // Reload only after the upload finished, so the page does not fetch the old cover.
+            viewModel.uploadPlaylistCover(id, uri) { reloadNonce += 1 }
         }
     }
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -2415,6 +2425,19 @@ fun PlaylistDetailScreen(
             error = failure.message ?: "Could not load this playlist."
         }
         loading = false
+    }
+    // A shared playlist can change on another phone while this page stays open.
+    LaunchedEffect(summary?.id, smart?.id) {
+        if (summary == null && smart == null) return@LaunchedEffect
+        while (isActive) {
+            delay(15_000)
+            try {
+                if (summary != null) details = viewModel.fetchPlaylist(summary.id)
+                if (smart != null) smartDetails = viewModel.fetchSmartPlaylist(smart.id)
+            } catch (_: Exception) {
+                // Keep what is on screen; the next tick retries.
+            }
+        }
     }
 
     val allSongs = details?.songs ?: smartDetails?.songs ?: emptyList()
@@ -2565,8 +2588,7 @@ fun PlaylistDetailScreen(
                                     text = "Remove",
                                     secondary = true,
                                     onClick = {
-                                        viewModel.removePlaylistCover(coverId)
-                                        reloadNonce += 1
+                                        viewModel.removePlaylistCover(coverId) { reloadNonce += 1 }
                                     },
                                 )
                             }

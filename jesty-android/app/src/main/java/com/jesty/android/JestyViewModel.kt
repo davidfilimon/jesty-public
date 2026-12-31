@@ -201,6 +201,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var unreadMessages by mutableStateOf(0)
         private set
+    /** A local play changed the listening log, so Home needs a rebuild. */
+    var homeStale by mutableStateOf(false)
+        private set
     var sharedPlaylists by mutableStateOf<List<SharedPlaylistInfo>>(emptyList())
         private set
     var releases by mutableStateOf<List<ReleaseNotification>>(emptyList())
@@ -284,6 +287,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private val lyricsCache = mutableMapOf<String, SongLyrics?>()
     private var presenceJob: Job? = null
     private var devicesJob: Job? = null
+    private var messagesJob: Job? = null
     private var lastOfflineSyncAt = 0L
     private var syncingOffline = false
     private val tokenRefreshMutex = Mutex()
@@ -527,6 +531,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private fun startBackgroundLoops() {
         presenceJob?.cancel()
         devicesJob?.cancel()
+        messagesJob?.cancel()
         presenceJob = viewModelScope.launch {
             while (isActive) {
                 sendPresenceNow()
@@ -540,13 +545,22 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 delay(5_000)
             }
         }
+        // The unread badge belongs to the whole app, not only the Friends tab.
+        messagesJob = viewModelScope.launch {
+            while (isActive) {
+                loadMessageThreadsSuspend()
+                delay(15_000)
+            }
+        }
     }
 
     private fun stopBackgroundLoops() {
         presenceJob?.cancel()
         devicesJob?.cancel()
+        messagesJob?.cancel()
         presenceJob = null
         devicesJob = null
+        messagesJob = null
     }
 
     fun login(username: String, password: String) {
@@ -846,6 +860,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             }
             val path = "/api/home" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
             home = authorized { token -> api.get<HomeData>(path, token) }
+            homeStale = false
         } catch (error: Exception) {
             homeError = friendlyError(error)
         } finally {
@@ -869,7 +884,51 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             if (current == null || meta.libraryVersion != current.libraryVersion ||
                 meta.searchMode != current.searchMode) {
                 loadAllSuspend()
+                return@launch
             }
+            // Only the shelves whose server stamp moved are reloaded.
+            if ((meta.likedVersion ?: "") != (current.likedVersion ?: "")) {
+                try {
+                    likedIds = authorized { token -> api.get<List<Song>>("/api/songs/liked", token) }
+                        .map { it.id }.toSet()
+                    homeStale = true
+                } catch (_: Exception) {
+                    // Keep the current likes; the next resume retries.
+                }
+            }
+            if ((meta.ratingsVersion ?: "") != (current.ratingsVersion ?: "")) {
+                try {
+                    ratings = authorized { token -> api.get<List<SongRatingInfo>>("/api/ratings", token) }
+                        .associate { it.songId to it.rating }
+                } catch (_: Exception) {
+                    // Keep the current ratings.
+                }
+            }
+            if ((meta.playlistsVersion ?: "") != (current.playlistsVersion ?: "")) {
+                loadPlaylistsNow()
+                playlistCoverVersion += 1
+            }
+            if ((meta.messagesVersion ?: "") != (current.messagesVersion ?: "")) {
+                loadMessageThreadsSuspend()
+            }
+            if ((meta.profileVersion ?: "") != (current.profileVersion ?: "")) {
+                avatarVersion += 1
+                loadAccountProfile()
+                try {
+                    tasteProfile = authorized { token -> api.get<TasteProfile>("/api/account/taste", token) }
+                } catch (_: Exception) {
+                    // Older servers may not have a taste profile.
+                }
+            }
+            if ((meta.homeVersion ?: "") != (current.homeVersion ?: "")) {
+                homeStale = true
+            }
+            if ((meta.sharedPlaylistsVersion ?: "") != (current.sharedPlaylistsVersion ?: "")) {
+                loadSharedPlaylists()
+            }
+            libraryMeta = meta
+            // A downloaded playlist may have gained songs on another device.
+            syncDownloadedPlaylists(force = true)
         }
     }
 
@@ -1186,6 +1245,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 actionNotice = "Added to playlist."
                 loadPlaylists()
+                // A downloaded playlist picks up the new song right away.
+                syncDownloadedPlaylists(force = true)
             } catch (error: Exception) {
                 actionError = friendlyError(error)
             }
@@ -1203,6 +1264,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }.toString()
                 api.send("POST", "/api/songs/$songId/played", token, body)
             }
+            // The listening log steers Home; rebuild it next time Home is shown.
+            homeStale = true
         } catch (error: Exception) {
             if (error is ApiException && error.status == 0) {
                 pendingPlays.queuePlay(songId, sessionId, generation)
@@ -1227,6 +1290,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }.toString()
                 api.send("POST", "/api/songs/$songId/listened", token, body)
             }
+            homeStale = true
         } catch (error: Exception) {
             if (error is ApiException && error.status == 0) {
                 pendingPlays.queueResult(songId, sessionId, listenedSeconds, completed, generation)
@@ -1508,14 +1572,17 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMessageThreads() {
         if (tokens == null) return
-        viewModelScope.launch {
-            try {
-                val threads = authorized { token -> api.get<List<MessageThread>>("/api/messages/threads", token) }
-                messageThreads = threads
-                unreadMessages = threads.sumOf { it.unreadCount }
-            } catch (_: Exception) {
-                // Keep the current thread list.
-            }
+        viewModelScope.launch { loadMessageThreadsSuspend() }
+    }
+
+    private suspend fun loadMessageThreadsSuspend() {
+        if (tokens == null) return
+        try {
+            val threads = authorized { token -> api.get<List<MessageThread>>("/api/messages/threads", token) }
+            messageThreads = threads
+            unreadMessages = threads.sumOf { it.unreadCount }
+        } catch (_: Exception) {
+            // Keep the current thread list.
         }
     }
 
@@ -1982,6 +2049,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
         actionNotice = "Added to playlist."
         loadPlaylists()
+        syncDownloadedPlaylists(force = true)
     }
 
     suspend fun removeSongFromPlaylist(playlistId: String, songId: String) {
@@ -1990,6 +2058,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
         actionNotice = "Removed from playlist."
         loadPlaylists()
+        syncDownloadedPlaylists(force = true)
     }
 
     suspend fun deletePlaylist(playlistId: String) {
@@ -2329,11 +2398,37 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun loadGenreLookup() {
         if (tokens?.role != "admin") return
         viewModelScope.launch {
+            val wasRunning = genreStatus?.running == true
             try {
-                genreStatus = authorized { token -> api.get<GenreLookupStatus?>("/api/library/genres", token) }
+                val status = authorized { token -> api.get<GenreLookupStatus?>("/api/library/genres", token) }
+                genreStatus = status
                 genreError = null
+                // New genres, albums and covers need a fresh library and Home.
+                if (wasRunning && status?.running == false) {
+                    refreshLibrary()
+                    loadHome()
+                }
             } catch (error: Exception) {
                 genreError = friendlyError(error)
+            }
+        }
+    }
+
+    /** Read-only job progress for regular listeners, who cannot read admin endpoints. */
+    fun loadLibraryStatus() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                val status = authorized { token -> api.get<LibraryJobStatus>("/api/library/status", token) }
+                if (tokens?.role == "admin") return@launch
+                val wasRunning = genreStatus?.running == true
+                genreStatus = status.genres
+                if (wasRunning && status.genres?.running == false) {
+                    refreshLibrary()
+                    loadHome()
+                }
+            } catch (_: Exception) {
+                // Older servers do not expose this endpoint; import still works.
             }
         }
     }
@@ -2356,9 +2451,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun loadAudioAnalysis() {
         if (tokens?.role != "admin") return
         viewModelScope.launch {
+            val wasRunning = analysisStatus?.running == true
             try {
-                analysisStatus = authorized { token -> api.get<AudioAnalysisStatus?>("/api/library/analysis", token) }
+                val status = authorized { token -> api.get<AudioAnalysisStatus?>("/api/library/analysis", token) }
+                analysisStatus = status
                 analysisError = null
+                if (wasRunning && status?.running == false) {
+                    refreshLibrary()
+                    loadHome()
+                }
             } catch (error: Exception) {
                 analysisError = friendlyError(error)
             }
@@ -2530,7 +2631,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun uploadPlaylistCover(playlistId: String, uri: Uri) {
+    fun uploadPlaylistCover(playlistId: String, uri: Uri, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             actionError = null
             actionNotice = null
@@ -2546,13 +2647,14 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 playlistCoverVersion += 1
                 actionNotice = "Playlist cover updated."
+                onDone()
             } catch (error: Exception) {
                 actionError = friendlyError(error)
             }
         }
     }
 
-    fun removePlaylistCover(playlistId: String) {
+    fun removePlaylistCover(playlistId: String, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             actionError = null
             actionNotice = null
@@ -2560,6 +2662,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 authorized { token -> api.send("DELETE", "/api/playlists/$playlistId/cover", token) }
                 playlistCoverVersion += 1
                 actionNotice = "Playlist cover removed."
+                onDone()
             } catch (error: Exception) {
                 actionError = friendlyError(error)
             }
@@ -2608,13 +2711,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val status = authorized { token -> api.get<RadioDjStatus>("/api/radio-dj/status", token) }
                 radioDjStatus = status
+                radioDjStatusLoaded = true
                 if ((!status.enabled || !status.ttsConfigured) && radioDjEnabled) {
                     updateRadioDjEnabled(false)
                 }
             } catch (error: Exception) {
+                // A failed probe leaves the status unloaded so the next foreground
+                // or ensureRadioDjStatus() call retries instead of silencing the DJ.
                 radioDjStatusError = friendlyError(error)
             } finally {
-                radioDjStatusLoaded = true
                 radioDjStatusLoading = false
             }
         }

@@ -794,6 +794,7 @@ app.MapGet("/api/library/root", (
 // ?mode=paged or ?mode=full so a large-mode client can be tested on any library.
 app.MapGet("/api/library/meta", async (
     string? mode,
+    ClaimsPrincipal user,
     IConfiguration configuration,
     LibraryQueryService library,
     CancellationToken cancellationToken) =>
@@ -802,7 +803,14 @@ app.MapGet("/api/library/meta", async (
         1,
         configuration.GetValue<int?>("Library:PagedThreshold")
             ?? LibraryQueryService.DefaultPagedThreshold);
-    return Results.Ok(await library.GetMetaAsync(threshold, mode, cancellationToken));
+    // The per-user stamps let a client reload only the shelf that changed
+    // (likes, ratings, playlists, messages, profile, Home) after a resume.
+    var userId = user.GetUserId();
+    return Results.Ok(await library.GetMetaAsync(
+        threshold,
+        mode,
+        cancellationToken,
+        userId));
 }).RequireAuthorization("UserAccess");
 
 // The artist page's photo and discography. The client merges this with the songs
@@ -3722,6 +3730,18 @@ app.MapGet("/api/library/genres", (GenreLookupService genres) =>
 {
     return Results.Ok(genres.GetCurrent());
 }).RequireAuthorization("Admin");
+
+// Read-only progress for every listener: the import button is blocked while
+// metadata is being filled in, so a regular user needs to see that before
+// uploading instead of getting a 409 after the whole file is sent.
+app.MapGet("/api/library/status", (AudioAnalysisService analysis, GenreLookupService genres) =>
+{
+    return Results.Ok(new
+    {
+        analysis = analysis.GetCurrent(),
+        genres = genres.GetCurrent()
+    });
+}).RequireAuthorization("UserAccess");
 
 app.MapPost("/api/library/genres", (
     GenreLookupService genres) =>

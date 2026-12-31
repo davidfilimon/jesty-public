@@ -38,6 +38,8 @@ class MainActivity : ComponentActivity() {
         // The server watches the music folder itself; a light meta check picks
         // up new tracks or metadata changes without reloading unchanged data.
         viewModel.refreshLibraryIfChanged()
+        // Retry a Radio DJ status probe that failed at launch.
+        viewModel.ensureRadioDjStatus()
     }
 
     private fun handleConnectIntent(intent: Intent?) {

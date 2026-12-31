@@ -143,6 +143,20 @@ struct SongSearchEntry {
     let broadHaystack: String
 }
 
+/// Shelves whose server stamps moved since the last check. `.catalogue` means the
+/// whole library changed and was already reloaded.
+struct LibraryMetaChanges: OptionSet {
+    let rawValue: Int
+    static let catalogue = LibraryMetaChanges(rawValue: 1 << 0)
+    static let liked = LibraryMetaChanges(rawValue: 1 << 1)
+    static let ratings = LibraryMetaChanges(rawValue: 1 << 2)
+    static let playlists = LibraryMetaChanges(rawValue: 1 << 3)
+    static let messages = LibraryMetaChanges(rawValue: 1 << 4)
+    static let profile = LibraryMetaChanges(rawValue: 1 << 5)
+    static let home = LibraryMetaChanges(rawValue: 1 << 6)
+    static let sharedPlaylists = LibraryMetaChanges(rawValue: 1 << 7)
+}
+
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published private(set) var songs: [Song] = []
@@ -341,21 +355,63 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Lightweight foreground check: the server watches the music folder itself,
-    /// so only reload the whole library when `libraryVersion` changed.
+    /// so only reload the whole library when `libraryVersion` changed. The
+    /// per-shelf stamps let a resume reload just the shelf that moved.
     @discardableResult
-    func refreshIfChanged(session: Session) async -> Bool {
-        guard session.tokens != nil, !isLoading, inFlightLoad == nil else { return false }
+    func refreshIfChanged(session: Session) async -> LibraryMetaChanges {
+        guard session.tokens != nil, !isLoading, inFlightLoad == nil else { return [] }
         let modeOverride = UserDefaults.standard.string(forKey: "jesty-library-mode")
         let meta = try? await session.authorized { api, token in
             try await api.libraryMeta(token: token, mode: modeOverride)
         }
-        guard let meta else { return false }
-        if meta.libraryVersion == libraryMeta?.libraryVersion,
-           meta.searchMode == libraryMeta?.searchMode {
-            return false
+        guard let meta else { return [] }
+        let current = libraryMeta
+        if current == nil
+            || meta.libraryVersion != current?.libraryVersion
+            || meta.searchMode != current?.searchMode {
+            await refresh(session: session)
+            return .catalogue
         }
-        await refresh(session: session)
-        return true
+        var changes: LibraryMetaChanges = []
+        if (meta.likedVersion ?? "") != (current?.likedVersion ?? "") {
+            changes.insert(.liked)
+            if let liked = try? await session.authorized({ api, token in
+                try await api.likedSongs(token: token)
+            }) {
+                likedSongIds = Set(liked.map(\.id))
+                likedVersion += 1
+            }
+        }
+        if (meta.ratingsVersion ?? "") != (current?.ratingsVersion ?? "") {
+            changes.insert(.ratings)
+            if let list = try? await session.authorized({ api, token in
+                try await api.ratings(token: token)
+            }) {
+                var map: [UUID: Int] = [:]
+                for item in list {
+                    map[item.songId] = item.rating
+                }
+                ratings = map
+            }
+        }
+        if (meta.playlistsVersion ?? "") != (current?.playlistsVersion ?? "") {
+            changes.insert(.playlists)
+            await reloadPlaylists(session: session)
+        }
+        if (meta.messagesVersion ?? "") != (current?.messagesVersion ?? "") {
+            changes.insert(.messages)
+        }
+        if (meta.profileVersion ?? "") != (current?.profileVersion ?? "") {
+            changes.insert(.profile)
+        }
+        if (meta.homeVersion ?? "") != (current?.homeVersion ?? "") {
+            changes.insert(.home)
+        }
+        if (meta.sharedPlaylistsVersion ?? "") != (current?.sharedPlaylistsVersion ?? "") {
+            changes.insert(.sharedPlaylists)
+        }
+        libraryMeta = meta
+        return changes
     }
 
     func reset() {
@@ -557,6 +613,7 @@ final class LibraryStore: ObservableObject {
             try await session.authorized { api, token in
                 try await api.removeSongFromPlaylist(playlistId: playlistId, songId: songId, token: token)
             }
+            await reloadPlaylists(session: session)
         } catch {
             actionError = error.localizedDescription
         }

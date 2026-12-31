@@ -77,8 +77,9 @@ public sealed class ReleaseNotificationService(
             configuration.GetValue("Releases:MaxArtists", DefaultMaxArtists), 1, 30);
         var maxTotal = Math.Clamp(
             configuration.GetValue("Releases:MaxArtistsTotal", DefaultMaxArtistsTotal), 1, 500);
-        var cacheHours = Math.Clamp(
-            configuration.GetValue("Releases:CacheHours", DefaultCacheHours), 1, 168);
+        // The cache must outlive the refresh interval; otherwise the shelf is
+        // empty between the previous entries expiring and the next daily run.
+        var cacheHours = (int)CacheDuration(configuration).TotalHours;
         var delay = TimeSpan.FromMilliseconds(Math.Clamp(
             configuration.GetValue("Releases:RequestDelayMilliseconds", 250), 0, 5_000));
 
@@ -102,6 +103,15 @@ public sealed class ReleaseNotificationService(
         }
 
         await NotifyAsync(artistsByUser, cancellationToken);
+    }
+
+    internal static TimeSpan CacheDuration(IConfiguration configuration)
+    {
+        var refreshHours = Math.Clamp(
+            configuration.GetValue("Releases:RefreshHours", 24), 1, 168);
+        var configuredHours = Math.Clamp(
+            configuration.GetValue("Releases:CacheHours", DefaultCacheHours), 1, 168);
+        return TimeSpan.FromHours(Math.Max(configuredHours, refreshHours + 2));
     }
 
     /// <summary>

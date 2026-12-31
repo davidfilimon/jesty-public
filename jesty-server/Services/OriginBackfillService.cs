@@ -83,6 +83,7 @@ public sealed class OriginBackfillService(
                 foreach (var song in songsInGroup.Where(song => string.IsNullOrWhiteSpace(song.Country)))
                 {
                     song.Country = country;
+                    song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                     tagged++;
                     unsaved++;
                 }

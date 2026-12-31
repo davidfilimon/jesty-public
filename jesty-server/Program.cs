@@ -3641,6 +3641,8 @@ app.MapPost("/api/songs/scan", async (
     LocalMusicScanner scanner,
     MusicDbContext database,
     SongFileOrganizer organizer,
+    AudioAnalysisService analysis,
+    GenreLookupService genres,
     CancellationToken cancellationToken,
     bool? ifCountChanged = null) =>
 {
@@ -3677,6 +3679,10 @@ app.MapPost("/api/songs/scan", async (
                 }
             }
         }
+        // Whatever ran the scan (admin button, opening a client, background
+        // watcher or server sync), new or changed tracks get the same follow-up
+        // jobs as an upload instead of waiting for another scan to notice.
+        LibraryScanFollowUp.Request(result, analysis, genres);
         return Results.Ok(result);
     }
     finally

@@ -70,9 +70,9 @@ public sealed class LocalMusicImporter(
             // A scan failure leaves the valid uploads on disk for the next scan
             // instead of deleting media another owner may already have indexed.
             var result = await scanner.ScanIfCountChangedAsync(cancellationToken);
-            // New files get their audio features without the admin pressing the button.
-            analysis?.RequestRun();
-            genres?.RequestRun();
+            // New files get their audio features and metadata without the admin
+            // pressing a button; the follow-up is shared with every other scan.
+            LibraryScanFollowUp.Request(result, analysis, genres);
             return result;
         }
         finally

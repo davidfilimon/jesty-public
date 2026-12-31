@@ -91,7 +91,6 @@ public sealed class LocalLibraryWatcher(
         // Same follow-up as the upload path: features for recommendations and
         // the Deezer genre/cover/popularity lookup. Both queue a second run if
         // one is already in progress.
-        analysis?.RequestRun();
-        genres?.RequestRun();
+        LibraryScanFollowUp.Request(result, analysis, genres);
     }
 }

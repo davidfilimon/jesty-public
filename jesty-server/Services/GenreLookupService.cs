@@ -140,6 +140,7 @@ public sealed class GenreLookupService(
                     && !string.Equals(trimmed, english, StringComparison.Ordinal))
                 {
                     song.Genre = english.Length > 100 ? english[..100] : english;
+                    song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                     renamed++;
                 }
             }
@@ -274,6 +275,7 @@ public sealed class GenreLookupService(
                     song.Artist = artist.Length == 0
                         ? null
                         : artist.Length > 300 ? artist[..300] : artist;
+                    song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                     titleChanged = true;
                     tidied++;
                     unsaved++;
@@ -309,6 +311,7 @@ public sealed class GenreLookupService(
                         && song.ExternalPopularity != popularity)
                     {
                         song.ExternalPopularity = popularity;
+                        song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                         unsaved++;
                     }
                     unreachable = networkFailed ? unreachable + 1 : 0;
@@ -330,6 +333,7 @@ public sealed class GenreLookupService(
                     {
                         song.Genre = genre.Length > 100 ? genre[..100] : genre;
                         song.GenreFromTags = false;
+                        song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                         genreFound = true;
                         tagged++;
                         unsaved++;
@@ -339,6 +343,7 @@ public sealed class GenreLookupService(
                     {
                         song.Album = albumTitle.Length > 300 ? albumTitle[..300] : albumTitle;
                         song.AlbumFromTags = false;
+                        song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                         albumFound = true;
                         albums++;
                         unsaved++;
@@ -361,6 +366,7 @@ public sealed class GenreLookupService(
                         // leaving it there is worse than leaving the album empty.
                         song.Album = null;
                         song.AlbumFromTags = false;
+                        song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                         cleared++;
                         unsaved++;
                     }
@@ -401,6 +407,7 @@ public sealed class GenreLookupService(
                                 song.CoverSourceUrl = sourceUrl;
                             }
 
+                            song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                             covers++;
                             coverFound = true;
                             unsaved++;
@@ -481,6 +488,7 @@ public sealed class GenreLookupService(
                         foreach (var song in songs.Where(song => string.IsNullOrWhiteSpace(song.Country)))
                         {
                             song.Country = country;
+                            song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                             originsTagged++;
                             unsaved++;
                         }
@@ -832,6 +840,7 @@ public sealed class GenreLookupService(
                         && string.IsNullOrWhiteSpace(storedSong.CoverSourceUrl))
                     {
                         storedSong.CoverSourceUrl = coverUrl;
+                        storedSong.MetadataUpdatedAt = DateTimeOffset.UtcNow;
                         await writeDatabase.SaveChangesAsync();
                     }
                 }
@@ -1051,6 +1060,10 @@ public sealed class GenreLookupService(
             || !string.Equals(title, song.Title, StringComparison.Ordinal);
         song.Artist = artist.Length > 300 ? artist[..300] : artist;
         song.Title = title.Length > 300 ? title[..300] : title;
+        if (changed)
+        {
+            song.MetadataUpdatedAt = DateTimeOffset.UtcNow;
+        }
         return changed;
     }
 

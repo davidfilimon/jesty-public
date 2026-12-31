@@ -906,6 +906,18 @@ async function loadLibraryForSession(tokens: AuthTokens): Promise<LibraryData & 
     }
     const modeOverride = forced === 'paged' || forced === 'full' ? forced : undefined
     const meta = await getLibraryMeta(accessToken, modeOverride).catch(() => null)
+    if (meta?.libraryVersion) {
+      // A new library version can mean fresh covers or artwork fetched by the
+      // server's metadata lookup; every listener must drop the old cover cache,
+      // not only admins polling the lookup status.
+      try {
+        const storedVersion = window.localStorage.getItem('jesty-library-version')
+        if (storedVersion !== meta.libraryVersion) invalidateCovers()
+        window.localStorage.setItem('jesty-library-version', meta.libraryVersion)
+      } catch {
+        // Storage can be refused; the covers still refresh for this session.
+      }
+    }
     const paged = meta?.searchMode === 'paged'
     const [songs, likedSongs, playlists, ratingList, smartPlaylists] = await Promise.all([
       paged ? Promise.resolve([] as Song[]) : getSongs(accessToken),

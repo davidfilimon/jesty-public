@@ -97,6 +97,9 @@ public sealed class GenreLookupServiceTests
         var fixedAlbum = await database.Songs.SingleAsync(song => song.Id == drive.Id);
         Assert.Equal("Rap/Hip Hop", filled.Genre);
         Assert.False(filled.GenreFromTags);
+        Assert.NotNull(filled.MetadataUpdatedAt);
+        Assert.NotNull(replaced.MetadataUpdatedAt);
+        Assert.NotNull(fixedAlbum.MetadataUpdatedAt);
         Assert.Equal("Rap/Hip Hop", replaced.Genre);
         Assert.False(replaced.GenreFromTags);
         Assert.Equal("Rock", untouched.Genre);

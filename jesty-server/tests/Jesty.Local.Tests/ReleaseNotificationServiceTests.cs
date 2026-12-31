@@ -203,6 +203,22 @@ public sealed class ReleaseNotificationServiceTests
     }
 
     [Fact]
+    public void CacheDurationOutlivesTheRefreshInterval()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Releases:CacheHours"] = "12",
+                ["Releases:RefreshHours"] = "24"
+            })
+            .Build();
+
+        Assert.Equal(
+            TimeSpan.FromHours(26),
+            ReleaseNotificationService.CacheDuration(configuration));
+    }
+
+    [Fact]
     public async Task PlaceholderArtistsAreNotLookedUp()
     {
         await using var database = CreateDatabase();

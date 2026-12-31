@@ -857,6 +857,22 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun refreshLibraryNow() = loadAllSuspend()
 
+    fun refreshLibraryIfChanged() {
+        if (tokens == null || loadingLibrary) return
+        viewModelScope.launch {
+            val meta = try {
+                authorized { token -> api.get<LibraryMeta>("/api/library/meta", token) }
+            } catch (_: Exception) {
+                return@launch
+            }
+            val current = libraryMeta
+            if (current == null || meta.libraryVersion != current.libraryVersion ||
+                meta.searchMode != current.searchMode) {
+                loadAllSuspend()
+            }
+        }
+    }
+
     fun updateHomeFilters(next: HomeFilters) {
         if (next == homeFilters) return
         homeFilters = next

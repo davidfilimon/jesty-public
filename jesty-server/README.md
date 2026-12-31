@@ -586,9 +586,14 @@ modified.
 The database listens on `127.0.0.1:5432`; the API command above binds only to
 localhost. The API applies its EF Core migrations at startup. Set `Music__Root`
 to another local directory if needed. Audio reaches the library either through
-the upload dialog or by copying files into `Music__Root` and running a scan
-(`POST /api/songs/scan`). The scanner indexes the files in place and files each
-track under its album folder from the embedded metadata.
+the upload dialog, by copying files into `Music__Root` (a background watcher
+indexes new or changed files every `Library:ScanIntervalSeconds`, 90 seconds by
+default, and starts the audio analysis and metadata/popularity lookup
+automatically), or by running a scan (`POST /api/songs/scan`). The scanner
+indexes the files in place and files each track under its album folder from the
+embedded metadata. Clients refresh themselves when `libraryVersion` from
+`/api/library/meta` changes, so no admin client has to be open for the library
+to stay current.
 
 Mood analysis is optional and needs `ffmpeg` plus Python 3 with `numpy` (the
 install script installs `python3-numpy` through apt, dnf or pacman). Configure it
@@ -939,8 +944,8 @@ curl http://127.0.0.1:5080/api/songs/<song-id> \
 
 The scanner recognizes WAV, MP3, FLAC, M4A, AAC, OGG, and OPUS files, and reads
 their duration, artist, album, genre and year without changing the original files.
-The automatic scan at startup only runs when the file count changed
-(`?ifCountChanged=true`), so **Rescan library** in the UI (`POST /api/songs/scan`)
+The background watcher and the automatic scan at startup only run when the file
+count changed, so **Rescan library** in the UI (`POST /api/songs/scan`)
 is what re-reads the tags of every file, including tracks that were indexed
 before you edited their metadata. Songs whose tags were edited in the UI are
 never overwritten by a scan. If a file carries no genre or year tag, nothing is

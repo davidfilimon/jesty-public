@@ -340,6 +340,24 @@ final class LibraryStore: ObservableObject {
         await load(session: session)
     }
 
+    /// Lightweight foreground check: the server watches the music folder itself,
+    /// so only reload the whole library when `libraryVersion` changed.
+    @discardableResult
+    func refreshIfChanged(session: Session) async -> Bool {
+        guard session.tokens != nil, !isLoading, inFlightLoad == nil else { return false }
+        let modeOverride = UserDefaults.standard.string(forKey: "jesty-library-mode")
+        let meta = try? await session.authorized { api, token in
+            try await api.libraryMeta(token: token, mode: modeOverride)
+        }
+        guard let meta else { return false }
+        if meta.libraryVersion == libraryMeta?.libraryVersion,
+           meta.searchMode == libraryMeta?.searchMode {
+            return false
+        }
+        await refresh(session: session)
+        return true
+    }
+
     func reset() {
         inFlightLoad?.cancel()
         inFlightLoad = nil

@@ -9768,15 +9768,44 @@ function App() {
     if (!tokens?.userId) return
 
     let wasVisible = document.visibilityState === 'visible'
+    let checkInFlight = false
+    async function checkLibraryVersion() {
+      if (checkInFlight) return
+      const session = tokensRef.current
+      if (!session) return
+      checkInFlight = true
+      try {
+        // The server watches the music folder itself; a resume only needs the
+        // small meta response to know whether the library changed.
+        const meta = await withFreshAccessToken((accessToken) => getLibraryMeta(accessToken))
+        const current = libraryMeta
+        if (meta.libraryVersion !== (current?.libraryVersion ?? '')
+          || meta.searchMode !== (current?.searchMode ?? '')) {
+          await reloadSongs()
+        }
+      } catch {
+        // Keep the loaded library when the background check fails; the next
+        // resume retries.
+      } finally {
+        checkInFlight = false
+      }
+    }
     function refreshWhenVisible() {
       const isVisible = document.visibilityState === 'visible'
-      if (isVisible && !wasVisible) void reloadSongs()
+      if (isVisible && !wasVisible) void checkLibraryVersion()
       wasVisible = isVisible
+    }
+    function refreshOnFocus() {
+      if (document.visibilityState === 'visible') void checkLibraryVersion()
     }
 
     document.addEventListener('visibilitychange', refreshWhenVisible)
-    return () => document.removeEventListener('visibilitychange', refreshWhenVisible)
-  }, [reloadSongs, tokens?.userId])
+    window.addEventListener('focus', refreshOnFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+      window.removeEventListener('focus', refreshOnFocus)
+    }
+  }, [libraryMeta, reloadSongs, tokens?.userId, withFreshAccessToken])
 
   async function handleCreatePlaylist(name: string) {
     setActionError('')

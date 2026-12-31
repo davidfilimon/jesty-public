@@ -1040,6 +1040,41 @@ describe('Jesty UI', () => {
     expect(scanCallOrder[1]).toBeLessThan(getSongsCallOrder[1] ?? Infinity)
   })
 
+  it('reloads the library on resume only when libraryVersion changed', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v1',
+      searchMode: 'full',
+      threshold: 20000,
+    })
+    render(<App />)
+    openLibrary()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+    await waitFor(() => expect(getSongs).toHaveBeenCalledTimes(1))
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(getLibraryMeta).toHaveBeenCalledTimes(2))
+    expect(getSongs).toHaveBeenCalledTimes(1)
+
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v2',
+      searchMode: 'full',
+      threshold: 20000,
+    })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(getSongs).toHaveBeenCalledTimes(2))
+  })
+
   it('imports local audio files dropped into the library dialog', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     const importedSong = {

@@ -129,6 +129,7 @@ builder.Services.AddScoped<ReleaseNotificationService>();
 builder.Services.AddSingleton<IPushSender, ApnsPushSender>();
 builder.Services.AddHostedService<ReleaseRefreshService>();
 builder.Services.AddHostedService<SharedPlaylistCleanupService>();
+builder.Services.AddHostedService<LocalLibraryWatcher>();
 builder.Services.AddSingleton<AudioAnalysisService>();
 builder.Services.AddSingleton<ArtistOriginLookupService>();
 builder.Services.AddHostedService<OriginBackfillService>();

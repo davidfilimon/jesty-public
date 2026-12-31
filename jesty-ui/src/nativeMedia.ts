@@ -44,7 +44,10 @@ export function desktopShellAvailable(): boolean {
 // Every media frame gets a monotonic sequence number. The desktop bridge runs
 // requests on separate threads, so a slow pause frame from the previous track
 // could otherwise land after the new track and leave Discord showing old data.
-let mediaStateSequence = 0
+// Seeded from the wall clock so a page reload (Cmd+R / F5) starts above the
+// sequence the desktop shell last accepted; starting again from 0 made Rust
+// drop every frame as stale until the app restarted.
+let mediaStateSequence = Date.now() * 1000
 
 function nextMediaSequence(): number {
   mediaStateSequence += 1

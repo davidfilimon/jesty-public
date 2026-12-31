@@ -41,6 +41,8 @@ public sealed class LocalMusicScanner(
         return await ScanPathsAsync(root, audioPaths, indexedSongs, cancellationToken);
     }
 
+    public bool HasMusicRoot() => Directory.Exists(GetMusicRoot());
+
     public async Task<ScanResult> ScanIfCountChangedAsync(
         CancellationToken cancellationToken = default)
     {

@@ -722,12 +722,15 @@ struct JestyAPI {
     func similarSongs(
         songId: UUID,
         count: Int = 20,
-        token: String
+        token: String,
+        exclude: [UUID] = []
     ) async throws -> [Recommendation] {
-        let data = try await send(
-            "/api/songs/\(songId)/similar?count=\(count)",
-            token: token
-        )
+        var path = "/api/songs/\(songId)/similar?count=\(count)"
+        if !exclude.isEmpty {
+            let ids = exclude.prefix(200).map(\.uuidString).joined(separator: ",")
+            path += "&exclude=\(ids)"
+        }
+        let data = try await send(path, token: token)
         return try JestyJSON.decoder.decode([Recommendation].self, from: data)
     }
 

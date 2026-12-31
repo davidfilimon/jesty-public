@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import type { MessagePerson, PlaylistSummary, Song } from './api'
+import type { MessagePerson, PlaylistSummary, Song, WithAccessToken } from './api'
 import { MessagesView } from './MessagesView'
 
 /**
@@ -8,6 +8,7 @@ import { MessagesView } from './MessagesView'
  */
 export function QuickChat({
   accessToken,
+  withAccessToken,
   currentUserId,
   person,
   onClose,
@@ -21,6 +22,7 @@ export function QuickChat({
   onMessageSent,
 }: {
   accessToken: string
+  withAccessToken?: WithAccessToken
   currentUserId: string
   person: MessagePerson
   onClose: () => void
@@ -59,6 +61,7 @@ export function QuickChat({
           compact
           onClose={onClose}
           accessToken={accessToken}
+          withAccessToken={withAccessToken}
           currentUserId={currentUserId}
           onPlaySong={onPlaySong}
           onOpenArtist={onOpenArtist}

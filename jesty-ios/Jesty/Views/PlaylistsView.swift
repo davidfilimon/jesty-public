@@ -141,6 +141,14 @@ struct PlaylistsView: View {
             .task {
                 await shared.load(session: session)
                 await loadSmartPlaylists()
+                // Shared playlists and smart rules can change on another device
+                // while this tab stays open, so refresh them quietly.
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    if Task.isCancelled { break }
+                    await shared.load(session: session)
+                    await loadSmartPlaylists()
+                }
             }
             .onChange(of: path) { _, newPath in
                 guard newPath.isEmpty else { return }

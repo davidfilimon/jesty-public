@@ -67,9 +67,16 @@ fun AdminLibrarySections(viewModel: JestyViewModel) {
         }
         NoticeNote(viewModel.importNotice)
         ErrorNote(viewModel.importError)
+        if (viewModel.genreStatus?.running == true) {
+            Text(
+                "Library metadata is being filled in. Wait for it to finish, then import.",
+                color = JestyColors.Secondary,
+                fontSize = 12.sp,
+            )
+        }
         PillButton(
             text = if (viewModel.importingSongs) "Uploading…" else "Import songs",
-            enabled = !viewModel.importingSongs,
+            enabled = !viewModel.importingSongs && viewModel.genreStatus?.running != true,
             secondary = true,
             onClick = { importer.launch(arrayOf("audio/*")) },
         )

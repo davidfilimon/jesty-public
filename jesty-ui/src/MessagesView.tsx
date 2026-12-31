@@ -12,6 +12,7 @@ import {
   type MessagePerson,
   type MessageThread,
   type UserSearchResult,
+  type WithAccessToken,
 } from './api'
 import type { PlaylistSummary, Song } from './api'
 import { Avatar } from './Avatar'
@@ -47,6 +48,7 @@ function preview(message: ChatMessage | null): string {
 
 export function MessagesView({
   accessToken,
+  withAccessToken,
   currentUserId,
   onPlaySong,
   onOpenArtist,
@@ -61,6 +63,8 @@ export function MessagesView({
   onMessageSent,
 }: {
   accessToken: string
+  /** Re-runs requests with a refreshed token after a 401. */
+  withAccessToken?: WithAccessToken
   currentUserId: string
   onPlaySong: (song: Song, queue: Song[], queueName: string, index: number) => void
   onOpenArtist: (name: string) => void
@@ -96,6 +100,10 @@ export function MessagesView({
   // message it just appended instead of replacing it with a stale poll reply.
   const skipReloadRef = useRef(false)
   const selectedId = selected?.userId ?? null
+  const authorized = useMemo<WithAccessToken>(
+    () => withAccessToken ?? ((action) => action(accessToken)),
+    [accessToken, withAccessToken],
+  )
   const onConversationReadRef = useRef(onConversationRead)
   useEffect(() => {
     onConversationReadRef.current = onConversationRead
@@ -114,8 +122,8 @@ export function MessagesView({
       // Load the thread list and the open conversation together so the sidebar
       // preview and the chat never disagree about the newest message.
       const [threadsResult, conversationResult] = await Promise.allSettled([
-        getMessageThreads(accessToken),
-        selectedId ? getConversation(accessToken, selectedId) : Promise.resolve([] as ChatMessage[]),
+        authorized((token) => getMessageThreads(token)),
+        selectedId ? authorized((token) => getConversation(token, selectedId)) : Promise.resolve([] as ChatMessage[]),
       ])
       if (!active) return
 
@@ -134,7 +142,7 @@ export function MessagesView({
         setError('')
         setMessagesLoading(false)
         if (rows.some((message) => message.recipient.userId === currentUserId && !message.isRead)) {
-          await markMessagesRead(accessToken, selectedId).catch(() => undefined)
+          await authorized((token) => markMessagesRead(token, selectedId)).catch(() => undefined)
           if (active) {
             setThreads((current) => current.map((thread) =>
               thread.person.userId === selectedId ? { ...thread, unreadCount: 0 } : thread))
@@ -155,7 +163,7 @@ export function MessagesView({
       active = false
       window.clearInterval(timer)
     }
-  }, [accessToken, currentUserId, selectedId, revision])
+  }, [authorized, currentUserId, selectedId, revision])
 
   useEffect(() => {
     // jsdom and some embedded webviews do not implement scrollIntoView.
@@ -176,7 +184,7 @@ export function MessagesView({
     const timer = window.setTimeout(async () => {
       setSearchingPeople(true)
       try {
-        const rows = await searchUsers(accessToken, term)
+        const rows = await authorized((token) => searchUsers(token, term))
         if (active) setPeople(rows.filter((row) => row.userId !== currentUserId))
       } catch {
         if (active) setPeople([])
@@ -189,7 +197,7 @@ export function MessagesView({
       active = false
       window.clearTimeout(timer)
     }
-  }, [accessToken, currentUserId, search])
+  }, [authorized, currentUserId, search])
 
   const searchTerm = search.trim().toLowerCase()
   const visibleThreads = searchTerm
@@ -207,11 +215,11 @@ export function MessagesView({
     if (!selected || !text || sending) return
     setSending(true)
     try {
-      const message = await sendChatMessage(accessToken, {
+      const message = await authorized((token) => sendChatMessage(token, {
         recipientUserId: selected.userId,
         kind: 'text',
         text,
-      })
+      }))
       setMessages((current) => [...current, message])
       setComposer('')
       setThreads((current) => {
@@ -234,7 +242,7 @@ export function MessagesView({
 
   async function playSharedPlaylist(message: ChatMessage) {
     try {
-      const details = await getMessagePlaylist(accessToken, message.id)
+      const details = await authorized((token) => getMessagePlaylist(token, message.id))
       const first = details.songs[0]
       if (!first) {
         setNotice('This playlist is empty.')
@@ -249,7 +257,7 @@ export function MessagesView({
 
   async function saveSharedPlaylist(message: ChatMessage) {
     try {
-      const copy = await copyMessagePlaylist(accessToken, message.id)
+      const copy = await authorized((token) => copyMessagePlaylist(token, message.id))
       onPlaylistCopied?.(copy)
       setNotice(`Saved “${copy.name}” to your library.`)
     } catch (cause) {

@@ -33,6 +33,15 @@ class MainActivity : ComponentActivity() {
         handleConnectIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // The server watches the music folder itself; a light meta check picks
+        // up new tracks or metadata changes without reloading unchanged data.
+        viewModel.refreshLibraryIfChanged()
+        // Retry a Radio DJ status probe that failed at launch.
+        viewModel.ensureRadioDjStatus()
+    }
+
     private fun handleConnectIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme?.lowercase() == "jesty" && data.host?.lowercase() == "connect") {

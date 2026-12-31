@@ -16,6 +16,7 @@ struct ArtistView: View {
     @EnvironmentObject private var session: Session
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var home: HomeStore
     @EnvironmentObject private var share: ShareCoordinator
     @Environment(\.dismiss) private var dismiss
 
@@ -579,6 +580,8 @@ struct ArtistView: View {
                 }
             }
             blocked = next
+            // Blocking an artist removes its tracks from Home and the radio.
+            home.markStale()
         } catch {
             blockError = error.localizedDescription
         }

@@ -16,6 +16,7 @@ import coil.ImageLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -201,6 +202,9 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var unreadMessages by mutableStateOf(0)
         private set
+    /** A local play changed the listening log, so Home needs a rebuild. */
+    var homeStale by mutableStateOf(false)
+        private set
     var sharedPlaylists by mutableStateOf<List<SharedPlaylistInfo>>(emptyList())
         private set
     var releases by mutableStateOf<List<ReleaseNotification>>(emptyList())
@@ -284,6 +288,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private val lyricsCache = mutableMapOf<String, SongLyrics?>()
     private var presenceJob: Job? = null
     private var devicesJob: Job? = null
+    private var messagesJob: Job? = null
     private var lastOfflineSyncAt = 0L
     private var syncingOffline = false
     private val tokenRefreshMutex = Mutex()
@@ -442,10 +447,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                     val refreshToken = latest.refreshToken.takeIf { it.isNotBlank() }
                         ?: throw ApiException(401, "Sign in again.")
                     val refreshed = try {
-                        val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
-                        JestyJson.decodeFromString<AuthTokens>(
-                            api.raw("POST", "/api/auth/refresh", body = body)
-                        )
+                        // The server rotates the refresh token as soon as it answers;
+                        // a cancelled screen/tab must not drop the new pair and leave
+                        // the next request signing the user out.
+                        withContext(NonCancellable) {
+                            val body = buildJsonObject { put("refreshToken", refreshToken) }.toString()
+                            JestyJson.decodeFromString<AuthTokens>(
+                                api.raw("POST", "/api/auth/refresh", body = body)
+                            )
+                        }
                     } catch (refreshError: ApiException) {
                         // Only drop the session if it is still the one whose refresh
                         // token the server rejected; a sign-out or a new sign-in that
@@ -480,180 +490,12 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun expireSession() {
         if (tokens == null) return
-        updateTokens(null)
-        viewModelScope.launch {
-            stopBackgroundLoops()
-            party.reset()
-            player.stop()
-            offline.deactivate()
-            pendingPlays.deactivate()
-            songs = emptyList()
-            libraryMeta = null
-            likedIds = emptySet()
-            ratings = emptyMap()
-            playlists = emptyList()
-            smartPlaylists = emptyList()
-            tasteProfile = null
-            tasteBusy = false
-            tasteError = null
-            home = null
-            homeError = null
-            libraryError = null
-            actionError = null
-            actionNotice = null
-            friends = emptyList()
-            messageThreads = emptyList()
-            unreadMessages = 0
-            sharedPlaylists = emptyList()
-            releases = emptyList()
-            releasesSeenDate = null
-            devices = null
-            sessions = emptyList()
-            accountProfile = null
-            lyricsCache.clear()
-            clearImageCaches()
-        }
-    }
-
-    suspend fun <T> withApi(block: suspend (ApiClient, String) -> T): T =
-        authorized { token -> block(api, token) }
-
-    private fun activateOffline() {
-        val current = tokens ?: return
-        offline.activate(current.userId, serverUrl)
-        pendingPlays.activate(current.userId, serverUrl)
-    }
-
-    private fun startBackgroundLoops() {
-        presenceJob?.cancel()
-        devicesJob?.cancel()
-        presenceJob = viewModelScope.launch {
-            while (isActive) {
-                sendPresenceNow()
-                flushPendingPlays()
-                delay(20_000)
-            }
-        }
-        devicesJob = viewModelScope.launch {
-            while (isActive) {
-                pollDevices()
-                delay(5_000)
-            }
-        }
-    }
-
-    private fun stopBackgroundLoops() {
-        presenceJob?.cancel()
-        devicesJob?.cancel()
-        presenceJob = null
-        devicesJob = null
-    }
-
-    fun login(username: String, password: String) {
-        viewModelScope.launch {
-            signingIn = true
-            authError = null
-            try {
-                val body = buildJsonObject {
-                    put("username", username.trim())
-                    put("password", password)
-                    put("clientId", clientId())
-                    put("deviceName", deviceName())
-                }.toString()
-                val result = JestyJson.decodeFromString<AuthTokens>(
-                    api.raw("POST", "/api/auth/login", body = body)
-                )
-                updateTokens(result)
-                activateOffline()
-                startBackgroundLoops()
-                loadAll()
-            } catch (error: Exception) {
-                authError = if (error is ApiException && error.status == 401) {
-                    "Invalid username or password."
-                } else {
-                    friendlyError(error)
-                }
-            } finally {
-                signingIn = false
-            }
-        }
-    }
-
-    fun register(username: String, email: String, password: String, inviteCode: String) {
-        viewModelScope.launch {
-            signingIn = true
-            authError = null
-            try {
-                val body = buildJsonObject {
-                    put("username", username.trim())
-                    if (email.isNotBlank()) put("email", email.trim())
-                    put("password", password)
-                    if (inviteCode.isNotBlank()) put("inviteCode", inviteCode.trim())
-                    put("clientId", clientId())
-                    put("deviceName", deviceName())
-                }.toString()
-                val result = JestyJson.decodeFromString<AuthTokens>(
-                    api.raw("POST", "/api/auth/register", body = body)
-                )
-                updateTokens(result)
-                activateOffline()
-                startBackgroundLoops()
-                loadAll()
-            } catch (error: Exception) {
-                authError = if (error is ApiException && error.status == 409) {
-                    "That username or email is already registered."
-                } else {
-                    friendlyError(error)
-                }
-            } finally {
-                signingIn = false
-            }
-        }
-    }
-
-    fun signOut() {
-        val current = tokens
-        // Clear the local session immediately; revoking the refresh token is best
-        // effort and must never hold the user on a spinner while offline.
         stopBackgroundLoops()
         party.reset()
         player.stop()
+        // Same full reset as signing out, so an expired admin session does not
+        // leave admin state behind for the next account that signs in.
         clearLocalSession(removeDownloads = false)
-        if (current != null) {
-            viewModelScope.launch {
-                try {
-                    withTimeoutOrNull(2_000) {
-                        val body = buildJsonObject { put("refreshToken", current.refreshToken) }.toString()
-                        api.send("POST", "/api/auth/logout", body = body)
-                    }
-                } catch (_: Exception) {
-                    // Signing out locally must succeed even if the server is unreachable.
-                }
-            }
-        }
-    }
-
-    fun clearAccountDeleteError() {
-        accountDeleteError = null
-    }
-
-    fun deleteAccount() {
-        if (accountDeleteBusy) return
-        viewModelScope.launch {
-            accountDeleteBusy = true
-            accountDeleteError = null
-            try {
-                authorized { token -> api.send("DELETE", "/api/account", token) }
-                stopBackgroundLoops()
-                party.reset()
-                player.stop()
-                clearLocalSession(removeDownloads = true)
-            } catch (error: Exception) {
-                accountDeleteError = friendlyError(error)
-            } finally {
-                accountDeleteBusy = false
-            }
-        }
     }
 
     private fun clearLocalSession(removeDownloads: Boolean) {
@@ -846,6 +688,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             }
             val path = "/api/home" + if (params.isEmpty()) "" else "?" + params.joinToString("&")
             home = authorized { token -> api.get<HomeData>(path, token) }
+            homeStale = false
         } catch (error: Exception) {
             homeError = friendlyError(error)
         } finally {
@@ -856,6 +699,66 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun refreshHomeNow() = loadHomeSuspend(true)
 
     suspend fun refreshLibraryNow() = loadAllSuspend()
+
+    fun refreshLibraryIfChanged() {
+        if (tokens == null || loadingLibrary) return
+        viewModelScope.launch {
+            val meta = try {
+                authorized { token -> api.get<LibraryMeta>("/api/library/meta", token) }
+            } catch (_: Exception) {
+                return@launch
+            }
+            val current = libraryMeta
+            if (current == null || meta.libraryVersion != current.libraryVersion ||
+                meta.searchMode != current.searchMode) {
+                loadAllSuspend()
+                return@launch
+            }
+            // Only the shelves whose server stamp moved are reloaded.
+            if ((meta.likedVersion ?: "") != (current.likedVersion ?: "")) {
+                try {
+                    likedIds = authorized { token -> api.get<List<Song>>("/api/songs/liked", token) }
+                        .map { it.id }.toSet()
+                    homeStale = true
+                } catch (_: Exception) {
+                    // Keep the current likes; the next resume retries.
+                }
+            }
+            if ((meta.ratingsVersion ?: "") != (current.ratingsVersion ?: "")) {
+                try {
+                    ratings = authorized { token -> api.get<List<SongRatingInfo>>("/api/ratings", token) }
+                        .associate { it.songId to it.rating }
+                } catch (_: Exception) {
+                    // Keep the current ratings.
+                }
+            }
+            if ((meta.playlistsVersion ?: "") != (current.playlistsVersion ?: "")) {
+                loadPlaylistsNow()
+                playlistCoverVersion += 1
+            }
+            if ((meta.messagesVersion ?: "") != (current.messagesVersion ?: "")) {
+                loadMessageThreadsSuspend()
+            }
+            if ((meta.profileVersion ?: "") != (current.profileVersion ?: "")) {
+                avatarVersion += 1
+                loadAccountProfile()
+                try {
+                    tasteProfile = authorized { token -> api.get<TasteProfile>("/api/account/taste", token) }
+                } catch (_: Exception) {
+                    // Older servers may not have a taste profile.
+                }
+            }
+            if ((meta.homeVersion ?: "") != (current.homeVersion ?: "")) {
+                homeStale = true
+            }
+            if ((meta.sharedPlaylistsVersion ?: "") != (current.sharedPlaylistsVersion ?: "")) {
+                loadSharedPlaylists()
+            }
+            libraryMeta = meta
+            // A downloaded playlist may have gained songs on another device.
+            syncDownloadedPlaylists(force = true)
+        }
+    }
 
     fun updateHomeFilters(next: HomeFilters) {
         if (next == homeFilters) return
@@ -1170,6 +1073,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 actionNotice = "Added to playlist."
                 loadPlaylists()
+                // A downloaded playlist picks up the new song right away.
+                syncDownloadedPlaylists(force = true)
             } catch (error: Exception) {
                 actionError = friendlyError(error)
             }
@@ -1187,6 +1092,8 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }.toString()
                 api.send("POST", "/api/songs/$songId/played", token, body)
             }
+            // The listening log steers Home; rebuild it next time Home is shown.
+            homeStale = true
         } catch (error: Exception) {
             if (error is ApiException && error.status == 0) {
                 pendingPlays.queuePlay(songId, sessionId, generation)
@@ -1211,6 +1118,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }.toString()
                 api.send("POST", "/api/songs/$songId/listened", token, body)
             }
+            homeStale = true
         } catch (error: Exception) {
             if (error is ApiException && error.status == 0) {
                 pendingPlays.queueResult(songId, sessionId, listenedSeconds, completed, generation)
@@ -1492,14 +1400,17 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMessageThreads() {
         if (tokens == null) return
-        viewModelScope.launch {
-            try {
-                val threads = authorized { token -> api.get<List<MessageThread>>("/api/messages/threads", token) }
-                messageThreads = threads
-                unreadMessages = threads.sumOf { it.unreadCount }
-            } catch (_: Exception) {
-                // Keep the current thread list.
-            }
+        viewModelScope.launch { loadMessageThreadsSuspend() }
+    }
+
+    private suspend fun loadMessageThreadsSuspend() {
+        if (tokens == null) return
+        try {
+            val threads = authorized { token -> api.get<List<MessageThread>>("/api/messages/threads", token) }
+            messageThreads = threads
+            unreadMessages = threads.sumOf { it.unreadCount }
+        } catch (_: Exception) {
+            // Keep the current thread list.
         }
     }
 
@@ -1949,8 +1860,19 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun fetchSimilarSongs(songId: String, count: Int = 20): List<Recommendation> =
-        authorized { token -> api.get<List<Recommendation>>("/api/songs/$songId/similar?count=$count", token) }
+    suspend fun fetchSimilarSongs(
+        songId: String,
+        count: Int = 20,
+        exclude: List<String> = emptyList(),
+    ): List<Recommendation> {
+        val excluded = exclude.takeLast(200).joinToString(",")
+        val path = if (excluded.isEmpty()) {
+            "/api/songs/$songId/similar?count=$count"
+        } else {
+            "/api/songs/$songId/similar?count=$count&exclude=$excluded"
+        }
+        return authorized { token -> api.get<List<Recommendation>>(path, token) }
+    }
 
     suspend fun fetchPublicProfile(userId: String): PublicUserProfile =
         authorized { token -> api.get<PublicUserProfile>("/api/users/$userId/profile", token) }
@@ -1966,6 +1888,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
         actionNotice = "Added to playlist."
         loadPlaylists()
+        syncDownloadedPlaylists(force = true)
     }
 
     suspend fun removeSongFromPlaylist(playlistId: String, songId: String) {
@@ -1974,6 +1897,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
         actionNotice = "Removed from playlist."
         loadPlaylists()
+        syncDownloadedPlaylists(force = true)
     }
 
     suspend fun deletePlaylist(playlistId: String) {
@@ -2313,11 +2237,37 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun loadGenreLookup() {
         if (tokens?.role != "admin") return
         viewModelScope.launch {
+            val wasRunning = genreStatus?.running == true
             try {
-                genreStatus = authorized { token -> api.get<GenreLookupStatus?>("/api/library/genres", token) }
+                val status = authorized { token -> api.get<GenreLookupStatus?>("/api/library/genres", token) }
+                genreStatus = status
                 genreError = null
+                // New genres, albums and covers need a fresh library and Home.
+                if (wasRunning && status?.running == false) {
+                    refreshLibrary()
+                    loadHome()
+                }
             } catch (error: Exception) {
                 genreError = friendlyError(error)
+            }
+        }
+    }
+
+    /** Read-only job progress for regular listeners, who cannot read admin endpoints. */
+    fun loadLibraryStatus() {
+        if (tokens == null) return
+        viewModelScope.launch {
+            try {
+                val status = authorized { token -> api.get<LibraryJobStatus>("/api/library/status", token) }
+                if (tokens?.role == "admin") return@launch
+                val wasRunning = genreStatus?.running == true
+                genreStatus = status.genres
+                if (wasRunning && status.genres?.running == false) {
+                    refreshLibrary()
+                    loadHome()
+                }
+            } catch (_: Exception) {
+                // Older servers do not expose this endpoint; import still works.
             }
         }
     }
@@ -2340,9 +2290,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun loadAudioAnalysis() {
         if (tokens?.role != "admin") return
         viewModelScope.launch {
+            val wasRunning = analysisStatus?.running == true
             try {
-                analysisStatus = authorized { token -> api.get<AudioAnalysisStatus?>("/api/library/analysis", token) }
+                val status = authorized { token -> api.get<AudioAnalysisStatus?>("/api/library/analysis", token) }
+                analysisStatus = status
                 analysisError = null
+                if (wasRunning && status?.running == false) {
+                    refreshLibrary()
+                    loadHome()
+                }
             } catch (error: Exception) {
                 analysisError = friendlyError(error)
             }
@@ -2514,7 +2470,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun uploadPlaylistCover(playlistId: String, uri: Uri) {
+    fun uploadPlaylistCover(playlistId: String, uri: Uri, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             actionError = null
             actionNotice = null
@@ -2530,13 +2486,14 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 playlistCoverVersion += 1
                 actionNotice = "Playlist cover updated."
+                onDone()
             } catch (error: Exception) {
                 actionError = friendlyError(error)
             }
         }
     }
 
-    fun removePlaylistCover(playlistId: String) {
+    fun removePlaylistCover(playlistId: String, onDone: () -> Unit = {}) {
         viewModelScope.launch {
             actionError = null
             actionNotice = null
@@ -2544,6 +2501,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 authorized { token -> api.send("DELETE", "/api/playlists/$playlistId/cover", token) }
                 playlistCoverVersion += 1
                 actionNotice = "Playlist cover removed."
+                onDone()
             } catch (error: Exception) {
                 actionError = friendlyError(error)
             }
@@ -2592,13 +2550,15 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val status = authorized { token -> api.get<RadioDjStatus>("/api/radio-dj/status", token) }
                 radioDjStatus = status
+                radioDjStatusLoaded = true
                 if ((!status.enabled || !status.ttsConfigured) && radioDjEnabled) {
                     updateRadioDjEnabled(false)
                 }
             } catch (error: Exception) {
+                // A failed probe leaves the status unloaded so the next foreground
+                // or ensureRadioDjStatus() call retries instead of silencing the DJ.
                 radioDjStatusError = friendlyError(error)
             } finally {
-                radioDjStatusLoaded = true
                 radioDjStatusLoading = false
             }
         }

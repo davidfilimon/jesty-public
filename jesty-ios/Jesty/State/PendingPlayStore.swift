@@ -36,6 +36,8 @@ final class PendingPlayStore: ObservableObject {
     private var accountKey: String?
     private var accountUserId: UUID?
     private var entries: [Entry] = []
+    private var pendingAppends: [Entry] = []
+    private var isLoaded = true
     private var isFlushing = false
     /// Bumped on every account switch so a replay started for the previous
     /// account cannot write into the new one's file.
@@ -76,6 +78,8 @@ final class PendingPlayStore: ObservableObject {
 
         fileURL = directory.appendingPathComponent("pending.json")
         entries = []
+        pendingAppends = []
+        isLoaded = false
         accountGeneration += 1
         loadTask?.cancel()
         let generation = accountGeneration
@@ -87,7 +91,12 @@ final class PendingPlayStore: ObservableObject {
             guard !Task.isCancelled, let self, generation == self.accountGeneration else {
                 return
             }
-            self.entries = loaded.entries
+            // Entries queued while the index was still reading must not be
+            // overwritten by the file contents.
+            self.entries = loaded.entries + self.pendingAppends
+            self.pendingAppends = []
+            self.isLoaded = true
+            self.save()
         }
     }
 
@@ -100,6 +109,8 @@ final class PendingPlayStore: ObservableObject {
         accountKey = nil
         accountUserId = nil
         entries = []
+        pendingAppends = []
+        isLoaded = true
         fileURL = supportRoot.appendingPathComponent("pending.json")
     }
 
@@ -184,10 +195,10 @@ final class PendingPlayStore: ObservableObject {
                     }
                 }
             } catch {
-                // Still unreachable: keep this one and the rest for the next
-                // attempt. A write the server itself rejected would fail again,
-                // so it is dropped instead of blocking the queue behind it.
-                if Self.isConnectionFailure(error) {
+                // A transport failure, a restarting server (5xx), rate limiting, an
+                // expired session or an unrelated cancelled task must not erase the
+                // offline history: keep this entry and the rest for the next attempt.
+                if Self.isRetryableFailure(error) {
                     return
                 }
                 remove(entry.id, generation: generation)
@@ -197,11 +208,16 @@ final class PendingPlayStore: ObservableObject {
         }
     }
 
-    /// True when the phone could not reach the server at all, rather than the
-    /// server answering with an error.
-    nonisolated static func isConnectionFailure(_ error: Error) -> Bool {
+    /// True when the write should be retried later instead of being discarded.
+    nonisolated static func isRetryableFailure(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
         if case APIError.transport(_, _) = error {
             return true
+        }
+        if case APIError.http(let status, _) = error {
+            return status == 401 || status == 408 || status == 429 || (500...599).contains(status)
         }
         return false
     }
@@ -213,6 +229,10 @@ final class PendingPlayStore: ObservableObject {
         // The request that failed may belong to the account that just signed
         // out; never append it to whoever is signed in now.
         if let generation, generation != accountGeneration { return }
+        if !isLoaded {
+            pendingAppends.append(entry)
+            return
+        }
         entries.append(entry)
         if entries.count > Self.maxEntries {
             entries.removeFirst(entries.count - Self.maxEntries)

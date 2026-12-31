@@ -56,6 +56,7 @@ struct LibraryView: View {
         let sortField: SortField
         let ascending: Bool
         let version: Int
+        let likedVersion: Int
         let paged: Bool
         let metaVersion: String
     }
@@ -221,6 +222,7 @@ struct LibraryView: View {
                 sortField: sortField,
                 ascending: sortAscending,
                 version: library.songsVersion,
+                likedVersion: showLikedOnly ? library.likedVersion : 0,
                 paged: library.isPaged,
                 metaVersion: library.libraryMeta?.libraryVersion ?? ""
             )) {

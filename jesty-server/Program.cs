@@ -129,6 +129,7 @@ builder.Services.AddScoped<ReleaseNotificationService>();
 builder.Services.AddSingleton<IPushSender, ApnsPushSender>();
 builder.Services.AddHostedService<ReleaseRefreshService>();
 builder.Services.AddHostedService<SharedPlaylistCleanupService>();
+builder.Services.AddHostedService<LocalLibraryWatcher>();
 builder.Services.AddSingleton<AudioAnalysisService>();
 builder.Services.AddSingleton<ArtistOriginLookupService>();
 builder.Services.AddHostedService<OriginBackfillService>();
@@ -793,6 +794,7 @@ app.MapGet("/api/library/root", (
 // ?mode=paged or ?mode=full so a large-mode client can be tested on any library.
 app.MapGet("/api/library/meta", async (
     string? mode,
+    ClaimsPrincipal user,
     IConfiguration configuration,
     LibraryQueryService library,
     CancellationToken cancellationToken) =>
@@ -801,7 +803,14 @@ app.MapGet("/api/library/meta", async (
         1,
         configuration.GetValue<int?>("Library:PagedThreshold")
             ?? LibraryQueryService.DefaultPagedThreshold);
-    return Results.Ok(await library.GetMetaAsync(threshold, mode, cancellationToken));
+    // The per-user stamps let a client reload only the shelf that changed
+    // (likes, ratings, playlists, messages, profile, Home) after a resume.
+    var userId = user.GetUserId();
+    return Results.Ok(await library.GetMetaAsync(
+        threshold,
+        mode,
+        cancellationToken,
+        userId));
 }).RequireAuthorization("UserAccess");
 
 // The artist page's photo and discography. The client merges this with the songs
@@ -1510,6 +1519,21 @@ app.MapPost("/api/presence", async (
         && activeClientId is not null
         && !string.Equals(activeClientId, normalizedClientId, StringComparison.Ordinal);
     return Results.Ok(new PresenceAck(shouldPause));
+}).RequireAuthorization("UserAccess");
+
+app.MapDelete("/api/presence", (
+    string? clientId,
+    ClaimsPrincipal user,
+    PresenceTracker presence) =>
+{
+    var userId = user.GetUserId();
+    if (userId is null)
+    {
+        return Results.Unauthorized();
+    }
+
+    presence.RemoveClient(userId.Value, clientId);
+    return Results.NoContent();
 }).RequireAuthorization("UserAccess");
 
 app.MapGet("/api/devices", async (
@@ -3129,12 +3153,14 @@ app.MapPost("/api/parties", async (
             clientId));
 }).RequireAuthorization("UserAccess").RequireRateLimiting("party");
 
-app.MapGet("/api/parties/current", (ClaimsPrincipal user, PartyService parties) =>
+app.MapGet("/api/parties/current", (HttpRequest request, ClaimsPrincipal user, PartyService parties) =>
 {
     var userId = user.GetUserId();
+    var clientId = PresenceTracker.NormalizeClientId(
+        request.Headers["X-Jesty-Party-Client"].ToString());
     return userId is null
         ? Results.Unauthorized()
-        : Results.Ok(parties.GetCurrent(userId.Value));
+        : Results.Ok(parties.GetCurrent(userId.Value, clientId));
 }).RequireAuthorization("UserAccess");
 
 app.MapPost("/api/parties/join", async (
@@ -3175,6 +3201,7 @@ app.MapPost("/api/parties/join", async (
 
 app.MapGet("/api/parties/{id:guid}", (
     Guid id,
+    HttpRequest request,
     ClaimsPrincipal user,
     PartyService parties) =>
 {
@@ -3184,12 +3211,15 @@ app.MapGet("/api/parties/{id:guid}", (
         return Results.Unauthorized();
     }
 
-    var party = parties.Get(id, userId.Value);
+    var clientId = PresenceTracker.NormalizeClientId(
+        request.Headers["X-Jesty-Party-Client"].ToString());
+    var party = parties.Get(id, userId.Value, clientId);
     return party is null ? Results.NotFound() : Results.Ok(party);
 }).RequireAuthorization("UserAccess");
 
 app.MapDelete("/api/parties/{id:guid}", (
     Guid id,
+    HttpRequest request,
     ClaimsPrincipal user,
     PartyService parties) =>
 {
@@ -3199,7 +3229,9 @@ app.MapDelete("/api/parties/{id:guid}", (
         return Results.Unauthorized();
     }
 
-    parties.Leave(id, userId.Value);
+    var clientId = PresenceTracker.NormalizeClientId(
+        request.Headers["X-Jesty-Party-Client"].ToString());
+    parties.Leave(id, userId.Value, clientId);
     return Results.NoContent();
 }).RequireAuthorization("UserAccess");
 
@@ -3640,6 +3672,8 @@ app.MapPost("/api/songs/scan", async (
     LocalMusicScanner scanner,
     MusicDbContext database,
     SongFileOrganizer organizer,
+    AudioAnalysisService analysis,
+    GenreLookupService genres,
     CancellationToken cancellationToken,
     bool? ifCountChanged = null) =>
 {
@@ -3676,6 +3710,10 @@ app.MapPost("/api/songs/scan", async (
                 }
             }
         }
+        // Whatever ran the scan (admin button, opening a client, background
+        // watcher or server sync), new or changed tracks get the same follow-up
+        // jobs as an upload instead of waiting for another scan to notice.
+        LibraryScanFollowUp.Request(result, analysis, genres);
         return Results.Ok(result);
     }
     finally
@@ -3715,6 +3753,18 @@ app.MapGet("/api/library/genres", (GenreLookupService genres) =>
 {
     return Results.Ok(genres.GetCurrent());
 }).RequireAuthorization("Admin");
+
+// Read-only progress for every listener: the import button is blocked while
+// metadata is being filled in, so a regular user needs to see that before
+// uploading instead of getting a 409 after the whole file is sent.
+app.MapGet("/api/library/status", (AudioAnalysisService analysis, GenreLookupService genres) =>
+{
+    return Results.Ok(new
+    {
+        analysis = analysis.GetCurrent(),
+        genres = genres.GetCurrent()
+    });
+}).RequireAuthorization("UserAccess");
 
 app.MapPost("/api/library/genres", (
     GenreLookupService genres) =>
@@ -3905,6 +3955,7 @@ app.MapPost("/api/recommendations", async (
 app.MapGet("/api/songs/{id:guid}/similar", async (
     Guid id,
     int? count,
+    string? exclude,
     ClaimsPrincipal user,
     RecommendationService recommendations,
     CancellationToken cancellationToken) =>
@@ -3915,11 +3966,23 @@ app.MapGet("/api/songs/{id:guid}/similar", async (
         return Results.Unauthorized();
     }
 
+    // A radio tail asks for more similar tracks after the first page; the ids
+    // already queued are skipped before ranking so the tuner does not stop at 50.
+    var excluded = string.IsNullOrWhiteSpace(exclude)
+        ? null
+        : exclude
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(value => Guid.TryParse(value, out var parsed) ? parsed : (Guid?)null)
+            .Where(value => value is not null)
+            .Select(value => value!.Value)
+            .ToHashSet();
+
     return Results.Ok(await recommendations.GetSimilarAsync(
         userId.Value,
         id,
         count ?? 20,
-        cancellationToken));
+        cancellationToken,
+        excluded));
 }).RequireAuthorization("UserAccess");
 
 // Explicit "more like this" / "not for me" reactions. They persist so the next

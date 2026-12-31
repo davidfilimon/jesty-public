@@ -24,7 +24,9 @@ public sealed class ServerSyncService(
     IConfiguration configuration,
     IHostEnvironment environment,
     ISyncDiskSpace diskSpace,
-    ILogger<ServerSyncService> logger)
+    ILogger<ServerSyncService> logger,
+    AudioAnalysisService? analysis = null,
+    GenreLookupService? genres = null)
 {
     public const string KeyHeader = "X-Jesty-Sync-Key";
 
@@ -638,15 +640,18 @@ public sealed class ServerSyncService(
 
         await database.SaveChangesAsync(CancellationToken.None);
         // Index the new files before anything points at their paths.
+        ScanResult scanResult;
         await LibrarySync.Gate.WaitAsync(cancellationToken);
         try
         {
-            await scanner.ScanAsync(CancellationToken.None);
+            scanResult = await scanner.ScanAsync(CancellationToken.None);
         }
         finally
         {
             LibrarySync.Gate.Release();
         }
+        // Synced tracks get the same audio features and metadata lookup as an upload.
+        LibraryScanFollowUp.Request(scanResult, analysis, genres);
 
         var indexed = await database.Songs
             .AsNoTracking()

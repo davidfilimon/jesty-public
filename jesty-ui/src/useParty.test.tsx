@@ -277,7 +277,7 @@ describe('useParty leave', () => {
     expect(result.current.party?.hostOnlyAudio).toBe(true)
   })
 
-  it('keeps an own-account party hosted by another client suppressed after reload', async () => {
+  it('sends the leave for an own-account party hosted by another client and keeps it suppressed after reload', async () => {
     const otherHostParty: PartyState = { ...hostedParty, hostClientId: 'another-client' }
     vi.mocked(getCurrentParty).mockResolvedValue(otherHostParty)
     vi.mocked(getParty).mockResolvedValue(otherHostParty)
@@ -287,7 +287,9 @@ describe('useParty leave', () => {
     await act(async () => {
       await first.result.current.leave()
     })
-    expect(leaveParty).not.toHaveBeenCalled()
+    // The server keeps the party alive when that host is active; the DELETE lets
+    // it end a stale host's zombie party instead.
+    expect(leaveParty).toHaveBeenCalledWith(tokens.accessToken, 'party-1')
     expect(first.result.current.party).toBeNull()
     expect(first.result.current.notice).toBe('Stopped following the party.')
     first.unmount()

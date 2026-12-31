@@ -124,6 +124,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
             .store(in: &cancellables)
 
+        environment.offline.$playlists
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.refreshPlaylists() }
+            }
+            .store(in: &cancellables)
+
         environment.player.$currentSong
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -253,7 +260,15 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             return
         }
 
-        let playlistItems = environment.library.playlists.map { playlist -> CPListItem in
+        // Downloaded playlists must stay reachable in the car with no signal.
+        let serverById = Dictionary(
+            uniqueKeysWithValues: environment.library.playlists.map { ($0.id, $0) }
+        )
+        let downloadedIds = Set(environment.offline.playlists.map(\.id))
+        let playlists = environment.offline.playlists.map { record in
+            serverById[record.id] ?? record.summary
+        } + environment.library.playlists.filter { !downloadedIds.contains($0.id) }
+        let playlistItems = playlists.map { playlist -> CPListItem in
             let item = CPListItem(
                 text: playlist.name,
                 detailText: "\(playlist.songCount) \(playlist.songCount == 1 ? "song" : "songs")"
@@ -337,10 +352,18 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     private func openPlaylist(_ playlist: PlaylistSummary) async {
-        guard let details = try? await environment.session.authorized({ api, token in
+        if let details = try? await environment.session.authorized({ api, token in
             try await api.playlist(id: playlist.id, token: token)
-        }) else { return }
-        pushSongs(details.songs, title: playlist.name)
+        }) {
+            pushSongs(details.songs, title: details.name)
+            return
+        }
+        // No signal in the car: fall back to the copy downloaded on this phone.
+        if let local = environment.offline.playlist(playlist.id) {
+            pushSongs(local.songs, title: local.name)
+            return
+        }
+        pushSongs([], title: playlist.name)
     }
 
     private func openSmartPlaylist(_ smart: SmartPlaylistSummary) async {

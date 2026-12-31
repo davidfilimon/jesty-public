@@ -144,6 +144,20 @@ struct MainTabView: View {
                     await home.refresh(session: session)
                 }
             }
+            // The server watches the local folder itself; pick up new tracks or
+            // metadata changes by checking the version before a full reload.
+            Task {
+                let changes = await library.refreshIfChanged(session: session)
+                if changes.contains(.catalogue) || changes.contains(.home) {
+                    await home.refresh(session: session)
+                }
+                if changes.contains(.messages) {
+                    await messages.load(session: session)
+                }
+                if changes.contains(.profile) {
+                    await loadTasteProfile()
+                }
+            }
             // Pick up songs added to a playlist that is downloaded here.
             Task { await offline.syncDownloadedPlaylists(session: session) }
             // The connection is back: send the plays kept from the offline stretch.

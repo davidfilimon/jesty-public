@@ -347,6 +347,14 @@ struct LibraryMeta: Codable {
     let libraryVersion: String
     let searchMode: String
     let threshold: Int
+    // Per-shelf stamps from newer servers; nil on older ones.
+    var likedVersion: String? = nil
+    var ratingsVersion: String? = nil
+    var playlistsVersion: String? = nil
+    var messagesVersion: String? = nil
+    var profileVersion: String? = nil
+    var homeVersion: String? = nil
+    var sharedPlaylistsVersion: String? = nil
 }
 
 struct PagedSongs: Codable {

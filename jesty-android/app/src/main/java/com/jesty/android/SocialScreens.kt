@@ -467,6 +467,19 @@ private fun ConversationDialog(
     }
 
     LaunchedEffect(person.userId) { reload() }
+    // Messages arrive live while the chat is open instead of only after sending.
+    LaunchedEffect(person.userId) {
+        while (isActive) {
+            delay(5_000)
+            try {
+                val fresh = viewModel.fetchConversation(person.userId)
+                if (fresh != messages) messages = fresh
+                error = null
+            } catch (_: Exception) {
+                // A failed poll keeps the messages already on screen.
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,

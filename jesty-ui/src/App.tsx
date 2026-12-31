@@ -26,7 +26,9 @@ import {
   getRadioRecommendations,
   getSharedPlaylists,
   getLikedSongs,
+  clearPresence,
   getLibraryMeta,
+  getLibraryStatus,
   getLibraryRoot,
   getPlaybackTicket,
   getPlaylist,
@@ -154,6 +156,7 @@ import {
   audioPrefetchAhead,
   audioPrefetchBehind,
   clearAudioCache,
+  getCachedAudioGain,
   getCachedAudioUrl,
   isCachedAudioUrl,
   loadCachedAudioUrl,
@@ -182,6 +185,7 @@ import {
   isSongDownloaded,
   offlineDownloadsSupported,
   offlinePlaylistDetails,
+  offlineSongGain,
   offlineSongUrl,
   removeOfflinePlaylist,
   setOfflineAccount,
@@ -906,6 +910,18 @@ async function loadLibraryForSession(tokens: AuthTokens): Promise<LibraryData & 
     }
     const modeOverride = forced === 'paged' || forced === 'full' ? forced : undefined
     const meta = await getLibraryMeta(accessToken, modeOverride).catch(() => null)
+    if (meta?.libraryVersion) {
+      // A new library version can mean fresh covers or artwork fetched by the
+      // server's metadata lookup; every listener must drop the old cover cache,
+      // not only admins polling the lookup status.
+      try {
+        const storedVersion = window.localStorage.getItem('jesty-library-version')
+        if (storedVersion !== meta.libraryVersion) invalidateCovers()
+        window.localStorage.setItem('jesty-library-version', meta.libraryVersion)
+      } catch {
+        // Storage can be refused; the covers still refresh for this session.
+      }
+    }
     const paged = meta?.searchMode === 'paged'
     const [songs, likedSongs, playlists, ratingList, smartPlaylists] = await Promise.all([
       paged ? Promise.resolve([] as Song[]) : getSongs(accessToken),
@@ -1481,6 +1497,14 @@ interface PreparedCrossfadeTrack {
   index: number
   url: string
   gainDb: number | null
+  /** When the streaming ticket behind `url` stops working; absent for blobs. */
+  expiresAt?: string
+}
+
+function preparedTrackExpired(track: PreparedCrossfadeTrack): boolean {
+  if (!track.expiresAt) return false
+  const expiresAt = Date.parse(track.expiresAt)
+  return Number.isNaN(expiresAt) || expiresAt <= Date.now() + 15_000
 }
 
 interface VolumeFadeStep {
@@ -1489,6 +1513,8 @@ interface VolumeFadeStep {
   to: number
   /** Crossfade decks use an equal-power pair so the middle does not dip. */
   curve?: 'linear' | 'cosine' | 'sine'
+  /** The incoming crossfade deck keeps its target even when muted to 0. */
+  incoming?: boolean
 }
 
 interface VolumeFade {
@@ -1506,6 +1532,8 @@ function LibraryScreen({
   libraryPaged,
   libraryTotal,
   libraryVersion,
+  sharedPlaylistsVersion,
+  messagesVersion,
   likedSongs,
   ratings,
   smartPlaylists,
@@ -1623,6 +1651,8 @@ function LibraryScreen({
   libraryPaged: boolean
   libraryTotal: number
   libraryVersion: string
+  sharedPlaylistsVersion: string
+  messagesVersion: string
   likedSongs: Song[]
   ratings: Record<string, number>
   smartPlaylists: SmartPlaylistSummary[]
@@ -1804,7 +1834,13 @@ function LibraryScreen({
   }, [withAccessToken])
   useEffect(() => {
     refreshSharedPlaylists()
-  }, [refreshSharedPlaylists])
+  }, [refreshSharedPlaylists, sharedPlaylistsVersion])
+  // A message that arrived while the app was in the background should show up
+  // in an open chat at once instead of waiting for its poll tick.
+  useEffect(() => {
+    if (!messagesVersion) return
+    setMessageRevision((value) => value + 1)
+  }, [messagesVersion])
   const visibleSharedPlaylists = sharedPlaylists.filter((item) => !item.dismissed)
   const pendingSharedPlaylists = visibleSharedPlaylists.filter((item) => !item.imported)
   const notificationCount = releases.unread + pendingSharedPlaylists.length
@@ -1999,6 +2035,9 @@ function LibraryScreen({
   const playbackUrlRef = useRef(playbackUrl)
   const audioNeedsRecoveryRef = useRef(false)
   const audioRecoveryRef = useRef<Promise<void> | null>(null)
+  // The song whose stream already failed once; a second failure shows the
+  // notice instead of re-fetching a ticket in a loop.
+  const audioRecoveryAttemptRef = useRef<string | null>(null)
   const hiddenAtRef = useRef<number | null>(null)
   const audioPausedOnHideRef = useRef(false)
   const resumePlaybackRef = useRef<() => void>(() => {})
@@ -2010,7 +2049,7 @@ function LibraryScreen({
   const metadataRunning = metadataJob?.running === true
   // A second import would queue another metadata run over the same songs, so
   // imports wait until the current lookup is done.
-  const importsBlocked = isAdmin && metadataRunning
+  const importsBlocked = metadataRunning
   const metadataMatches = metadataJob?.matches ?? []
   // Files loose in the library root must not name the root folder next to the
   // artist; only the server knows where Music:Root points, so it is asked once.
@@ -2101,6 +2140,32 @@ function LibraryScreen({
         if (analysisRead.status === 'fulfilled') setAnalysisJob(analysis)
         if (genreRead.status === 'fulfilled') handleMetadataStatus(status)
         delay = analysis?.running || status?.running ? 2_000 : 20_000
+      } catch {
+        // A failed poll must not disturb playback; try again next time.
+      }
+      if (active) timer = window.setTimeout(() => void tick(), delay)
+    }
+    void tick()
+    return () => {
+      active = false
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [handleMetadataStatus, isAdmin, withAccessToken])
+
+  // Regular listeners cannot read the admin status endpoints, but the upload
+  // button is refused while metadata is being filled in, so they poll the
+  // read-only status instead of uploading a file only to get a 409.
+  useEffect(() => {
+    if (isAdmin) return
+    let active = true
+    let timer: number | undefined
+    const tick = async () => {
+      let delay = 30_000
+      try {
+        const status = await withAccessToken((token) => getLibraryStatus(token))
+        if (!active) return
+        if (status.genres !== undefined) handleMetadataStatus(status.genres)
+        delay = status.genres?.running ? 2_000 : 30_000
       } catch {
         // A failed poll must not disturb playback; try again next time.
       }
@@ -2667,7 +2732,8 @@ function LibraryScreen({
           : targetVolumeRef.current
       }
       playGuardUntilRef.current = 0
-      await audio.play().catch(() => undefined)
+      const played = await audio.play().then(() => true).catch(() => false)
+      if (played) audioRecoveryAttemptRef.current = null
     })()
     audioRecoveryRef.current = run
     try {
@@ -2793,7 +2859,7 @@ function LibraryScreen({
     if (!fade) return false
     let matched = false
     for (const step of fade.steps) {
-      if (step.audio === audio && step.to > 0) {
+      if (step.audio === audio && (step.incoming || step.to > 0)) {
         step.to = target
         matched = true
       }
@@ -2814,7 +2880,7 @@ function LibraryScreen({
       // A linear ramp brings the music back gently instead of surging up right
       // as the host finishes the last syllable.
       startVolumeFade(
-        [{ audio: deck, from: deck.volume, to: target, curve: 'linear' }],
+        [{ audio: deck, from: deck.volume, to: target, curve: 'linear', incoming: true }],
         durationMs,
       )
     } else {
@@ -3675,6 +3741,10 @@ function LibraryScreen({
     }
   }, [playbackUrl])
 
+  useEffect(() => {
+    audioRecoveryAttemptRef.current = null
+  }, [currentSong?.id])
+
   // Keep the newest handlers reachable from the Media Session and native
   // MPRemoteCommandCenter callbacks, which are registered only once.
   const previousTrackRef = useRef(onPlayPrevious)
@@ -3934,6 +4004,18 @@ function LibraryScreen({
     else onAddToQueue(song)
   }
 
+  // Signing out must not leave a listening party running on the server.
+  async function signOutWithPartyLeave() {
+    if (partySession.party) {
+      try {
+        await partySession.leave()
+      } catch {
+        // A failed leave must not keep the account signed in.
+      }
+    }
+    onLogout()
+  }
+
   // Any member can change the shared transport; the host's client applies it.
   const partyFollowing = Boolean(partySession.party && !partySession.isHost)
   const partyIsActive = Boolean(partySession.party)
@@ -4169,7 +4251,7 @@ function LibraryScreen({
     startVolumeFade(
       [
         { audio: outgoing, from: outgoing.volume, to: 0, curve: 'cosine' },
-        { audio: incoming, from: 0, to: incomingTarget, curve: 'sine' },
+        { audio: incoming, from: 0, to: incomingTarget, curve: 'sine', incoming: true },
       ],
       durationMs,
       () => {
@@ -4261,7 +4343,7 @@ function LibraryScreen({
         const duckedVolume = clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
         if (!volumeFadeRef.current) {
           startVolumeFade(
-            [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine' }],
+            [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine', incoming: true }],
             180,
           )
         }
@@ -4383,7 +4465,7 @@ function LibraryScreen({
     const duckedVolume = clampVolume(targetVolumeRef.current * RADIO_DJ_DUCK_RATIO)
     if (!volumeFadeRef.current) {
       startVolumeFade(
-        [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine' }],
+        [{ audio, from: audio.volume, to: duckedVolume, curve: 'sine', incoming: true }],
         180,
       )
     }
@@ -4482,6 +4564,21 @@ function LibraryScreen({
       return
     }
     if (audio !== activeDeck()) return
+    const song = currentSongRef.current ?? currentSong
+    const currentUrl = playbackUrlRef.current
+    if (!isRadioRef.current
+      && song
+      && currentUrl
+      && !currentUrl.startsWith('blob:')
+      && !currentUrl.startsWith('data:')
+      && audioRecoveryAttemptRef.current !== song.id) {
+      // A streaming ticket expires after 30 minutes: a source resumed after a
+      // long pause, or a long mix, fails with the old URL. Fetch a fresh ticket
+      // and continue from the same position instead of showing an error.
+      audioRecoveryAttemptRef.current = song.id
+      void recoverActivePlayback()
+      return
+    }
     if (playbackUrl) {
       setPlayerNotice(isRadio
         ? 'Could not stream this radio station.'
@@ -4617,7 +4714,8 @@ function LibraryScreen({
       preparedCrossfadeRef.current = null
       return
     }
-    if (preparedCrossfadeRef.current?.song.id === nextSong.id) {
+    const existingPrepared = preparedCrossfadeRef.current
+    if (existingPrepared?.song.id === nextSong.id && !preparedTrackExpired(existingPrepared)) {
       loadPreparedCrossfadeDeckIfReady()
       return
     }
@@ -5343,9 +5441,17 @@ function LibraryScreen({
       return
     }
     for (const step of volumeFadeRef.current.steps) {
-      if (step.audio === active && step.to > 0) step.to = effectiveTarget
+      if (step.audio === active && (step.incoming || step.to > 0)) step.to = effectiveTarget
     }
   }, [targetVolume, partyHostOnlyAudio])
+
+  // The host clip is a separate element, so it must follow the volume slider
+  // and Mute while it is already speaking.
+  useEffect(() => {
+    activeDjRef.current?.setVolume(
+      partyHostOnlyAudio ? 0 : radioDjHostVolume(volume, playbackGainDbRef.current),
+    )
+  }, [volume, partyHostOnlyAudio])
 
   useEffect(() => {
     function handleSpacebar(event: KeyboardEvent) {
@@ -5358,12 +5464,16 @@ function LibraryScreen({
       }
 
       event.preventDefault()
-      togglePlayback()
+      if (partyFollowing) {
+        partyTransportRef.current({ action: audioRef.current?.paused ? 'play' : 'pause' })
+      } else {
+        togglePlayback()
+      }
     }
 
     window.addEventListener('keydown', handleSpacebar)
     return () => window.removeEventListener('keydown', handleSpacebar)
-  }, [currentSong, playbackUrl, togglePlayback])
+  }, [currentSong, partyFollowing, playbackUrl, togglePlayback])
 
   async function submitPlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -6091,7 +6201,7 @@ function LibraryScreen({
             </div>
           )}
 
-          <button className="icon-button mobile-signout" type="button" onClick={onLogout} aria-label="Sign out">
+          <button className="icon-button mobile-signout" type="button" onClick={() => void signOutWithPartyLeave()} aria-label="Sign out">
             <Icon name="signout" size={17} />
           </button>
         </nav>
@@ -6117,7 +6227,7 @@ function LibraryScreen({
                 <small>{isAdmin ? 'Administrator' : 'User'}</small>
               </span>
             </button>
-            <button className="icon-button sidebar-signout" type="button" onClick={onLogout} aria-label="Sign out" title="Sign out">
+            <button className="icon-button sidebar-signout" type="button" onClick={() => void signOutWithPartyLeave()} aria-label="Sign out" title="Sign out">
               <Icon name="signout" size={17} />
             </button>
           </div>
@@ -6271,7 +6381,7 @@ function LibraryScreen({
                   type="button"
                   onClick={openImportDialog}
                   disabled={importsBlocked}
-                  title={metadataRunning && isAdmin
+                  title={metadataRunning
                     ? 'Wait for the metadata update to finish'
                     : 'Add new songs'}
                 >
@@ -6502,6 +6612,7 @@ function LibraryScreen({
             <MessagesView
               key={messagePeer?.userId ?? 'messages'}
               accessToken={tokens.accessToken}
+              withAccessToken={withAccessToken}
               currentUserId={tokens.userId}
               onPlaySong={partyPlaySong}
               onOpenArtist={openArtist}
@@ -6534,7 +6645,7 @@ function LibraryScreen({
               onLibraryChanged={onLibraryChanged}
               onGenreLookupStatus={handleMetadataStatus}
               onAnalysisStatus={setAnalysisJob}
-              onLogout={onLogout}
+              onLogout={() => void signOutWithPartyLeave()}
               showKeybinds={desktopShell}
               showEqualizer={desktopShell}
             />
@@ -7436,6 +7547,7 @@ function LibraryScreen({
         <Suspense fallback={null}>
         <QuickChat
           accessToken={tokens.accessToken}
+          withAccessToken={withAccessToken}
           currentUserId={tokens.userId}
           person={quickChat}
           onClose={onCloseQuickChat}
@@ -8792,33 +8904,27 @@ function App() {
     clearAvatarCache()
     clearOfflineMemoryUrls()
     setOfflineAccount(null)
+    // The desktop shell lives outside React: clear Discord RPC, the macOS Now
+    // Playing entry and the Windows taskbar thumbnail on every sign-out.
+    syncNativeMediaState({
+      canPrevious: false,
+      canNext: false,
+      canSeek: false,
+      canLike: false,
+      liked: false,
+      canShuffle: false,
+      shuffle: false,
+      playing: false,
+      position: 0,
+      duration: 0,
+      title: '',
+      artist: '',
+      album: '',
+      coverUrl: '',
+      discordPresence: false,
+      reassert: false,
+    })
   }, [])
-
-  // The Messages badge is shared by every tab: poll the unread count while the
-  // session is open, and let Messages clear it as soon as a chat is read.
-  useEffect(() => {
-    if (!tokens?.userId) {
-      return
-    }
-
-    let active = true
-    const load = async () => {
-      const current = tokensRef.current
-      if (!current) return
-      try {
-        const result = await getUnreadMessageCount(current.accessToken)
-        if (active) setMessageUnread(result.count)
-      } catch {
-        // The next tick retries; a transient server restart must not hide the badge.
-      }
-    }
-    void load()
-    const timer = window.setInterval(() => void load(), 25_000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [tokens?.userId])
 
   // Jobs (imports, analysis, genre lookup) change the shelves and the facets
   // without touching the filters, so bump a version to make the Home effect run.
@@ -9284,7 +9390,22 @@ function App() {
         return await action(current.accessToken)
       } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 401) throw error
-        const refreshed = await refreshTokens(current.refreshToken)
+        let refreshed: AuthTokens
+        try {
+          refreshed = await refreshTokens(current.refreshToken)
+        } catch (refreshError) {
+          // The refresh token was revoked (another device signed out or the
+          // password changed). Clear the session instead of leaving the logged-in
+          // UI failing every request with 401 until a manual reload.
+          if (refreshError instanceof ApiError && refreshError.status === 401) {
+            rememberAuthTokens(null)
+            tokensRef.current = null
+            setTokens(null)
+            resetSessionState()
+            setAuthError('Your session expired. Please sign in again.')
+          }
+          throw refreshError
+        }
         // The session may have been signed out or replaced while the refresh was in
         // flight; never resurrect a session the user just left. A concurrent refresh
         // that already stored this same rotated pair is not a sign-out.
@@ -9295,8 +9416,33 @@ function App() {
         return action(accepted.accessToken)
       }
     },
-    [acceptRefreshedTokens],
+    [acceptRefreshedTokens, resetSessionState],
   )
+
+  // The Messages badge is shared by every tab: poll the unread count while the
+  // session is open, and let Messages clear it as soon as a chat is read.
+  useEffect(() => {
+    if (!tokens?.userId) {
+      return
+    }
+
+    let active = true
+    const load = async () => {
+      if (!tokensRef.current) return
+      try {
+        const result = await withFreshAccessToken(getUnreadMessageCount)
+        if (active) setMessageUnread(result.count)
+      } catch {
+        // The next tick retries; a transient server restart must not hide the badge.
+      }
+    }
+    void load()
+    const timer = window.setInterval(() => void load(), 25_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [tokens?.userId, withFreshAccessToken])
 
   const refreshSmartPlaylists = useCallback(async () => {
     try {
@@ -9489,7 +9635,7 @@ function App() {
         if (!response.ok) return
         const blob = await response.blob()
         if (controller.signal.aborted || audioCacheGeneration() !== cacheGeneration) return
-        await storeCachedAudio(track.id, blob, cacheGeneration)
+        await storeCachedAudio(track.id, blob, cacheGeneration, ticket.gainDb)
       } catch {
         // Best effort: the ticketed stream still plays when the track is needed.
       } finally {
@@ -9566,8 +9712,9 @@ function App() {
     setShowProfile(true)
     setProfileError('')
     setProfileNotice('')
-    if (profile) return
 
+    // Always refresh: the profile may have changed on another device while the
+    // cached copy was still loaded in this session.
     setProfileLoading(true)
     try {
       setProfile(await withFreshAccessToken((accessToken) => getAccountProfile(accessToken)))
@@ -9706,7 +9853,13 @@ function App() {
   // button and by the automatic sign-out when the refresh token is rejected, so
   // neither path leaves covers, audio or a half-playing queue behind.
   async function handleLogout(revoke = true) {
-    const refreshToken = tokensRef.current?.refreshToken
+    const currentSession = tokensRef.current
+    const refreshToken = currentSession?.refreshToken
+    // Take this window offline immediately and stop publishing playback, so a
+    // signed-out desktop does not keep a stale presence or Now Playing entry.
+    if (currentSession) {
+      void clearPresence(currentSession.accessToken, getClientId()).catch(() => undefined)
+    }
     rememberAuthTokens(null)
     tokensRef.current = null
     setTokens(null)
@@ -9768,15 +9921,130 @@ function App() {
     if (!tokens?.userId) return
 
     let wasVisible = document.visibilityState === 'visible'
+    let checkInFlight = false
+    async function checkLibraryVersion() {
+      if (checkInFlight) return
+      const session = tokensRef.current
+      if (!session) return
+      checkInFlight = true
+      try {
+        // A connection that came back while the downloaded playlists were showing
+        // must reload from the server instead of keeping the offline snapshot.
+        if (offlineMode) {
+          await reloadSongs()
+          return
+        }
+        // The server watches the music folder itself; a resume only needs the
+        // small meta response to know whether the library changed.
+        const meta = await withFreshAccessToken((accessToken) => getLibraryMeta(accessToken))
+        const current = libraryMeta
+        if (!current) return
+        if (meta.libraryVersion !== current.libraryVersion
+          || meta.searchMode !== current.searchMode) {
+          await reloadSongs()
+          return
+        }
+        const differs = (key: keyof LibraryMeta) => {
+          const next = meta[key]
+          const previous = current[key]
+          return (next ?? '') !== (previous ?? '')
+        }
+        const tasks: Promise<unknown>[] = []
+        if (differs('likedVersion')) {
+          tasks.push(withFreshAccessToken(getLikedSongs).then((likes) => {
+            setLikedSongs(likes)
+            // A like from another device also steers the Home shelves.
+            markHomeStale()
+          }))
+        }
+        if (differs('ratingsVersion')) {
+          tasks.push(withFreshAccessToken((accessToken) => getRatings(accessToken))
+            .catch(() => null)
+            .then((list) => {
+              if (!list) return
+              const next: Record<string, number> = {}
+              for (const item of list) next[item.songId] = item.rating
+              setRatings(next)
+            }))
+        }
+        if (differs('playlistsVersion')) {
+          tasks.push((async () => {
+            const [nextLikes, nextPlaylists, nextSmart] = await withFreshAccessToken((accessToken) =>
+              Promise.all([
+                getLikedSongs(accessToken),
+                getPlaylists(accessToken),
+                getSmartPlaylists(accessToken).catch(() => null),
+              ]))
+            setLikedSongs(nextLikes)
+            setPlaylists(nextPlaylists)
+            if (nextSmart) setSmartPlaylists(nextSmart)
+            if (isPlaylistCollection(activeCollection)) {
+              const detail = await withFreshAccessToken((accessToken) =>
+                getPlaylist(accessToken, activeCollection))
+              setSelectedPlaylist(detail)
+            }
+          })())
+        }
+        if (differs('messagesVersion')) {
+          tasks.push(withFreshAccessToken(getUnreadMessageCount)
+            .then((result) => {
+              setMessageUnread(result.count)
+              // Let an open chat pick up the new message right away.
+              setMessageUnreadVersion((value) => value + 1)
+            })
+            .catch(() => undefined))
+        }
+        if (differs('profileVersion')) {
+          tasks.push((async () => {
+            const taste = await withFreshAccessToken(getTasteProfile).catch(() => null)
+            if (taste) setTasteProfile(taste)
+            if (showProfile) {
+              setProfile(await withFreshAccessToken((accessToken) => getAccountProfile(accessToken)))
+            } else {
+              // Reload the profile next time it opens instead of showing old data.
+              setProfile(null)
+            }
+          })())
+        }
+        if (differs('homeVersion')) {
+          markHomeStale()
+        }
+        await Promise.allSettled(tasks)
+        setLibraryMeta((previous) => (previous ? { ...previous, ...meta } : meta))
+      } catch {
+        // Keep the loaded library when the background check fails; the next
+        // resume retries.
+      } finally {
+        checkInFlight = false
+      }
+    }
     function refreshWhenVisible() {
       const isVisible = document.visibilityState === 'visible'
-      if (isVisible && !wasVisible) void reloadSongs()
+      if (isVisible && !wasVisible) void checkLibraryVersion()
       wasVisible = isVisible
+    }
+    function refreshOnFocus() {
+      if (document.visibilityState === 'visible') void checkLibraryVersion()
+    }
+    function refreshOnOnline() {
+      void checkLibraryVersion()
     }
 
     document.addEventListener('visibilitychange', refreshWhenVisible)
-    return () => document.removeEventListener('visibilitychange', refreshWhenVisible)
-  }, [reloadSongs, tokens?.userId])
+    window.addEventListener('focus', refreshOnFocus)
+    window.addEventListener('online', refreshOnOnline)
+    // A window kept focusable on a second monitor never fires focus or
+    // visibility events, so check the cheap meta response on a slow timer too.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void checkLibraryVersion()
+    }, 60_000)
+    return () => {
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+      window.removeEventListener('focus', refreshOnFocus)
+      window.removeEventListener('online', refreshOnOnline)
+      window.clearInterval(timer)
+    }
+  }, [activeCollection, libraryMeta, markHomeStale, offlineMode, reloadSongs, showProfile, tokens?.userId, withFreshAccessToken])
 
   async function handleCreatePlaylist(name: string) {
     setActionError('')
@@ -10087,6 +10355,7 @@ function App() {
     // A blob URL evicted from the audio cache is dead: fall back to a fresh
     // ticket instead of starting the standby deck from a revoked source.
     const preparedForSong = preparedNext?.song.id === song.id
+      && !preparedTrackExpired(preparedNext)
       && (!preparedNext.url.startsWith('blob:') || isCachedAudioUrl(preparedNext.url))
       ? preparedNext
       : null
@@ -10156,7 +10425,7 @@ function App() {
           recordPlayOrQueue(song.id, playContextFor(song, sessionId))
           markPlayingSong(song.id)
           setPlaybackUrl(offlineAudio)
-          setPlaybackGainDb(null)
+          setPlaybackGainDb(offlineSongGain(song.id))
           setPlaybackRevision((revision) => revision + 1)
           return
         }
@@ -10182,7 +10451,7 @@ function App() {
         recordPlayOrQueue(song.id, playContextFor(song, sessionId))
         markPlayingSong(song.id)
         setPlaybackUrl(prefetchedAudio)
-        setPlaybackGainDb(null)
+        setPlaybackGainDb(getCachedAudioGain(song.id))
         setPlaybackRevision((revision) => revision + 1)
         return
       }
@@ -10250,12 +10519,22 @@ function App() {
       if (isSongDownloaded(nextSong.id)) {
         const offlineAudio = await offlineSongUrl(nextSong.id)
         if (offlineAudio) {
-          return preparedForTrack({ song: nextSong, index: index + 1, url: offlineAudio, gainDb: null })
+          return preparedForTrack({
+            song: nextSong,
+            index: index + 1,
+            url: offlineAudio,
+            gainDb: offlineSongGain(nextSong.id),
+          })
         }
       }
       const cachedAudio = getCachedAudioUrl(nextSong.id) ?? await loadCachedAudioUrl(nextSong.id)
       if (cachedAudio) {
-        return preparedForTrack({ song: nextSong, index: index + 1, url: cachedAudio, gainDb: null })
+        return preparedForTrack({
+          song: nextSong,
+          index: index + 1,
+          url: cachedAudio,
+          gainDb: getCachedAudioGain(nextSong.id),
+        })
       }
       const ticket = await withFreshAccessToken((accessToken) => getPlaybackTicket(accessToken, nextSong.id))
       return preparedForTrack({
@@ -10263,6 +10542,7 @@ function App() {
         index: index + 1,
         url: playbackUrlFor(ticket),
         gainDb: ticket.gainDb ?? null,
+        expiresAt: ticket.expiresAt,
       })
     } catch {
       // The normal ended handler still advances to the next track if preloading fails.
@@ -11066,6 +11346,8 @@ function App() {
         libraryPaged={!offlineMode && libraryMeta?.searchMode === 'paged'}
         libraryTotal={libraryMeta?.songCount ?? songs.length}
         libraryVersion={libraryMeta?.libraryVersion ?? ''}
+        sharedPlaylistsVersion={libraryMeta?.sharedPlaylistsVersion ?? ''}
+        messagesVersion={libraryMeta?.messagesVersion ?? ''}
         currentSong={currentSong}
         duplicateBusy={duplicateBusy}
         duplicatePrompt={duplicatePrompt}

@@ -232,13 +232,12 @@ struct AvatarView: View {
             appliedVersion = version
             if let cached = ArtworkStore.shared.cachedAvatar(userId) {
                 image = cached
-                return
-            }
-            if let disk = await ArtworkStore.shared.cachedAvatarOnDisk(userId) {
+            } else if let disk = await ArtworkStore.shared.cachedAvatarOnDisk(userId) {
                 guard !Task.isCancelled else { return }
                 image = disk
-                return
             }
+            // Even with a disk copy on screen, ask the store again so an avatar
+            // changed on another device replaces the stale photo after its TTL.
             let loaded = await ArtworkStore.shared.avatar(for: userId, session: session)
             guard !Task.isCancelled else {
                 return

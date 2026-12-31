@@ -13,14 +13,20 @@ export function getClientId(): string {
   if (cachedClientId) return cachedClientId
 
   try {
-    const stored = localStorage.getItem(clientIdKey)
+    // A browser tab gets its own id so an idle second tab cannot clear the
+    // playing tab's "Now Listening" state or receive its transfers. The desktop
+    // shell is a single window, so it keeps one id across restarts.
+    const desktop = (window as Window & { __JESTY_DESKTOP__?: boolean }).__JESTY_DESKTOP__ === true
+      || '__TAURI_INTERNALS__' in window
+    const storage = desktop ? localStorage : sessionStorage
+    const stored = storage.getItem(clientIdKey)
     if (stored) {
       cachedClientId = stored
       return stored
     }
 
     const generated = generateId()
-    localStorage.setItem(clientIdKey, generated)
+    storage.setItem(clientIdKey, generated)
     cachedClientId = generated
     return generated
   } catch {

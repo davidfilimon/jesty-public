@@ -30,6 +30,128 @@ public sealed class LibraryQueryServiceTests
     }
 
     [Fact]
+    public async Task MetaCarriesPerUserVersionsOnlyForTheListener()
+    {
+        await using var database = CreateDatabase();
+        var listener = new UserAccount { Id = Guid.NewGuid(), Username = "listener" };
+        var other = new UserAccount { Id = Guid.NewGuid(), Username = "other" };
+        var song = Song("Alpha", "Artist A", "Weekend", 1);
+        database.Users.AddRange(listener, other);
+        database.Songs.Add(song);
+        await database.SaveChangesAsync();
+
+        var service = new LibraryQueryService(database);
+        var anonymous = await service.GetMetaAsync(threshold: 5);
+        Assert.Equal(string.Empty, anonymous.LikedVersion);
+
+        var initial = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.Equal("0", initial.LikedVersion);
+        Assert.Equal("0", initial.RatingsVersion);
+        Assert.Equal("0.0", initial.MessagesVersion);
+        Assert.NotEqual(string.Empty, initial.ProfileVersion);
+
+        database.LikedSongs.Add(new LikedSong
+        {
+            UserId = listener.Id,
+            SongId = song.Id,
+            LikedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+        var liked = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(initial.LikedVersion, liked.LikedVersion);
+        Assert.Equal("0", (await service.GetMetaAsync(5, userId: other.Id)).LikedVersion);
+
+        database.SongRatings.Add(new SongRating
+        {
+            UserId = listener.Id,
+            SongId = song.Id,
+            Rating = 4,
+            RatedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+        var rated = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(liked.RatingsVersion, rated.RatingsVersion);
+
+        var playlist = new Playlist
+        {
+            Id = Guid.NewGuid(),
+            UserId = listener.Id,
+            Name = "Road",
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        database.Playlists.Add(playlist);
+        await database.SaveChangesAsync();
+        var withPlaylist = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(rated.PlaylistsVersion, withPlaylist.PlaylistsVersion);
+
+        // A song added to a playlist the listener is only a member of still counts.
+        var shared = new Playlist
+        {
+            Id = Guid.NewGuid(),
+            UserId = other.Id,
+            Name = "Shared",
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        database.Playlists.Add(shared);
+        database.PlaylistMembers.Add(new PlaylistMember
+        {
+            PlaylistId = shared.Id,
+            UserId = listener.Id,
+            AddedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+        var withMember = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(withPlaylist.PlaylistsVersion, withMember.PlaylistsVersion);
+
+        database.DirectMessages.Add(new DirectMessage
+        {
+            Id = Guid.NewGuid(),
+            SenderId = other.Id,
+            RecipientId = listener.Id,
+            Text = "hi",
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+        var messaged = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(withMember.MessagesVersion, messaged.MessagesVersion);
+        var otherMessages = (await service.GetMetaAsync(5, userId: other.Id)).MessagesVersion;
+        Assert.NotEqual("0.0", otherMessages);
+        // Unread count is per listener, so the two stamps differ.
+        Assert.NotEqual(messaged.MessagesVersion, otherMessages);
+
+        database.PlayEvents.Add(new PlayEvent
+        {
+            Id = Guid.NewGuid(),
+            UserId = listener.Id,
+            SongId = song.Id,
+            PlayedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+        var played = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(messaged.HomeVersion, played.HomeVersion);
+
+        listener.TasteConfigured = true;
+        await database.SaveChangesAsync();
+        var profiled = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(played.ProfileVersion, profiled.ProfileVersion);
+
+        database.SharedPlaylists.Add(new SharedPlaylist
+        {
+            Id = Guid.NewGuid(),
+            PeerId = Guid.NewGuid(),
+            RemotePlaylistId = Guid.NewGuid(),
+            Name = "Peer mix",
+            RemoteUpdatedAt = DateTimeOffset.UtcNow,
+            SyncedAt = DateTimeOffset.UtcNow
+        });
+        await database.SaveChangesAsync();
+        var sharedAfter = await service.GetMetaAsync(5, userId: listener.Id);
+        Assert.NotEqual(profiled.SharedPlaylistsVersion, sharedAfter.SharedPlaylistsVersion);
+    }
+
+    [Fact]
     public async Task QueryPagesSearchAndSortSongs()
     {
         await using var database = CreateDatabase();

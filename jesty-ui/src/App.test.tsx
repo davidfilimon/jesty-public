@@ -418,7 +418,7 @@ beforeEach(() => {
   })
   vi.mocked(getPlaybackTicket).mockResolvedValue({
     streamUrl: '/api/songs/song-1/stream',
-    expiresAt: '2026-12-02T15:00:00Z',
+    expiresAt: '2099-12-02T15:00:00Z',
   })
 })
 
@@ -722,7 +722,7 @@ describe('Jesty UI', () => {
     vi.mocked(getSongs).mockResolvedValue(songs)
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
       ticket: 'ticket-123',
     })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -1038,6 +1038,41 @@ describe('Jesty UI', () => {
     const getSongsCallOrder = vi.mocked(getSongs).mock.invocationCallOrder
     expect(scanCallOrder[0]).toBeLessThan(getSongsCallOrder[0] ?? Infinity)
     expect(scanCallOrder[1]).toBeLessThan(getSongsCallOrder[1] ?? Infinity)
+  })
+
+  it('reloads the library on resume only when libraryVersion changed', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v1',
+      searchMode: 'full',
+      threshold: 20000,
+    })
+    render(<App />)
+    openLibrary()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+    await waitFor(() => expect(getSongs).toHaveBeenCalledTimes(1))
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(getLibraryMeta).toHaveBeenCalledTimes(2))
+    expect(getSongs).toHaveBeenCalledTimes(1)
+
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v2',
+      searchMode: 'full',
+      threshold: 20000,
+    })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() => expect(getSongs).toHaveBeenCalledTimes(2))
   })
 
   it('imports local audio files dropped into the library dialog', async () => {
@@ -2789,7 +2824,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
@@ -3091,8 +3126,8 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylists).mockResolvedValue([playlist])
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket)
-      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-1/stream', expiresAt: '2026-12-02T15:00:00Z' })
-      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-2/stream', expiresAt: '2026-12-02T15:00:00Z' })
+      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-1/stream', expiresAt: '2099-12-02T15:00:00Z' })
+      .mockResolvedValueOnce({ streamUrl: '/api/songs/song-2/stream', expiresAt: '2099-12-02T15:00:00Z' })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
     openLibrary()
@@ -3124,7 +3159,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     })
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
@@ -3172,7 +3207,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylist).mockResolvedValue({ ...playlist, songs })
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     })
     vi.mocked(addSongToPlaylist).mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -3208,7 +3243,7 @@ describe('Jesty UI', () => {
     vi.mocked(getPlaylists).mockResolvedValue([playlist])
     vi.mocked(getPlaybackTicket).mockResolvedValue({
       streamUrl: '/api/songs/song-1/stream',
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     })
     vi.mocked(addSongToPlaylist).mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
@@ -3551,7 +3586,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     render(<App />)
@@ -4589,7 +4624,7 @@ describe('Jesty UI', () => {
     vi.mocked(getLikedSongs).mockResolvedValue(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     const signals: AbortSignal[] = []
@@ -5691,7 +5726,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5744,7 +5779,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5786,7 +5821,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5832,7 +5867,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
@@ -5870,7 +5905,7 @@ describe('Jesty UI', () => {
     mockPlaylist(songs)
     vi.mocked(getPlaybackTicket).mockImplementation(async (_token, songId) => ({
       streamUrl: `/api/songs/${songId}/stream`,
-      expiresAt: '2026-12-02T15:00:00Z',
+      expiresAt: '2099-12-02T15:00:00Z',
     }))
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})

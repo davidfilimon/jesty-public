@@ -169,6 +169,20 @@ data class LibraryMeta(
     val libraryVersion: String = "",
     val searchMode: String = "full",
     val threshold: Int = 0,
+    // Per-shelf stamps from newer servers; null on older ones.
+    val likedVersion: String? = null,
+    val ratingsVersion: String? = null,
+    val playlistsVersion: String? = null,
+    val messagesVersion: String? = null,
+    val profileVersion: String? = null,
+    val homeVersion: String? = null,
+    val sharedPlaylistsVersion: String? = null,
+)
+
+@Serializable
+data class LibraryJobStatus(
+    val analysis: AudioAnalysisStatus? = null,
+    val genres: GenreLookupStatus? = null,
 )
 
 @Serializable

@@ -205,6 +205,9 @@ struct PlaylistDetailView: View {
                 .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
+            .refreshable {
+                await load()
+            }
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -277,6 +280,13 @@ struct PlaylistDetailView: View {
         }
         .task {
             await load()
+            // A shared playlist can change on another member's phone while this
+            // page stays open; poll it quietly until the view goes away.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                if Task.isCancelled { break }
+                await load()
+            }
         }
     }
 
@@ -480,6 +490,7 @@ struct PlaylistDetailView: View {
                                 songId: song.id,
                                 session: session
                             )
+                            await offline.syncPlaylist(playlist.id, session: session)
                             await load()
                         }
                     } label: {

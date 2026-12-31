@@ -66,6 +66,10 @@ public sealed class PartyService(TimeProvider clock)
     // the party (or drop the guest) before they come back.
     private static readonly TimeSpan MemberTimeout = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan HostTimeout = TimeSpan.FromMinutes(15);
+    // A host that closed the laptop keeps its member row alive; a new device for
+    // the same account that starts a party after this grace takes the host role
+    // over instead of following a party nobody can control.
+    private static readonly TimeSpan HostTakeoverGrace = TimeSpan.FromSeconds(15);
     private const string CodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     // Well-known codes are easier to read out loud without 0/O and 1/I.
@@ -92,6 +96,15 @@ public sealed class PartyService(TimeProvider clock)
                 {
                     if (existing.Members.TryGetValue(userId, out var existingMember))
                     {
+                        // The same account coming from a new client while the old
+                        // host stopped publishing takes the host role over, so the
+                        // party can be controlled or ended from this device.
+                        if (existing.HostUserId == userId
+                            && !string.Equals(existing.HostClientId, clientId, StringComparison.Ordinal)
+                            && now - existingMember.LastSeenAt > HostTakeoverGrace)
+                        {
+                            existing.HostClientId = clientId;
+                        }
                         existingMember.LastSeenAt = now;
                     }
 
@@ -228,7 +241,7 @@ public sealed class PartyService(TimeProvider clock)
         }
     }
 
-    public PartyState? GetCurrent(Guid userId)
+    public PartyState? GetCurrent(Guid userId, string? clientId = null)
     {
         lock (_membershipGate)
         {
@@ -246,7 +259,8 @@ public sealed class PartyService(TimeProvider clock)
                     return null;
                 }
 
-                if (party.Members.TryGetValue(userId, out var member))
+                if (party.Members.TryGetValue(userId, out var member)
+                    && ShouldTouchMember(party, userId, clientId))
                 {
                     member.LastSeenAt = clock.GetUtcNow();
                 }
@@ -254,6 +268,18 @@ public sealed class PartyService(TimeProvider clock)
                 return SnapshotLocked(party);
             }
         }
+    }
+
+    // Another device of the host account must not keep the host member alive:
+    // otherwise a closed laptop's party never times out and cannot be controlled.
+    private static bool ShouldTouchMember(Party party, Guid userId, string? clientId)
+    {
+        if (clientId is null || party.HostUserId != userId)
+        {
+            return true;
+        }
+
+        return string.Equals(party.HostClientId, clientId, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -281,7 +307,7 @@ public sealed class PartyService(TimeProvider clock)
         return false;
     }
 
-    public PartyState? Get(Guid partyId, Guid userId)
+    public PartyState? Get(Guid partyId, Guid userId, string? clientId = null)
     {
         lock (_membershipGate)
         {
@@ -299,13 +325,16 @@ public sealed class PartyService(TimeProvider clock)
                     return null;
                 }
 
-                member.LastSeenAt = clock.GetUtcNow();
+                if (ShouldTouchMember(party, userId, clientId))
+                {
+                    member.LastSeenAt = clock.GetUtcNow();
+                }
                 return SnapshotLocked(party);
             }
         }
     }
 
-    public bool Leave(Guid partyId, Guid userId)
+    public bool Leave(Guid partyId, Guid userId, string? clientId = null)
     {
         lock (_membershipGate)
         {
@@ -317,7 +346,24 @@ public sealed class PartyService(TimeProvider clock)
             var host = false;
             lock (party.Gate)
             {
-                if (party.Ended || !party.Members.Remove(userId))
+                if (party.Ended || !party.Members.ContainsKey(userId))
+                {
+                    return false;
+                }
+
+                // Same account from another client: if the real host is still
+                // publishing, this is only the follower leaving and the party must
+                // survive. If the host went stale, the new device may end it.
+                if (party.HostUserId == userId
+                    && clientId is not null
+                    && !string.Equals(party.HostClientId, clientId, StringComparison.Ordinal)
+                    && party.Members.TryGetValue(userId, out var hostMember)
+                    && clock.GetUtcNow() - hostMember.LastSeenAt <= HostTakeoverGrace)
+                {
+                    return true;
+                }
+
+                if (!party.Members.Remove(userId))
                 {
                     return false;
                 }
@@ -975,7 +1021,7 @@ public sealed class PartyService(TimeProvider clock)
         public string Code { get; } = code;
         public Guid HostUserId { get; } = hostUserId;
         public string HostUsername { get; } = hostUsername;
-        public string HostClientId { get; } = hostClientId;
+        public string HostClientId { get; set; } = hostClientId;
         public DateTimeOffset CreatedAt { get; } = createdAt;
         public Dictionary<Guid, Member> Members { get; } = new();
         public List<Request> Requests { get; } = new();

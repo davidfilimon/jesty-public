@@ -590,6 +590,28 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode([ArtistSearchResult].self, from: data)
     }
 
+    /// One request for the search bar: relevance-ranked songs plus the top
+    /// artists, albums and accounts from the server's in-memory index.
+    func searchLibrary(
+        query: String,
+        limit: Int? = nil,
+        likedOnly: Bool = false,
+        token: String
+    ) async throws -> UnifiedSearchResponse {
+        var items = [URLQueryItem(name: "q", value: query)]
+        if let limit {
+            items.append(URLQueryItem(name: "limit", value: String(limit)))
+        }
+        if likedOnly {
+            items.append(URLQueryItem(name: "liked", value: "true"))
+        }
+        var components = URLComponents()
+        components.path = "/api/search"
+        components.queryItems = items
+        let data = try await send(components.string ?? "/api/search", token: token)
+        return try JestyJSON.decoder.decode(UnifiedSearchResponse.self, from: data)
+    }
+
     func home(token: String, filters: HomeFilters = HomeFilters(), refresh: String? = nil) async throws -> HomeData {
         var query: [String] = []
         if filters.preset != .forYou {

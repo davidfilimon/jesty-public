@@ -10,6 +10,7 @@ import {
   rememberAuthTokens,
   requestPartyCommand,
   scanSongsIfNeeded,
+  searchLibrary,
   startAudioAnalysis,
   updateSong,
 } from './api'
@@ -283,6 +284,56 @@ describe('song artwork and deletion API', () => {
         'X-Jesty-Party-Client': expect.any(String),
       },
     })
+  })
+})
+
+describe('unified search API', () => {
+  it('encodes the query and only adds limit and liked when asked', async () => {
+    const result = {
+      query: 'a b',
+      topResult: null,
+      songs: [],
+      hasMoreSongs: false,
+      artists: [],
+      albums: [],
+      accounts: [],
+    }
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve(result),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(searchLibrary('access-token', 'a b')).resolves.toEqual(result)
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/search?q=a%20b', {
+      headers: { Authorization: 'Bearer access-token' },
+    })
+
+    await searchLibrary('access-token', 'kendrick', { limit: 10, likedOnly: true })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/search?q=kendrick&limit=10&liked=true', {
+      headers: { Authorization: 'Bearer access-token' },
+    })
+  })
+
+  it('forwards an abort signal and rethrows abort errors untouched', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({}),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const signal = new AbortController().signal
+
+    await searchLibrary('access-token', 'kendrick', { signal })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/search?q=kendrick', {
+      headers: { Authorization: 'Bearer access-token' },
+      signal,
+    })
+
+    const abortError = new DOMException('Aborted', 'AbortError')
+    fetchMock.mockRejectedValueOnce(abortError)
+    await expect(searchLibrary('access-token', 'kendrick')).rejects.toBe(abortError)
   })
 })
 

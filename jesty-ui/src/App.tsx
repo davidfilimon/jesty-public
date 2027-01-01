@@ -57,8 +57,7 @@ import {
   registerAccount,
   removePlaylistMember,
   scanSongsIfNeeded,
-  searchArtists,
-  searchUsers,
+  searchLibrary,
   sendPresence,
   sendRecommendationFeedback,
   setPlaylistVisibility,
@@ -95,6 +94,7 @@ import {
   type RadioStation,
   type Song,
   type SharedPlaylistInfo,
+  type UnifiedSearchResponse,
   type UserSearchResult,
   type PlayStart,
   type PartySongMode,
@@ -114,6 +114,13 @@ import {
   scoreSongSearch,
   type SongSearchRecord,
 } from './songSearch'
+import {
+  isPrefixExtension,
+  narrowSearchResponse,
+  normalizeSearchResponse,
+  SEARCH_DEBOUNCE_MS,
+  SearchCache,
+} from './searchCache'
 import {
   markWhatsNewSeen,
   pendingWhatsNewVersion,
@@ -227,6 +234,7 @@ const TastePickerDialog = lazy(() => import('./TastePicker').then((module) => ({
 
 type SongSortField = 'title' | 'album' | 'added'
 const pageSize = 30
+const searchResultLimit = 50
 // Intl.Collator is reused for every comparison instead of building a fresh
 // options object inside localeCompare; sorting thousands of songs on each
 // search keystroke otherwise dominates the interaction time.
@@ -1532,6 +1540,7 @@ function LibraryScreen({
   libraryPaged,
   libraryTotal,
   libraryVersion,
+  searchRevision,
   sharedPlaylistsVersion,
   messagesVersion,
   likedSongs,
@@ -1651,6 +1660,7 @@ function LibraryScreen({
   libraryPaged: boolean
   libraryTotal: number
   libraryVersion: string
+  searchRevision: number
   sharedPlaylistsVersion: string
   messagesVersion: string
   likedSongs: Song[]
@@ -1782,6 +1792,7 @@ function LibraryScreen({
   const [pagedSongs, setPagedSongs] = useState<Song[]>([])
   const [pagedTotal, setPagedTotal] = useState(libraryTotal)
   const [pagedHasMore, setPagedHasMore] = useState(false)
+  const [pagedSearchHasMore, setPagedSearchHasMore] = useState(false)
   const [pagedLoading, setPagedLoading] = useState(false)
   const [pagedError, setPagedError] = useState('')
   const pagedPageRef = useRef(1)
@@ -1856,6 +1867,8 @@ function LibraryScreen({
   const [accountSearchError, setAccountSearchError] = useState('')
   const [accountResultsOpen, setAccountResultsOpen] = useState(false)
   const accountSearchSeq = useRef(0)
+  const [searchCache] = useState(() => new SearchCache())
+  const lastSearchRef = useRef<{ query: string; response: UnifiedSearchResponse } | null>(null)
 
   // The account list hangs off the fixed search bar, so page scrolling would
   // leave it floating over unrelated content. Close it, but ignore scrolling of
@@ -2270,82 +2283,6 @@ function LibraryScreen({
   const coverInputRef = useRef<HTMLInputElement>(null)
   const collectionCoverInputRef = useRef<HTMLInputElement>(null)
   const deferredQuery = useDeferredValue(query)
-
-  // Accounts and artists are searched separately from the song filter; accounts
-  // always come first when names overlap. The two-letter floor keeps a single
-  // keystroke from asking the server for everybody.
-  useEffect(() => {
-    const term = query.trim()
-    const sequence = accountSearchSeq.current + 1
-    accountSearchSeq.current = sequence
-    if (term.length < 2) {
-      setAccountResults([])
-      setArtistResults([])
-      setAccountSearchError('')
-      return
-    }
-
-    const searchArtistsLocally = (needle: string): ArtistSearchResult[] =>
-      buildArtistSearchResults(searchSourceRef.current, needle)
-
-    if (offlineMode) {
-      setAccountResults([])
-      setAccountSearchError('')
-      setArtistResults(searchArtistsLocally(term))
-      return
-    }
-
-    const timer = window.setTimeout(() => {
-      void Promise.allSettled([
-        withAccessToken((accessToken) => searchUsers(accessToken, term)),
-        withAccessToken((accessToken) => searchArtists(accessToken, term)),
-      ]).then(([usersOutcome, artistsOutcome]) => {
-        if (accountSearchSeq.current !== sequence) return
-
-        if (usersOutcome.status === 'fulfilled') {
-          setAccountResults(Array.isArray(usersOutcome.value) ? usersOutcome.value : [])
-          setAccountSearchError('')
-        } else {
-          const caught: unknown = usersOutcome.reason
-          setAccountResults([])
-          setAccountSearchError(
-            caught instanceof ApiError && caught.status === 404
-              ? 'Account search needs a newer server version.'
-              : caught instanceof Error
-                ? caught.message
-                : 'Could not search accounts.',
-          )
-        }
-
-        if (artistsOutcome.status === 'fulfilled' && Array.isArray(artistsOutcome.value)) {
-          setArtistResults(artistsOutcome.value)
-        } else if (libraryPaged) {
-          // A paged library has no full local song list. Fall back to a server
-          // song search and derive artists from the matching page.
-          const local = searchArtistsLocally(term)
-          void withAccessToken((accessToken) => getSongsPage(accessToken, {
-            page: 1,
-            pageSize: 60,
-            q: term,
-            sort: 'title',
-            direction: 'asc',
-          }))
-            .then((page) => {
-              if (accountSearchSeq.current !== sequence) return
-              const remote = buildArtistSearchResults(page.songs, term)
-              setArtistResults(remote.length > 0 ? remote : local)
-            })
-            .catch(() => {
-              if (accountSearchSeq.current === sequence) setArtistResults(local)
-            })
-        } else {
-          setArtistResults(searchArtistsLocally(term))
-        }
-      })
-    }, 250)
-
-    return () => window.clearTimeout(timer)
-  }, [query, offlineMode, libraryPaged, withAccessToken])
   const deferredAddSongQuery = useDeferredValue(addSongQuery)
 
   useEffect(() => {
@@ -3212,6 +3149,123 @@ function LibraryScreen({
   const pagedQueryActive = libraryPaged && (
     activeCollection === 'library' || (showHome && query.trim().length > 0)
   )
+  const pagedSearching = pagedQueryActive && query.trim().length > 0
+
+  // One request feeds both the suggestion rows and, in a paged library, the
+  // song results. The debounce, LRU cache and prefix narrowing hide the round
+  // trip on large libraries; stale results stay on screen while it is in flight.
+  useEffect(() => {
+    const scopeChanged = searchCache.syncScope(libraryVersion, offlineMode, searchRevision)
+    if (scopeChanged) lastSearchRef.current = null
+
+    const term = query.trim()
+    const sequence = accountSearchSeq.current + 1
+    accountSearchSeq.current = sequence
+    const suggestionsWanted = term.length >= 2
+    const songsWanted = pagedSearching
+
+    if (!suggestionsWanted) {
+      setAccountResults([])
+      setArtistResults([])
+      setAccountSearchError('')
+    }
+    if (!songsWanted) setPagedSearchHasMore(false)
+    if (!suggestionsWanted && !songsWanted) {
+      if (!term) lastSearchRef.current = null
+      return
+    }
+
+    if (offlineMode) {
+      setAccountResults([])
+      setAccountSearchError('')
+      setArtistResults(suggestionsWanted ? buildArtistSearchResults(searchSourceRef.current, term) : [])
+      return
+    }
+
+    const apply = (response: UnifiedSearchResponse) => {
+      if (suggestionsWanted) {
+        setAccountResults(response.accounts)
+        setArtistResults(response.artists)
+        setAccountSearchError('')
+      }
+      if (songsWanted) {
+        setPagedSongs(response.songs)
+        setPagedHasMore(false)
+        setPagedSearchHasMore(response.hasMoreSongs)
+        setPagedLoading(false)
+        setPagedError('')
+      }
+    }
+
+    const cached = searchCache.get(term, false)
+    if (cached) {
+      lastSearchRef.current = { query: term, response: cached }
+      apply(cached)
+      return
+    }
+
+    const last = lastSearchRef.current
+    if (last && isPrefixExtension(last.query, term)) {
+      const narrowed = narrowSearchResponse(last.response, term)
+      lastSearchRef.current = { query: term, response: narrowed }
+      apply(narrowed)
+    }
+
+    if (songsWanted) {
+      // Never blank the list while the request is in flight: the previous rows
+      // stay until the response arrives.
+      setPagedLoading(true)
+      setPagedError('')
+    }
+
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void withAccessToken((accessToken) => searchLibrary(accessToken, term, {
+        limit: searchResultLimit,
+        signal: controller.signal,
+      }))
+        .then((result) => {
+          if (controller.signal.aborted || accountSearchSeq.current !== sequence) return
+          const response = normalizeSearchResponse(result, term)
+          searchCache.set(term, false, response)
+          lastSearchRef.current = { query: term, response }
+          apply(response)
+        })
+        .catch((caught: unknown) => {
+          if (controller.signal.aborted || accountSearchSeq.current !== sequence) return
+          if (caught instanceof Error && caught.name === 'AbortError') return
+          if (suggestionsWanted) {
+            setAccountResults([])
+            setAccountSearchError(
+              caught instanceof ApiError && caught.status === 404
+                ? 'Account search needs a newer server version.'
+                : caught instanceof Error
+                  ? caught.message
+                  : 'Could not search accounts.',
+            )
+            setArtistResults(buildArtistSearchResults(searchSourceRef.current, term))
+          }
+          if (songsWanted) {
+            setPagedLoading(false)
+            setPagedError(caught instanceof Error ? caught.message : 'Could not search the library.')
+          }
+        })
+    }, SEARCH_DEBOUNCE_MS)
+
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [
+    libraryVersion,
+    offlineMode,
+    pagedSearching,
+    query,
+    searchCache,
+    searchRevision,
+    withAccessToken,
+  ])
+
   const fetchPagedLibrary = useCallback(async (targetPage: number, replace: boolean) => {
     if (!pagedQueryActive) return
     const seq = replace ? pagedRequestSeq.current + 1 : pagedRequestSeq.current
@@ -3219,14 +3273,11 @@ function LibraryScreen({
     setPagedLoading(true)
     setPagedError('')
     try {
-      const searching = deferredQuery.trim().length > 0
-      const usePopularity = searching && sortField === 'title' && sortDirection === 'asc'
       const result = await withAccessToken((accessToken) => getSongsPage(accessToken, {
         page: targetPage,
         pageSize: 60,
-        q: deferredQuery,
-        sort: usePopularity ? 'popularity' : sortField,
-        direction: usePopularity ? 'desc' : sortDirection,
+        sort: sortField,
+        direction: sortDirection,
       }))
       if (pagedRequestSeq.current !== seq) return
       pagedPageRef.current = result.page
@@ -3244,7 +3295,7 @@ function LibraryScreen({
     } finally {
       if (pagedRequestSeq.current === seq) setPagedLoading(false)
     }
-  }, [deferredQuery, pagedQueryActive, sortDirection, sortField, withAccessToken])
+  }, [pagedQueryActive, sortDirection, sortField, withAccessToken])
 
   useEffect(() => {
     if (!pagedQueryActive) {
@@ -3252,7 +3303,14 @@ function LibraryScreen({
       setPagedLoading(false)
       setPagedSongs([])
       setPagedHasMore(false)
+      setPagedSearchHasMore(false)
       setPagedError('')
+      return
+    }
+    if (pagedSearching) {
+      // The unified search request owns the list while a query is active; cancel
+      // a browse page still in flight so it cannot overwrite the results.
+      pagedRequestSeq.current += 1
       return
     }
     pagedPageRef.current = 1
@@ -3261,21 +3319,21 @@ function LibraryScreen({
     void fetchPagedLibrary(1, true)
   }, [
     activeCollection,
-    deferredQuery,
     fetchPagedLibrary,
     libraryPaged,
     libraryTotal,
     libraryVersion,
     pagedQueryActive,
+    pagedSearching,
     sortDirection,
     sortField,
     tokens.userId,
   ])
 
   const loadMorePaged = useCallback(() => {
-    if (!pagedQueryActive || pagedLoading || !pagedHasMore) return
+    if (!pagedQueryActive || pagedSearching || pagedLoading || !pagedHasMore) return
     void fetchPagedLibrary(pagedPageRef.current + 1, false)
-  }, [fetchPagedLibrary, pagedHasMore, pagedLoading, pagedQueryActive])
+  }, [fetchPagedLibrary, pagedHasMore, pagedLoading, pagedQueryActive, pagedSearching])
 
   // Deleting a song shifts every later page on the server, so refetch the pages
   // already shown instead of leaving the next page off by one.
@@ -3287,8 +3345,6 @@ function LibraryScreen({
     setPagedLoading(true)
     setPagedError('')
     try {
-      const searching = deferredQuery.trim().length > 0
-      const usePopularity = searching && sortField === 'title' && sortDirection === 'asc'
       let collected: Song[] = []
       let total = 0
       let hasMore = false
@@ -3297,9 +3353,8 @@ function LibraryScreen({
         const result = await withAccessToken((accessToken) => getSongsPage(accessToken, {
           page: target,
           pageSize: 60,
-          q: deferredQuery,
-          sort: usePopularity ? 'popularity' : sortField,
-          direction: usePopularity ? 'desc' : sortDirection,
+          sort: sortField,
+          direction: sortDirection,
         }))
         if (pagedRequestSeq.current !== seq) return
         const seen = new Set(collected.map((song) => song.id))
@@ -3318,7 +3373,7 @@ function LibraryScreen({
     } finally {
       if (pagedRequestSeq.current === seq) setPagedLoading(false)
     }
-  }, [deferredQuery, pagedQueryActive, sortDirection, sortField, withAccessToken])
+  }, [pagedQueryActive, sortDirection, sortField, withAccessToken])
 
   const pagedAddPageSize = 100
   useEffect(() => {
@@ -3475,7 +3530,7 @@ function LibraryScreen({
     : Math.min(filteredSongs.length, page * pageSize)
   const visibleSongs = filteredSongs.slice(0, visibleCount)
   const canLoadMoreSongs = pagedQueryActive
-    ? pagedHasMore
+    ? !pagedSearching && pagedHasMore
     : visibleCount < filteredSongs.length
 
   useEffect(() => {
@@ -5740,7 +5795,7 @@ function LibraryScreen({
           next.delete(deletedId)
           return next
         })
-        if (pagedQueryActive) void reloadPagedLibraryAfterMutation()
+        if (pagedQueryActive && !pagedSearching) void reloadPagedLibraryAfterMutation()
         setAlbumDialog((current) => {
           if (!current || !current.songs.some((song) => song.id === deletedId)) return current
           const songs = current.songs.filter((song) => song.id !== deletedId)
@@ -7519,7 +7574,9 @@ function LibraryScreen({
             {filteredSongs.length > 0 && (
               <div className="library-footer">
                 <span>
-                  {`Showing 1–${visibleCount} of ${pagedQueryActive ? pagedTotal : filteredSongs.length} songs`}
+                  {pagedSearching
+                    ? `Showing the best ${visibleCount} ${visibleCount === 1 ? 'match' : 'matches'}${pagedSearchHasMore ? ' — refine your search' : ''}`
+                    : `Showing 1–${visibleCount} of ${pagedQueryActive ? pagedTotal : filteredSongs.length} songs`}
                 </span>
                 {canLoadMoreSongs && (
                   <button
@@ -8750,6 +8807,7 @@ function App() {
   const [ratings, setRatings] = useState<Record<string, number>>({})
   const [smartPlaylists, setSmartPlaylists] = useState<SmartPlaylistSummary[]>([])
   const [libraryMeta, setLibraryMeta] = useState<LibraryMeta | null>(null)
+  const [searchRevision, setSearchRevision] = useState(0)
   const [smartRevision, setSmartRevision] = useState(0)
   const [selectedSmart, setSelectedSmart] = useState<SmartPlaylistDetails | null>(null)
   const [tasteProfile, setTasteProfile] = useState<TasteProfile | null>(null)
@@ -8848,6 +8906,7 @@ function App() {
     setRatings({})
     setSmartPlaylists([])
     setLibraryMeta(null)
+    setSearchRevision(0)
     setSmartRevision(0)
     setSelectedSmart(null)
     setTasteProfile(null)
@@ -10174,6 +10233,7 @@ function App() {
     setActionError('')
     try {
       await withFreshAccessToken((accessToken) => deleteSong(accessToken, songId))
+      setSearchRevision((revision) => revision + 1)
       setSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
       setLikedSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
       setLibraryMeta((current) => current
@@ -10214,6 +10274,7 @@ function App() {
 
   async function handleUpdateSong(songId: string, edit: SongEdit): Promise<void> {
     const updated = await withFreshAccessToken((accessToken) => updateSong(accessToken, songId, edit))
+    setSearchRevision((revision) => revision + 1)
     setSongs((current) => replaceSong(current, updated))
     setLikedSongs((current) => replaceSong(current, updated))
     setSelectedPlaylist((current) => current
@@ -11346,6 +11407,7 @@ function App() {
         libraryPaged={!offlineMode && libraryMeta?.searchMode === 'paged'}
         libraryTotal={libraryMeta?.songCount ?? songs.length}
         libraryVersion={libraryMeta?.libraryVersion ?? ''}
+        searchRevision={searchRevision}
         sharedPlaylistsVersion={libraryMeta?.sharedPlaylistsVersion ?? ''}
         messagesVersion={libraryMeta?.messagesVersion ?? ''}
         currentSong={currentSong}

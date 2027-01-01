@@ -689,6 +689,38 @@ struct ArtistSearchResult: Codable, Identifiable, Hashable {
     var id: String { name }
 }
 
+struct AlbumSearchResult: Codable, Identifiable, Hashable {
+    let name: String
+    let artist: String?
+    let songCount: Int
+    let coverSongId: UUID?
+    let popularity: Int?
+
+    var id: String { "\(name)|\(artist ?? "")" }
+}
+
+/// Where a search points best, the way Spotify puts one card on top.
+struct SearchTopResult: Codable, Hashable {
+    let kind: String
+    let title: String
+    let subtitle: String
+    let songId: UUID?
+    let artistName: String?
+    let userId: UUID?
+}
+
+/// Response of `GET /api/search`: relevance-ranked songs plus the top artists,
+/// albums and accounts from the server's in-memory index.
+struct UnifiedSearchResponse: Codable, Hashable {
+    let query: String
+    let topResult: SearchTopResult?
+    let songs: [Song]
+    let hasMoreSongs: Bool
+    let artists: [ArtistSearchResult]
+    let albums: [AlbumSearchResult]
+    let accounts: [UserSearchResult]
+}
+
 extension Int {
     /// Deezer popularity and fan counts: 912K instead of an exact rank.
     var compactCount: String {

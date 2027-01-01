@@ -469,6 +469,7 @@ async function request<T>(
   try {
     response = await fetch(apiUrl(path), init)
   } catch (error) {
+    if (isAbortError(error)) throw error
     throw new ApiError(describeNetworkFailure(path, error), 0)
   }
 
@@ -480,6 +481,12 @@ async function request<T>(
 
   if (response.status === 204) return undefined as T
   return await response.json() as T
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === 'object'
+    && error !== null
+    && (error as { name?: unknown }).name === 'AbortError'
 }
 
 /** Turns a network failure into something the user can act on. */
@@ -1056,6 +1063,46 @@ export function searchArtists(
     `/api/artists/search?q=${encodeURIComponent(query)}&limit=${limit}`,
     authorizedRequest(accessToken),
   )
+}
+
+export interface AlbumSearchResult {
+  name: string
+  artist: string | null
+  songCount: number
+  coverSongId: string | null
+  popularity: number
+}
+
+export interface SearchTopResult {
+  kind: 'song' | 'artist' | 'album' | 'account'
+  title: string
+  subtitle: string
+  songId: string | null
+  artistName: string | null
+  userId: string | null
+}
+
+export interface UnifiedSearchResponse {
+  query: string
+  topResult: SearchTopResult | null
+  songs: Song[]
+  hasMoreSongs: boolean
+  artists: ArtistSearchResult[]
+  albums: AlbumSearchResult[]
+  accounts: UserSearchResult[]
+}
+
+export function searchLibrary(
+  accessToken: string,
+  query: string,
+  options: { limit?: number; likedOnly?: boolean; signal?: AbortSignal } = {},
+): Promise<UnifiedSearchResponse> {
+  const params = [`q=${encodeURIComponent(query)}`]
+  if (options.limit !== undefined) params.push(`limit=${options.limit}`)
+  if (options.likedOnly) params.push('liked=true')
+  const init: RequestInit = authorizedRequest(accessToken)
+  if (options.signal) init.signal = options.signal
+  return request(`/api/search?${params.join('&')}`, init)
 }
 
 export type MessageKind = 'text' | 'song' | 'artist' | 'album' | 'playlist'

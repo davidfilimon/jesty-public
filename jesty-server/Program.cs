@@ -112,6 +112,8 @@ builder.Services.AddScoped(serviceProvider => new LibraryQueryService(
     LibraryLocation.CurrentRoot(
         serviceProvider.GetRequiredService<IConfiguration>(),
         serviceProvider.GetRequiredService<IHostEnvironment>())));
+builder.Services.AddSingleton<LibrarySearchIndex>();
+builder.Services.AddScoped<LibrarySearchService>();
 builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();
@@ -863,10 +865,31 @@ app.MapGet("/api/artists/search", async (
     return Results.Ok(enriched);
 }).RequireAuthorization("UserAccess");
 
+// One round trip for the search bar: relevance-ranked songs plus the top
+// artists, albums and accounts. The songs are ranked from the in-memory
+// LibrarySearchIndex instead of scanning the songs table per keystroke.
+app.MapGet("/api/search", async (
+    string? q,
+    int? limit,
+    bool? liked,
+    ClaimsPrincipal user,
+    LibrarySearchService search,
+    CancellationToken cancellationToken) =>
+{
+    var results = await search.SearchAsync(
+        q,
+        limit ?? LibrarySearchService.DefaultSongLimit,
+        user.GetUserId(),
+        liked == true,
+        cancellationToken);
+    return Results.Ok(results);
+}).RequireAuthorization("UserAccess");
+
 app.MapPut("/api/server/library-location", (
     UpdateLibraryLocationRequest request,
     IConfiguration configuration,
     IHostEnvironment environment,
+    LibrarySearchIndex searchIndex,
     ILogger<Program> logger) =>
 {
     var result = LibraryLocation.TrySave(request.Path, configuration, environment, logger);
@@ -878,6 +901,9 @@ app.MapPut("/api/server/library-location", (
                 statusCode: StatusCodes.Status500InternalServerError)
             : Results.BadRequest(new { error = result.Error });
     }
+    // The search snapshot resolves paths below the library root, so moving the
+    // folder must rebuild it.
+    searchIndex.Invalidate();
 
     return Results.Ok(new
     {
@@ -2259,13 +2285,18 @@ app.MapGet("/api/songs/{id:guid}/lyrics", async (
 app.MapDelete("/api/songs/{id:guid}", async (
     Guid id,
     LocalMusicDeleter deleter,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     try
     {
-        return await deleter.DeleteAsync(id, cancellationToken)
-            ? Results.NoContent()
-            : Results.NotFound();
+        var deleted = await deleter.DeleteAsync(id, cancellationToken);
+        if (deleted)
+        {
+            searchIndex.Invalidate();
+        }
+
+        return deleted ? Results.NoContent() : Results.NotFound();
     }
     catch (InvalidOperationException exception)
     {
@@ -2389,6 +2420,7 @@ app.MapPut("/api/songs/{id:guid}/like", async (
     Guid id,
     ClaimsPrincipal user,
     UserLibraryService library,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     var userId = user.GetUserId();
@@ -2397,15 +2429,20 @@ app.MapPut("/api/songs/{id:guid}/like", async (
         return Results.Unauthorized();
     }
 
-    return await library.LikeSongAsync(userId.Value, id, cancellationToken)
-        ? Results.NoContent()
-        : Results.NotFound();
+    var liked = await library.LikeSongAsync(userId.Value, id, cancellationToken);
+    if (liked)
+    {
+        searchIndex.InvalidateUser(userId.Value);
+    }
+
+    return liked ? Results.NoContent() : Results.NotFound();
 }).RequireAuthorization("UserAccess");
 
 app.MapDelete("/api/songs/{id:guid}/like", async (
     Guid id,
     ClaimsPrincipal user,
     UserLibraryService library,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     var userId = user.GetUserId();
@@ -2415,6 +2452,7 @@ app.MapDelete("/api/songs/{id:guid}/like", async (
     }
 
     await library.UnlikeSongAsync(userId.Value, id, cancellationToken);
+    searchIndex.InvalidateUser(userId.Value);
     return Results.NoContent();
 }).RequireAuthorization("UserAccess");
 
@@ -3621,6 +3659,7 @@ app.MapPost("/api/songs/scan", async (
     SongFileOrganizer organizer,
     AudioAnalysisService analysis,
     GenreLookupService genres,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken,
     bool? ifCountChanged = null) =>
 {
@@ -3660,6 +3699,7 @@ app.MapPost("/api/songs/scan", async (
         // Whatever ran the scan (admin button, opening a client, background
         // watcher or server sync), new or changed tracks get the same follow-up
         // jobs as an upload instead of waiting for another scan to notice.
+        searchIndex.Invalidate();
         LibraryScanFollowUp.Request(result, analysis, genres);
         return Results.Ok(result);
     }
@@ -3728,6 +3768,7 @@ app.MapPost("/api/songs/import", async (
     HttpRequest request,
     LocalMusicImporter importer,
     GenreLookupService genres,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     // Importing while the metadata job walks the library would queue another run
@@ -3755,7 +3796,9 @@ app.MapPost("/api/songs/import", async (
         .ToArray();
     try
     {
-        return Results.Ok(await importer.ImportAsync(uploads, cancellationToken));
+        var imported = await importer.ImportAsync(uploads, cancellationToken);
+        searchIndex.Invalidate();
+        return Results.Ok(imported);
     }
     catch (ArgumentException exception)
     {
@@ -3779,11 +3822,17 @@ app.MapPut("/api/songs/{id:guid}", async (
     Guid id,
     UpdateSongRequest request,
     SongEditor editor,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     try
     {
         var song = await editor.UpdateAsync(id, request, cancellationToken);
+        if (song is not null)
+        {
+            searchIndex.Invalidate();
+        }
+
         return song is null ? Results.NotFound() : Results.Ok(song);
     }
     catch (ArgumentException exception)
@@ -3797,6 +3846,7 @@ app.MapPost("/api/songs/{id:guid}/played", async (
     HttpRequest request,
     ClaimsPrincipal user,
     RecommendationService recommendations,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     var userId = user.GetUserId();
@@ -3812,9 +3862,13 @@ app.MapPost("/api/songs/{id:guid}/played", async (
         context = await request.ReadFromJsonAsync<PlayStartRequest>(cancellationToken);
     }
 
-    return await recommendations.RecordPlayAsync(userId.Value, id, context, cancellationToken)
-        ? Results.NoContent()
-        : Results.NotFound();
+    var recorded = await recommendations.RecordPlayAsync(userId.Value, id, context, cancellationToken);
+    if (recorded)
+    {
+        searchIndex.InvalidateUser(userId.Value);
+    }
+
+    return recorded ? Results.NoContent() : Results.NotFound();
 }).RequireAuthorization("UserAccess");
 
 app.MapPost("/api/songs/{id:guid}/listened", async (
@@ -3822,6 +3876,7 @@ app.MapPost("/api/songs/{id:guid}/listened", async (
     PlayResultRequest result,
     ClaimsPrincipal user,
     RecommendationService recommendations,
+    LibrarySearchIndex searchIndex,
     CancellationToken cancellationToken) =>
 {
     var userId = user.GetUserId();
@@ -3830,9 +3885,13 @@ app.MapPost("/api/songs/{id:guid}/listened", async (
         return Results.Unauthorized();
     }
 
-    return await recommendations.RecordResultAsync(userId.Value, id, result, cancellationToken)
-        ? Results.NoContent()
-        : Results.NotFound();
+    var recorded = await recommendations.RecordResultAsync(userId.Value, id, result, cancellationToken);
+    if (recorded)
+    {
+        searchIndex.InvalidateUser(userId.Value);
+    }
+
+    return recorded ? Results.NoContent() : Results.NotFound();
 }).RequireAuthorization("UserAccess");
 
 app.MapGet("/api/home", async (

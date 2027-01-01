@@ -27,7 +27,6 @@ struct MainTabView: View {
     @State private var tab: MainTab = .home
     @State private var showPlayer = false
     @State private var wasInBackground = false
-    @State private var whatsNewVersion: String?
     @State private var tasteProfile: TasteProfile?
     @State private var tasteLoading = true
     @State private var tasteBusy = false
@@ -170,30 +169,10 @@ struct MainTabView: View {
             if push.pendingChat != nil {
                 tab = .friends
             }
-            // Announce the newly installed version once the first screen is up.
-            if WhatsNew.pendingVersion() != nil && !showTasteOnboarding {
-                if let version = WhatsNew.pendingVersion() {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                        whatsNewVersion = version
-                    }
-                }
-            }
         }
         .onChange(of: push.pendingChat) { _, chat in
             if chat != nil {
                 tab = .friends
-            }
-        }
-        .overlay {
-            if let version = whatsNewVersion, !showTasteOnboarding {
-                WhatsNewPopup(version: version) {
-                    WhatsNew.markSeen(version)
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        whatsNewVersion = nil
-                    }
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                .zIndex(10)
             }
         }
         .overlay {

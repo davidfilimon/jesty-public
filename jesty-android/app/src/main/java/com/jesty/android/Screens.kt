@@ -872,12 +872,10 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 
 @Composable
 fun MainScreen(viewModel: JestyViewModel) {
-    val context = LocalContext.current
     var tab by remember { mutableStateOf(MainTab.Home) }
     var showProfile by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showRecap by remember { mutableStateOf(false) }
-    var whatsNewVersion by remember { mutableStateOf(WhatsNew.pendingVersion(context)) }
     LaunchedEffect(Unit) {
         viewModel.checkForUpdates(silent = true)
     }
@@ -1064,14 +1062,6 @@ fun MainScreen(viewModel: JestyViewModel) {
     var tasteBusy by remember { mutableStateOf(false) }
     var tasteError by remember { mutableStateOf<String?>(null) }
     val tasteScope = rememberCoroutineScope()
-    if (!showTasteOnboarding) {
-        whatsNewVersion?.let { version ->
-            WhatsNewDialog(version = version) {
-                WhatsNew.markSeen(context, version)
-                whatsNewVersion = null
-            }
-        }
-    }
     if (showTasteOnboarding && taste != null) {
         val saveTaste: (List<String>, List<String>, List<String>) -> Unit = { genres, origins, artists ->
             if (!tasteBusy) {

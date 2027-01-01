@@ -112,6 +112,8 @@ builder.Services.AddScoped(serviceProvider => new LibraryQueryService(
     LibraryLocation.CurrentRoot(
         serviceProvider.GetRequiredService<IConfiguration>(),
         serviceProvider.GetRequiredService<IHostEnvironment>())));
+builder.Services.AddSingleton<LibrarySearchIndex>();
+builder.Services.AddScoped<LibrarySearchService>();
 builder.Services.AddScoped<UserProfileService>();
 builder.Services.AddScoped<MessagingService>();
 builder.Services.AddScoped<SongEditor>();
@@ -861,6 +863,26 @@ app.MapGet("/api/artists/search", async (
         }
     }));
     return Results.Ok(enriched);
+}).RequireAuthorization("UserAccess");
+
+// One round trip for the search bar: relevance-ranked songs plus the top
+// artists, albums and accounts. The songs are ranked from the in-memory
+// LibrarySearchIndex instead of scanning the songs table per keystroke.
+app.MapGet("/api/search", async (
+    string? q,
+    int? limit,
+    bool? liked,
+    ClaimsPrincipal user,
+    LibrarySearchService search,
+    CancellationToken cancellationToken) =>
+{
+    var results = await search.SearchAsync(
+        q,
+        limit ?? LibrarySearchService.DefaultSongLimit,
+        user.GetUserId(),
+        liked == true,
+        cancellationToken);
+    return Results.Ok(results);
 }).RequireAuthorization("UserAccess");
 
 app.MapPut("/api/server/library-location", (

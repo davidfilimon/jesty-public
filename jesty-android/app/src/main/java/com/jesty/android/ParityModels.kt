@@ -55,6 +55,43 @@ data class ArtistSearchResult(
 )
 
 @Serializable
+data class SearchTopResult(
+    val kind: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val songId: String? = null,
+    val artistName: String? = null,
+    val userId: String? = null,
+)
+
+@Serializable
+data class AlbumSearchResult(
+    val name: String = "",
+    val artist: String? = null,
+    val songCount: Int = 0,
+    val coverSongId: String? = null,
+    val popularity: Long = 0,
+)
+
+@Serializable
+data class UnifiedSearchResponse(
+    val query: String = "",
+    val topResult: SearchTopResult? = null,
+    val songs: List<Song> = emptyList(),
+    val hasMoreSongs: Boolean = false,
+    val artists: List<ArtistSearchResult> = emptyList(),
+    val albums: List<AlbumSearchResult> = emptyList(),
+    val accounts: List<UserSearchResult> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = topResult == null &&
+            songs.isEmpty() &&
+            artists.isEmpty() &&
+            albums.isEmpty() &&
+            accounts.isEmpty()
+}
+
+@Serializable
 data class MessagePerson(
     val userId: String,
     val username: String = "",

@@ -39,6 +39,22 @@ struct HomeView: View {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Song rows for the current query: a paged library gets them from the same
+    /// unified search request as accounts and artists, a full library from the
+    /// in-memory index.
+    private var visibleSearchResults: [Song] {
+        library.isPaged ? accountSearch.songResults : searchResults
+    }
+
+    private var searchIsLoading: Bool {
+        library.isPaged ? accountSearch.isLoading : searchLoading
+    }
+
+    /// The library stamp the cached suggestions and paged song rows belong to.
+    private var searchLibraryVersion: String {
+        "\(library.libraryMeta?.libraryVersion ?? "")|\(library.songsVersion)"
+    }
+
     /// The query is only "searching" once it has text. Focusing the empty field
     /// leaves the Home shelves in place; typing pins the field and swaps them
     /// for the results under it.
@@ -195,11 +211,15 @@ struct HomeView: View {
                     Task { await library.loadIfNeeded(session: session) }
                 }
             }
-            .task(id: searchQuery) {
+            .task(id: UserSearchTaskKey(
+                query: searchQuery,
+                libraryVersion: searchLibraryVersion
+            )) {
                 await accountSearch.search(
                     query: searchQuery,
                     session: session,
-                    fallbackSongs: library.songs
+                    fallbackSongs: library.songs,
+                    libraryVersion: searchLibraryVersion
                 )
             }
             .task(id: SearchTaskKey(
@@ -216,28 +236,17 @@ struct HomeView: View {
                 }
                 searchGeneration += 1
                 let generation = searchGeneration
+                if library.isPaged {
+                    // Paged libraries get their song rows from the unified
+                    // search model so accounts, artists and songs arrive in a
+                    // single request on the server's in-memory index.
+                    if !searchResults.isEmpty { searchResults = [] }
+                    searchLoading = false
+                    return
+                }
                 searchLoading = true
                 defer {
                     if generation == searchGeneration { searchLoading = false }
-                }
-                if library.isPaged {
-                    // Large libraries search on the server instead of scanning
-                    // every song in memory on the phone.
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard !Task.isCancelled, generation == searchGeneration else { return }
-                    let page = try? await session.authorized { api, token in
-                        try await api.songsPage(
-                            token: token,
-                            page: 1,
-                            pageSize: Self.searchLimit,
-                            query: query,
-                            sort: "popularity",
-                            direction: "desc"
-                        )
-                    }
-                    guard !Task.isCancelled, generation == searchGeneration else { return }
-                    searchResults = page?.songs ?? []
-                    return
                 }
                 let entries = library.searchEntries
                 // A fast typist should not trigger a full library scan per key.
@@ -441,15 +450,16 @@ struct HomeView: View {
     /// Results render directly under the pinned field, outside the Home
     /// ScrollView, so the on-screen keyboard cannot cover them.
     private var searchResultsView: some View {
-        ScrollView {
+        let songs = visibleSearchResults
+        return ScrollView {
             LazyVStack(spacing: 0) {
-                if searchLoading && searchResults.isEmpty
+                if searchIsLoading && songs.isEmpty
                     && accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
                     Text("Searching…")
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondary)
                         .padding(.top, 40)
-                } else if searchResults.isEmpty
+                } else if songs.isEmpty
                     && accountSearch.results.isEmpty && accountSearch.artistResults.isEmpty {
                     Text("No songs, artists or accounts match “\(searchQuery)”.")
                         .font(.subheadline)
@@ -478,7 +488,7 @@ struct HomeView: View {
                             .frame(height: 0.5)
                     }
 
-                    if searchResults.count >= Self.searchLimit {
+                    if songs.count >= Self.searchLimit {
                         Text("Showing the first \(Self.searchLimit) matches. Refine your search.")
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)
@@ -486,7 +496,7 @@ struct HomeView: View {
                             .padding(.top, 8)
                     }
 
-                    ForEach(searchResults) { song in
+                    ForEach(songs) { song in
                         HStack(spacing: 6) {
                             SongRow(
                                 song: song,
@@ -503,12 +513,12 @@ struct HomeView: View {
                                 }
                             }
                             .contextMenu {
-                                homeSongMenu(for: song, queue: searchResults)
+                                homeSongMenu(for: song, queue: songs)
                             }
                             .accessibilityAddTraits(.isButton)
 
                             Menu {
-                                homeSongMenu(for: song, queue: searchResults)
+                                homeSongMenu(for: song, queue: songs)
                             } label: {
                                 Image(systemName: "ellipsis")
                                     .font(.system(size: 16, weight: .semibold))

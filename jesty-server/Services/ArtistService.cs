@@ -87,6 +87,33 @@ public sealed class ArtistService(
     }
 
     /// <summary>
+    /// The artist photo only when it is already cached: the search endpoint uses
+    /// this so typing never waits on Deezer.
+    /// </summary>
+    public string? TryGetCachedPicture(string name)
+    {
+        var artist = name?.Trim();
+        if (string.IsNullOrWhiteSpace(artist) || artist.Length > 300)
+        {
+            return null;
+        }
+
+        var profileKey = CacheKey(artist);
+        if (cache.TryGetValue<ArtistProfile?>(profileKey, out var cachedProfile))
+        {
+            return cachedProfile?.PictureUrl;
+        }
+
+        var pictureKey = PictureCacheKey(artist);
+        if (cache.TryGetValue<string?>(pictureKey, out var cachedPicture))
+        {
+            return cachedPicture;
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Just the artist photo for search suggestions. The full profile would also
     /// fetch every release, which is unnecessary to render a row of results.
     /// </summary>

@@ -1122,8 +1122,8 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
     var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
-    var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
-    var artistResults by remember { mutableStateOf<List<ArtistSearchResult>>(emptyList()) }
+    var searchResults by remember { mutableStateOf(UnifiedSearchResponse()) }
+    var searchSettledQuery by remember { mutableStateOf("") }
     var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var openedSmart by remember { mutableStateOf<SmartPlaylistSummary?>(null) }
     openedPlaylist?.let { playlist ->
@@ -1141,27 +1141,33 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             viewModel.refreshPlaylistsNow()
         }
     }
-    LaunchedEffect(query) {
-        if (query.trim().length >= 2) {
-            delay(250)
-            accountResults = try {
-                viewModel.searchUsers(query)
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (_: Exception) {
-                emptyList()
-            }
-            artistResults = try {
-                viewModel.searchArtists(query)
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (_: Exception) {
-                emptyList()
-            }
-        } else {
-            accountResults = emptyList()
-            artistResults = emptyList()
+    LaunchedEffect(query, viewModel.libraryPaged) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            searchResults = UnifiedSearchResponse()
+            searchSettledQuery = ""
+            return@LaunchedEffect
         }
+        val limit = if (viewModel.libraryPaged) SEARCH_MAX_LIMIT else null
+        val cached = viewModel.cachedSearch(trimmed, limit)
+        if (cached != null) {
+            searchResults = cached
+            searchSettledQuery = trimmed
+            return@LaunchedEffect
+        }
+        if (isQueryPrefix(searchSettledQuery, trimmed) && !searchResults.isEmpty) {
+            searchResults = narrowSearchResults(searchResults, trimmed)
+        }
+        delay(SEARCH_DEBOUNCE_MS)
+        val response = try {
+            viewModel.searchLibrary(trimmed, limit)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            null
+        }
+        if (response != null) searchResults = response
+        searchSettledQuery = trimmed
     }
     val home = viewModel.home
     PullToRefreshBox(
@@ -1547,21 +1553,6 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             }
         } else {
             val searchQuery = remember(query) { prepareSearchQuery(query) }
-            var pagedSearchResults by remember { mutableStateOf<List<Song>>(emptyList()) }
-            LaunchedEffect(query, viewModel.libraryPaged) {
-                if (!viewModel.libraryPaged || query.trim().length < 2) {
-                    pagedSearchResults = emptyList()
-                    return@LaunchedEffect
-                }
-                delay(250)
-                pagedSearchResults = try {
-                    viewModel.fetchSongsPage(query = query, pageSize = 20).songs
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            }
             val songEntries = remember(viewModel.songs, viewModel.libraryPaged) {
                 if (viewModel.libraryPaged) emptyList() else buildSongSearchIndex(viewModel.songs)
             }
@@ -1582,7 +1573,9 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                         .toList()
                 }
             }
-            val songResults = if (viewModel.libraryPaged) pagedSearchResults else localSongResults
+            val songResults = if (viewModel.libraryPaged) searchResults.songs.take(20) else localSongResults
+            val accountResults = searchResults.accounts
+            val artistResults = searchResults.artists
             if (accountResults.isNotEmpty()) {
                 SectionTitle("People")
                 accountResults.forEach { user ->
@@ -1660,7 +1653,9 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
                     )
                 }
             }
-            if (songResults.isEmpty() && accountResults.isEmpty() && artistResults.isEmpty()) {
+            if (searchSettledQuery == query.trim() &&
+                songResults.isEmpty() && accountResults.isEmpty() && artistResults.isEmpty()
+            ) {
                 Text(
                     "No matches.",
                     color = JestyColors.Secondary,
@@ -1780,43 +1775,65 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     var pagedPage by remember { mutableIntStateOf(1) }
     var pagedQuery by remember { mutableStateOf("") }
     var pagedReloadNonce by remember { mutableIntStateOf(0) }
-    var accountResults by remember { mutableStateOf<List<UserSearchResult>>(emptyList()) }
-    var artistResults by remember { mutableStateOf<List<ArtistSearchResult>>(emptyList()) }
+    var searchResults by remember { mutableStateOf(UnifiedSearchResponse()) }
+    var searchSettledQuery by remember { mutableStateOf("") }
+    var searchPrimed by remember { mutableStateOf(false) }
     var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<Song?>(null) }
     val isAdmin = viewModel.tokens?.role == "admin"
     val pagedSeq = remember { AtomicLong() }
+    val likedKey = if (showLikedOnly) viewModel.likedIds else emptySet()
+    val searchTrimmed = query.trim()
+    val searchActive = pagedMode && searchTrimmed.isNotEmpty()
 
-    LaunchedEffect(query) {
-        if (query.trim().length >= 2) {
-            delay(250)
-            accountResults = try {
-                viewModel.searchUsers(query)
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (_: Exception) {
-                emptyList()
-            }
-            artistResults = try {
-                viewModel.searchArtists(query)
-            } catch (failure: CancellationException) {
-                throw failure
-            } catch (_: Exception) {
-                emptyList()
-            }
-        } else {
-            accountResults = emptyList()
-            artistResults = emptyList()
+    LaunchedEffect(
+        query,
+        pagedMode,
+        showLikedOnly,
+        likedKey,
+        viewModel.libraryMeta?.libraryVersion,
+    ) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            searchResults = UnifiedSearchResponse()
+            searchSettledQuery = ""
+            searchPrimed = false
+            return@LaunchedEffect
         }
+        pagedError = null
+        val limit = if (pagedMode) SEARCH_MAX_LIMIT else null
+        val cached = viewModel.cachedSearch(trimmed, limit, showLikedOnly)
+        if (cached != null) {
+            searchResults = cached
+            searchSettledQuery = trimmed
+            searchPrimed = true
+            return@LaunchedEffect
+        }
+        if (isQueryPrefix(searchSettledQuery, trimmed) && !searchResults.isEmpty) {
+            searchResults = narrowSearchResults(searchResults, trimmed)
+            searchPrimed = true
+        }
+        delay(SEARCH_DEBOUNCE_MS)
+        val response = try {
+            viewModel.searchLibrary(trimmed, limit = limit, likedOnly = showLikedOnly)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: Exception) {
+            null
+        }
+        if (response != null) {
+            searchResults = response
+            searchPrimed = true
+        }
+        searchSettledQuery = trimmed
     }
 
     LaunchedEffect(query) {
-        if (query.isNotBlank()) delay(250)
+        if (query.isNotBlank()) delay(SEARCH_DEBOUNCE_MS)
         pagedQuery = query
     }
 
-    val likedKey = if (showLikedOnly) viewModel.likedIds else emptySet()
     LaunchedEffect(
         pagedMode,
         pagedQuery,
@@ -1828,6 +1845,8 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
         pagedReloadNonce,
     ) {
         if (!pagedMode) return@LaunchedEffect
+        // Paged search results come from /api/search, not the paged songs list.
+        if (pagedQuery.isNotBlank() || searchActive) return@LaunchedEffect
         val seq = pagedSeq.incrementAndGet()
         pagedLoading = true
         pagedError = null
@@ -1860,7 +1879,7 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     }
 
     fun loadMorePaged() {
-        if (!pagedMode || pagedLoading || !pagedHasMore) return
+        if (!pagedMode || searchActive || pagedLoading || !pagedHasMore) return
         val seq = pagedSeq.get()
         scope.launch {
             pagedLoading = true
@@ -1937,8 +1956,19 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
             }
         }
     }
-    val displayed = if (pagedMode) pagedSongs else filtered
-    val totalCount = if (pagedMode) pagedTotal else filtered.size
+    val searchMode = searchActive && searchPrimed
+    val displayed = when {
+        !pagedMode -> filtered
+        searchMode -> searchResults.songs
+        else -> pagedSongs
+    }
+    val totalCount = when {
+        !pagedMode -> filtered.size
+        searchMode -> searchResults.songs.size
+        else -> pagedTotal
+    }
+    val accountResults = if (searchTrimmed.isNotEmpty()) searchResults.accounts else emptyList()
+    val artistResults = if (searchTrimmed.isNotEmpty()) searchResults.artists else emptyList()
     val shouldLoadMore by remember {
         derivedStateOf {
             val info = listState.layoutInfo
@@ -1946,8 +1976,8 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
             info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
         }
     }
-    LaunchedEffect(shouldLoadMore, pagedMode, pagedHasMore, pagedLoading, pagedError) {
-        if (pagedMode && shouldLoadMore && pagedHasMore && !pagedLoading && pagedError == null) {
+    LaunchedEffect(shouldLoadMore, pagedMode, pagedHasMore, pagedLoading, pagedError, searchActive) {
+        if (pagedMode && !searchActive && shouldLoadMore && pagedHasMore && !pagedLoading && pagedError == null) {
             loadMorePaged()
         }
     }
@@ -2105,13 +2135,16 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
                 }
                 if (displayed.isEmpty()) {
                     if (accountResults.isEmpty() && artistResults.isEmpty()) {
-                        item {
-                            Text(
-                                text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
-                                color = JestyColors.Secondary,
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(16.dp),
-                            )
+                        val settled = searchTrimmed.isEmpty() || searchSettledQuery == searchTrimmed
+                        if (settled) {
+                            item {
+                                Text(
+                                    text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
+                                    color = JestyColors.Secondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(16.dp),
+                                )
+                            }
                         }
                     }
                 } else {
@@ -2134,7 +2167,7 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
                             },
                         )
                     }
-                    if (pagedMode) {
+                    if (pagedMode && !searchActive) {
                         item {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(16.dp),

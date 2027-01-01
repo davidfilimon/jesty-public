@@ -64,7 +64,7 @@ import {
   markReleaseSeen,
   refreshTokens,
   registerAccount,
-  searchArtists,
+  searchLibrary,
   searchRadioStations,
   searchUsers,
   recordPlay,
@@ -97,6 +97,7 @@ import { pendingPlays } from './pendingPlays'
 import { getClientId, getPartyClientId } from './clientId'
 import { clearCovers } from './coverCache'
 import { clearAudioCache, storeCachedAudio } from './audioCache'
+import { emptySearchResponse } from './searchCache'
 import App from './App'
 
 vi.mock('./api', async (importOriginal) => {
@@ -260,6 +261,7 @@ vi.mock('./api', async (importOriginal) => {
     startAudioAnalysis: vi.fn().mockResolvedValue(null),
     startGenreLookup: vi.fn(),
     searchArtists: vi.fn().mockResolvedValue([]),
+    searchLibrary: vi.fn(),
     searchRadioStations: vi.fn(),
     searchUsers: vi.fn(),
     sendPresence: vi.fn(),
@@ -385,6 +387,7 @@ beforeEach(() => {
   vi.mocked(getSharedPlaylists).mockResolvedValue([])
   vi.mocked(getRadioCountries).mockResolvedValue([])
   vi.mocked(searchRadioStations).mockResolvedValue([])
+  vi.mocked(searchLibrary).mockResolvedValue(emptySearchResponse())
   vi.mocked(changeAccountPassword).mockResolvedValue(refreshedTokens)
   vi.mocked(getLikedSongs).mockResolvedValue([])
   vi.mocked(getRatings).mockResolvedValue([])
@@ -1753,15 +1756,18 @@ describe('Jesty UI', () => {
   it('finds accounts from the search bar and opens their profile', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(searchUsers).mockResolvedValue([
-      {
-        userId: 'friend-id',
-        username: 'mara',
-        role: 'user',
-        hasAvatar: false,
-        isOnline: true,
-      },
-    ])
+    vi.mocked(searchLibrary).mockResolvedValue({
+      ...emptySearchResponse('mar'),
+      accounts: [
+        {
+          userId: 'friend-id',
+          username: 'mara',
+          role: 'user',
+          hasAvatar: false,
+          isOnline: true,
+        },
+      ],
+    })
     vi.mocked(getUserProfile).mockResolvedValue({
       userId: 'friend-id',
       username: 'mara',
@@ -1788,10 +1794,57 @@ describe('Jesty UI', () => {
     const account = await screen.findByRole('option', { name: /mara/ })
     fireEvent.click(account)
 
-    expect(searchUsers).toHaveBeenCalledWith('access-token', 'mar')
+    expect(searchLibrary).toHaveBeenCalledWith('access-token', 'mar', { limit: 50 })
     await waitFor(() => {
       expect(getUserProfile).toHaveBeenCalledWith('access-token', 'friend-id')
     })
+  })
+
+  it('narrows search results locally and reuses cached responses', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(searchLibrary).mockResolvedValue({
+      ...emptySearchResponse('City'),
+      accounts: [
+        {
+          userId: 'user-city',
+          username: 'City Lights',
+          role: 'user',
+          hasAvatar: false,
+          isOnline: true,
+        },
+      ],
+      artists: [
+        {
+          name: 'City Lights',
+          songCount: 4,
+          coverSongId: songs[0].id,
+          pictureUrl: null,
+          popularity: 0,
+        },
+      ],
+    })
+    render(<App />)
+    openLibrary()
+
+    const search = screen.getByRole('searchbox', { name: 'Search your library and accounts' })
+    fireEvent.change(search, { target: { value: 'City' } })
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledTimes(1))
+
+    // The longer query shows narrowed matches right away and keeps them while
+    // the next request is in flight.
+    vi.mocked(searchLibrary).mockReturnValue(new Promise(() => {}))
+    fireEvent.change(search, { target: { value: 'City L' } })
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledTimes(2))
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+
+    // Clearing and retyping the same term is served from the cache.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    fireEvent.change(search, { target: { value: 'City' } })
+    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(searchLibrary).toHaveBeenCalledTimes(2)
   })
 
   it('hosts a listening party from the topbar', async () => {
@@ -6372,13 +6425,14 @@ describe('Jesty UI', () => {
       threshold: 2,
     })
     vi.mocked(getSongsPage).mockImplementation(async (_token, query) => {
-      if (query?.q === 'third') {
-        return { songs: [thirdSong], total: 1, page: 1, pageSize: 60, hasMore: false }
-      }
       if (query?.page === 2) {
         return { songs: [thirdSong], total: 3, page: 2, pageSize: 60, hasMore: false }
       }
       return { songs, total: 3, page: 1, pageSize: 60, hasMore: true }
+    })
+    vi.mocked(searchLibrary).mockResolvedValue({
+      ...emptySearchResponse('third'),
+      songs: [thirdSong],
     })
     render(<App />)
     openLibrary()
@@ -6398,11 +6452,18 @@ describe('Jesty UI', () => {
     fireEvent.change(screen.getByLabelText('Search your library and accounts'), {
       target: { value: 'third' },
     })
-    await waitFor(() => expect(getSongsPage).toHaveBeenCalledWith(
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledWith(
       authTokens.accessToken,
-      expect.objectContaining({ q: 'third', page: 1 }),
+      'third',
+      { limit: 50 },
     ))
-    expect(await screen.findByText('Third Rail')).toBeTruthy()
+    expect(await screen.findByText('Showing 1–1 of 1 songs')).toBeTruthy()
+    expect(screen.getByText('Third Rail')).toBeTruthy()
+    expect(screen.queryByText('First Train')).toBeNull()
+    expect(getSongsPage).not.toHaveBeenCalledWith(
+      authTokens.accessToken,
+      expect.objectContaining({ q: 'third' }),
+    )
   })
 
   it('opens a paged artist with the artist filter and loads every page', async () => {
@@ -6633,23 +6694,27 @@ describe('Jesty UI', () => {
   it('shows matching accounts ahead of matching artists in the search bar and opens the artist dialog', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(searchUsers).mockResolvedValue([
-      {
-        userId: 'user-city',
-        username: 'City Lights',
-        role: 'user',
-        hasAvatar: false,
-        isOnline: true,
-      },
-    ])
-    vi.mocked(searchArtists).mockResolvedValue([
-      {
-        name: 'City Lights',
-        songCount: 4,
-        coverSongId: songs[0].id,
-        pictureUrl: 'https://cdn-images.dzcdn.net/city-lights.jpg',
-      },
-    ])
+    vi.mocked(searchLibrary).mockResolvedValue({
+      ...emptySearchResponse('City'),
+      accounts: [
+        {
+          userId: 'user-city',
+          username: 'City Lights',
+          role: 'user',
+          hasAvatar: false,
+          isOnline: true,
+        },
+      ],
+      artists: [
+        {
+          name: 'City Lights',
+          songCount: 4,
+          coverSongId: songs[0].id,
+          pictureUrl: 'https://cdn-images.dzcdn.net/city-lights.jpg',
+          popularity: 0,
+        },
+      ],
+    })
     render(<App />)
     openLibrary()
 
@@ -6666,6 +6731,7 @@ describe('Jesty UI', () => {
     expect(options[1].querySelector('img')?.getAttribute('src'))
       .toBe('https://cdn-images.dzcdn.net/city-lights.jpg')
 
+    expect(searchLibrary).toHaveBeenCalledWith('access-token', 'City', { limit: 50 })
     fireEvent.click(options[1])
     expect(await screen.findByRole('dialog', { name: 'City Lights' })).toBeTruthy()
   })

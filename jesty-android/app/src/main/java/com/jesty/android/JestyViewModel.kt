@@ -97,6 +97,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     private val tokenPrefs = preferences.tokenPrefs
     private var memoryTokens: AuthTokens? = null
     private val api = ApiClient { serverUrl }
+    private val searchCache = SearchCache()
     private val pendingPlaysFlushMutex = Mutex()
 
     var serverUrl by mutableStateOf(
@@ -700,6 +701,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         pendingConnectUrl = null
         pendingConnectInvite = null
         lyricsCache.clear()
+        searchCache.clear()
         clearImageCaches()
     }
 
@@ -873,6 +875,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 try {
                     likedIds = authorized { token -> api.get<List<Song>>("/api/songs/liked", token) }
                         .map { it.id }.toSet()
+                    searchCache.clear()
                     homeStale = true
                 } catch (_: Exception) {
                     // Keep the current likes; the next resume retries.
@@ -927,6 +930,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLike(song: Song) {
         val wasLiked = song.id in likedIds
         likedIds = if (wasLiked) likedIds - song.id else likedIds + song.id
+        searchCache.clear()
         viewModelScope.launch {
             try {
                 authorized { token ->
@@ -1623,6 +1627,37 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
                 onDone(false)
             }
         }
+    }
+
+    /// Reads a cached unified search response without hitting the network. Used
+    /// by the screens to paint cache hits before the debounce timer fires.
+    fun cachedSearch(
+        query: String,
+        limit: Int? = null,
+        likedOnly: Boolean = false,
+    ): UnifiedSearchResponse? {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return null
+        searchCache.invalidateForVersion(libraryMeta?.libraryVersion)
+        return searchCache.get(trimmed, likedOnly, limit)
+    }
+
+    suspend fun searchLibrary(
+        query: String,
+        limit: Int? = null,
+        likedOnly: Boolean = false,
+    ): UnifiedSearchResponse {
+        val trimmed = query.trim()
+        searchCache.invalidateForVersion(libraryMeta?.libraryVersion)
+        if (trimmed.isEmpty()) return UnifiedSearchResponse(query = "")
+        searchCache.get(trimmed, likedOnly, limit)?.let { return it }
+        val params = mutableListOf("q=${Uri.encode(trimmed)}")
+        if (limit != null) params.add("limit=${limit.coerceIn(1, SEARCH_MAX_LIMIT)}")
+        if (likedOnly) params.add("liked=true")
+        val path = "/api/search?" + params.joinToString("&")
+        val response = authorized { token -> api.get<UnifiedSearchResponse>(path, token) }
+        searchCache.put(trimmed, response, likedOnly, limit)
+        return response
     }
 
     suspend fun searchUsers(query: String): List<UserSearchResult> {

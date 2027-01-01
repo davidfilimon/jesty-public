@@ -1058,6 +1058,44 @@ export function searchArtists(
   )
 }
 
+export interface AlbumSearchResult {
+  name: string
+  artist: string | null
+  songCount: number
+  coverSongId: string | null
+  popularity: number
+}
+
+export interface SearchTopResult {
+  kind: 'song' | 'artist' | 'album' | 'account'
+  title: string
+  subtitle: string
+  songId: string | null
+  artistName: string | null
+  userId: string | null
+}
+
+export interface UnifiedSearchResponse {
+  query: string
+  topResult: SearchTopResult | null
+  songs: Song[]
+  hasMoreSongs: boolean
+  artists: ArtistSearchResult[]
+  albums: AlbumSearchResult[]
+  accounts: UserSearchResult[]
+}
+
+export function searchLibrary(
+  accessToken: string,
+  query: string,
+  options: { limit?: number; likedOnly?: boolean } = {},
+): Promise<UnifiedSearchResponse> {
+  const params = [`q=${encodeURIComponent(query)}`]
+  if (options.limit !== undefined) params.push(`limit=${options.limit}`)
+  if (options.likedOnly) params.push('liked=true')
+  return request(`/api/search?${params.join('&')}`, authorizedRequest(accessToken))
+}
+
 export type MessageKind = 'text' | 'song' | 'artist' | 'album' | 'playlist'
 
 export interface MessagePerson {

@@ -1,11 +1,30 @@
 package com.jesty.android
 
+import java.text.Normalizer
+
 /// Keystroke debounce shared by the search screens, short enough to feel instant
 /// while still collapsing fast typing into one request.
 const val SEARCH_DEBOUNCE_MS = 75L
 
 const val SEARCH_CACHE_MAX_ENTRIES = 50
 const val SEARCH_MAX_LIMIT = 50
+
+private val searchKeyCombiningMarks = Regex("\\p{M}+")
+private val searchKeyPunctuation = Regex("[^\\p{L}\\p{N}\\s]+")
+private val searchKeyWhitespace = Regex("\\s+")
+
+/// Mirrors the server's `jesty_search_normalize`: folds accents and case and
+/// drops punctuation without expanding feature abbreviations, so cache keys and
+/// prefix narrowing agree with what the server actually matched. Full-mode
+/// local search keeps using [normalizeSearchText], which also treats
+/// "feat"/"ft" as the same credit marker.
+fun normalizeSearchKey(value: String): String =
+    Normalizer.normalize(value, Normalizer.Form.NFD)
+        .replace(searchKeyCombiningMarks, "")
+        .lowercase()
+        .replace(searchKeyPunctuation, "")
+        .replace(searchKeyWhitespace, " ")
+        .trim()
 
 data class SearchCacheKey(
     val normalizedQuery: String,
@@ -26,7 +45,7 @@ class SearchCache(private val maxEntries: Int = SEARCH_CACHE_MAX_ENTRIES) {
 
     fun keyFor(query: String, likedOnly: Boolean = false, limit: Int? = null): SearchCacheKey =
         SearchCacheKey(
-            normalizedQuery = normalizeSearchText(query),
+            normalizedQuery = normalizeSearchKey(query),
             likedOnly = likedOnly,
             limit = limit?.coerceIn(1, SEARCH_MAX_LIMIT),
         )
@@ -73,31 +92,41 @@ class SearchCache(private val maxEntries: Int = SEARCH_CACHE_MAX_ENTRIES) {
 /// True when [next] only extends the previous query (e.g. "dra" -> "drak"), so
 /// the displayed results can be filtered locally while the request is in flight.
 fun isQueryPrefix(previous: String, next: String): Boolean {
-    val before = normalizeSearchText(previous)
-    val after = normalizeSearchText(next)
-    return before.isNotEmpty() && after.startsWith(before)
+    val before = normalizeSearchKey(previous)
+    val after = normalizeSearchKey(next)
+    return before.isNotEmpty() && after != before && after.startsWith(before)
 }
 
-/// Narrows an existing response to the stricter query. Returns [previous]
-/// unchanged when the local filter yields nothing, keeping stale results on
-/// screen until the server answers (stale-while-revalidate).
+/// Narrows an existing response to the stricter query. A category whose local
+/// filter yields nothing keeps the previous rows instead of flashing an empty
+/// state while the server answers (stale-while-revalidate). The response is
+/// returned unchanged when no category narrowed.
 fun narrowSearchResults(previous: UnifiedSearchResponse, query: String): UnifiedSearchResponse {
-    val prepared = prepareSearchQuery(query)
-    if (prepared.isEmpty) return previous
+    val normalized = normalizeSearchKey(query)
+    if (normalized.isEmpty()) return previous
+    val tokens = normalized.split(' ')
     val songs = previous.songs.filter { song ->
-        matchesSongSearch(searchTextForSong(song, broad = false), prepared.tokens)
-    }
-    val accounts = previous.accounts.filter { matchesFolded(it.username, prepared.normalized) }
-    val artists = previous.artists.filter { matchesFolded(it.name, prepared.normalized) }
-    val albums = previous.albums.filter { matchesFolded(it.name, prepared.normalized) }
-    val top = previous.topResult?.takeIf { result ->
-        matchesSongSearch(
-            normalizeSearchText("${result.title} ${result.subtitle.orEmpty()}"),
-            prepared.tokens,
+        val haystack = normalizeSearchKey(
+            listOfNotNull(song.title, song.artist, song.album).joinToString(" "),
         )
-    }
-    if (songs.isEmpty() && artists.isEmpty() && albums.isEmpty() && accounts.isEmpty()) {
+        tokens.all { haystack.contains(it) }
+    }.ifEmpty { previous.songs }
+    val artists = previous.artists.filter { normalizeSearchKey(it.name).contains(normalized) }
+        .ifEmpty { previous.artists }
+    val albums = previous.albums.filter { album ->
+        normalizeSearchKey(album.name).contains(normalized) ||
+            normalizeSearchKey(album.artist.orEmpty()).contains(normalized)
+    }.ifEmpty { previous.albums }
+    val accounts = previous.accounts.filter { normalizeSearchKey(it.username).contains(normalized) }
+        .ifEmpty { previous.accounts }
+    if (songs == previous.songs && artists == previous.artists &&
+        albums == previous.albums && accounts == previous.accounts
+    ) {
         return previous
+    }
+    val top = previous.topResult?.takeIf { result ->
+        val haystack = normalizeSearchKey("${result.title} ${result.subtitle.orEmpty()}")
+        tokens.all { haystack.contains(it) }
     }
     return previous.copy(
         query = query.trim(),
@@ -107,9 +136,4 @@ fun narrowSearchResults(previous: UnifiedSearchResponse, query: String): Unified
         albums = albums,
         accounts = accounts,
     )
-}
-
-private fun matchesFolded(value: String, needle: String): Boolean {
-    if (needle.isEmpty()) return true
-    return normalizeSearchText(value).contains(needle)
 }

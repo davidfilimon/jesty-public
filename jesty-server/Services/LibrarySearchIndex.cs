@@ -17,12 +17,15 @@ public sealed class LibrarySearchIndex
     private static readonly TimeSpan AffinityLifetime = TimeSpan.FromSeconds(60);
 
     private readonly IServiceScopeFactory scopeFactory;
-    private readonly string? libraryRoot;
+    private readonly IConfiguration configuration;
+    private readonly IHostEnvironment environment;
     private readonly TimeProvider timeProvider;
     private readonly TimeSpan versionCheckInterval;
     private readonly SemaphoreSlim rebuildLock = new(1, 1);
     private readonly ConcurrentDictionary<Guid, CachedAffinity> affinityCache = new();
     private volatile LibrarySearchSnapshot? snapshot;
+    private Task<LibrarySearchSnapshot>? rebuildTask;
+    private long invalidationSequence;
 
     public LibrarySearchIndex(
         IServiceScopeFactory scopeFactory,
@@ -32,10 +35,8 @@ public sealed class LibrarySearchIndex
         TimeSpan? versionCheckInterval = null)
     {
         this.scopeFactory = scopeFactory;
-        var root = LibraryLocation.CurrentRoot(configuration, environment)?.Trim();
-        libraryRoot = string.IsNullOrEmpty(root)
-            ? null
-            : Path.TrimEndingDirectorySeparator(root);
+        this.configuration = configuration;
+        this.environment = environment;
         this.timeProvider = timeProvider;
         this.versionCheckInterval = versionCheckInterval ?? DefaultVersionCheckInterval;
     }
@@ -45,6 +46,16 @@ public sealed class LibrarySearchIndex
     {
         snapshot = null;
         affinityCache.Clear();
+        Interlocked.Increment(ref invalidationSequence);
+    }
+
+    /// <summary>
+    /// Drops the cached likes/plays of one listener after they like, unlike or
+    /// play something, so the ranking boost follows the action right away.
+    /// </summary>
+    public void InvalidateUser(Guid userId)
+    {
+        affinityCache.TryRemove(userId, out _);
     }
 
     public async Task<LibrarySearchSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
@@ -56,6 +67,7 @@ public sealed class LibrarySearchIndex
             return current;
         }
 
+        Task<LibrarySearchSnapshot> task;
         await rebuildLock.WaitAsync(cancellationToken);
         try
         {
@@ -66,12 +78,44 @@ public sealed class LibrarySearchIndex
                 return current;
             }
 
+            if (rebuildTask is null || rebuildTask.IsCompleted)
+            {
+                // The rebuild belongs to the server, not to one request: a client
+                // that cancels while typing must not abort the library read
+                // halfway and force the next keystroke to start over.
+                rebuildTask = Task.Run(RebuildAsync, CancellationToken.None);
+            }
+
+            task = rebuildTask;
+        }
+        finally
+        {
+            rebuildLock.Release();
+        }
+
+        return await task.WaitAsync(cancellationToken);
+    }
+
+    private async Task<LibrarySearchSnapshot> RebuildAsync()
+    {
+        while (true)
+        {
+            var sequence = Volatile.Read(ref invalidationSequence);
             using var scope = scopeFactory.CreateScope();
             var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
-            var version = await ComputeVersionAsync(database, cancellationToken);
+            // Resolved every time: the admin can move the library folder at
+            // runtime and the snapshot's relative paths follow that root.
+            var root = CurrentLibraryRoot();
+            var version = $"{root ?? string.Empty}|{await ComputeVersionAsync(database, CancellationToken.None)}";
+            var current = snapshot;
             if (current is not null && current.Version == version)
             {
-                var refreshed = current.Touched(now);
+                if (sequence != Volatile.Read(ref invalidationSequence))
+                {
+                    continue;
+                }
+
+                var refreshed = current.Touched(timeProvider.GetUtcNow());
                 snapshot = refreshed;
                 return refreshed;
             }
@@ -79,17 +123,44 @@ public sealed class LibrarySearchIndex
             var built = await LibrarySearchSnapshot.BuildAsync(
                 database,
                 version,
-                libraryRoot,
-                now,
-                cancellationToken);
+                root,
+                timeProvider.GetUtcNow(),
+                CancellationToken.None);
+            if (sequence != Volatile.Read(ref invalidationSequence))
+            {
+                // The library changed (or the root moved) while this snapshot was
+                // being read; build again instead of publishing stale data.
+                continue;
+            }
+
             snapshot = built;
             affinityCache.Clear();
             return built;
         }
-        finally
-        {
-            rebuildLock.Release();
-        }
+    }
+
+    private string? CurrentLibraryRoot()
+    {
+        var root = LibraryLocation.CurrentRoot(configuration, environment)?.Trim();
+        return string.IsNullOrEmpty(root) ? null : Path.TrimEndingDirectorySeparator(root);
+    }
+
+    /// <summary>
+    /// Every song this listener liked, read fresh so a liked-only search never
+    /// misses likes past the affinity window and follows a like/unlike at once.
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> GetLikedSongIdsAsync(
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<MusicDbContext>();
+        var ids = await database.LikedSongs
+            .AsNoTracking()
+            .Where(like => like.UserId == userId)
+            .Select(like => like.SongId)
+            .ToListAsync(cancellationToken);
+        return ids.ToHashSet();
     }
 
     /// <summary>
@@ -121,6 +192,8 @@ public sealed class LibrarySearchIndex
         CancellationToken cancellationToken)
     {
         var affinity = new UserAffinity();
+        // The recent likes are enough for a boost, and the played artists are
+        // counted on top of them.
         var liked = await (
             from like in database.LikedSongs.AsNoTracking()
             join song in database.Songs.AsNoTracking() on like.SongId equals song.Id
@@ -191,7 +264,8 @@ public sealed record RankedSong(
     int Score,
     long Popularity,
     string? PrimaryArtistNorm,
-    string Title);
+    string Title,
+    bool Fuzzy = false);
 
 public sealed record SongMatches(RankedSong[] Candidates, int TotalMatches);
 
@@ -201,11 +275,13 @@ public sealed record RankedAlbum(AlbumSearchResult Result, int Score);
 
 /// <summary>
 /// Immutable snapshot of the library for search. Entries keep the normalized
-/// text (title, artist, album, genre, format, relative file path) plus the
-/// popularity and lead artist, so a query needs no SQL at all.
+/// text (title, artist, album, genre, format, relative file path without its
+/// extension) plus the popularity and lead artist, so a query needs no SQL at all.
 /// </summary>
 public sealed class LibrarySearchSnapshot
 {
+    private const long ExactTier = 1_000_000_000_000L;
+
     private readonly SongEntry[] songs;
     private readonly ArtistEntry[] artists;
     private readonly AlbumEntry[] albums;
@@ -234,14 +310,17 @@ public sealed class LibrarySearchSnapshot
     /// <summary>
     /// Returns the best <paramref name="limit"/> songs for the query and how many
     /// songs matched in total (so the client knows there is more without a
-    /// COUNT(*) query). Exact substring matches come first; when they are not
-    /// enough, a second pass allows one typo per long query word.
+    /// COUNT(*) query). Exact substring matches always come first; a second pass
+    /// with one typo per long query word only runs when the exact pass found
+    /// fewer than <paramref name="exactSufficient"/> songs.
     /// </summary>
     public SongMatches SearchSongs(
         string normalizedQuery,
         string[] tokens,
         int limit,
-        IReadOnlySet<Guid>? allowedIds)
+        IReadOnlySet<Guid>? allowedIds,
+        int exactSufficient,
+        UserAffinity? affinity)
     {
         if (limit <= 0 || tokens.Length == 0)
         {
@@ -268,10 +347,10 @@ public sealed class LibrarySearchSnapshot
 
             total++;
             matched?.Add(song.Id);
-            Offer(heap, song, score, limit);
+            Offer(heap, song, score + Boost(song, affinity), limit, fuzzy: false);
         }
 
-        if (fuzzyAllowed && total < limit)
+        if (fuzzyAllowed && total < Math.Max(exactSufficient, 1))
         {
             foreach (var song in songs)
             {
@@ -292,7 +371,7 @@ public sealed class LibrarySearchSnapshot
                 }
 
                 total++;
-                Offer(heap, song, score, limit);
+                Offer(heap, song, score + Boost(song, affinity), limit, fuzzy: true);
             }
         }
 
@@ -362,6 +441,10 @@ public sealed class LibrarySearchSnapshot
             .ToArray();
     }
 
+    /// <summary>Deezer's track rank (0–1,000,000) as a small tie-break boost.</summary>
+    internal static int PopularityBoost(long popularity) =>
+        (int)Math.Min(10, Math.Max(0, popularity) / 100_000);
+
     internal static async Task<LibrarySearchSnapshot> BuildAsync(
         MusicDbContext database,
         string version,
@@ -396,7 +479,10 @@ public sealed class LibrarySearchSnapshot
             var albumNorm = MusicDbContext.SearchNormalize(row.Album);
             var genreNorm = MusicDbContext.SearchNormalize(row.Genre);
             var formatNorm = MusicDbContext.SearchNormalize(row.Format);
-            var pathNorm = MusicDbContext.SearchNormalize(RelativePath(row.FilePath, libraryRoot, prefix));
+            // Without the extension: "mp3"/"flac" would otherwise match every
+            // song in the library for queries like "mp" or "fl".
+            var pathNorm = MusicDbContext.SearchNormalize(
+                WithoutExtension(RelativePath(row.FilePath, libraryRoot, prefix)));
             var lead = LibraryQueryService.PrimaryArtist(row.Artist);
             var leadNorm = lead.Length == 0 ? null : MusicDbContext.SearchNormalize(lead);
             var albumName = string.IsNullOrWhiteSpace(row.Album) ? null : row.Album.Trim();
@@ -469,6 +555,13 @@ public sealed class LibrarySearchSnapshot
             : filePath;
     }
 
+    private static string WithoutExtension(string path)
+    {
+        var separator = path.LastIndexOfAny(['/', '\\']);
+        var dot = path.LastIndexOf('.');
+        return dot > separator ? path[..dot] : path;
+    }
+
     private static bool IsFuzzyCandidate(string token) => token.Length >= 4;
 
     private static int ScoreSong(SongEntry song, string normalizedQuery, string[] tokens)
@@ -529,7 +622,7 @@ public sealed class LibrarySearchSnapshot
             best = Math.Max(best, song.TitleNorm == normalizedQuery
                 ? 120
                 : song.TitleNorm.StartsWith(token, StringComparison.Ordinal)
-                    ? (WordPrefix(song.TitleNorm, token) ? 70 : 55)
+                    ? 70
                     : WordPrefix(song.TitleNorm, token) ? 50 : 35);
         }
 
@@ -612,6 +705,28 @@ public sealed class LibrarySearchSnapshot
         return score;
     }
 
+    private static int Boost(SongEntry song, UserAffinity? affinity)
+    {
+        var boost = PopularityBoost(song.Popularity);
+        if (affinity is null)
+        {
+            return boost;
+        }
+
+        if (affinity.LikedSongIds.Contains(song.Id))
+        {
+            boost += 6;
+        }
+
+        if (song.PrimaryArtistNorm is { Length: > 0 } artist
+            && affinity.ArtistWeights.TryGetValue(artist, out var weight))
+        {
+            boost += Math.Min(10, weight);
+        }
+
+        return boost;
+    }
+
     private static bool WordPrefix(string field, string token) =>
         field.StartsWith(token, StringComparison.Ordinal)
         || field.Contains(" " + token, StringComparison.Ordinal);
@@ -690,12 +805,20 @@ public sealed class LibrarySearchSnapshot
             : left[prefix..].SequenceEqual(right[(prefix + 1)..]);
     }
 
-    private static void Offer(PriorityQueue<RankedSong, long> heap, SongEntry song, int score, int limit)
+    private static void Offer(
+        PriorityQueue<RankedSong, long> heap,
+        SongEntry song,
+        int score,
+        int limit,
+        bool fuzzy)
     {
-        var ranked = new RankedSong(song.Id, score, song.Popularity, song.PrimaryArtistNorm, song.Title);
-        // Priority combines the match score with popularity so a heap cut on a
-        // tie keeps the more popular tracks.
-        var priority = ((long)score * 1_000_000L) + Math.Clamp(song.Popularity, 0, 999_999);
+        var ranked = new RankedSong(song.Id, score, song.Popularity, song.PrimaryArtistNorm, song.Title, fuzzy);
+        // Exact matches always outrank fuzzy ones; inside a tier the score
+        // (which already includes the popularity/affinity boost) decides, and
+        // popularity breaks ties.
+        var priority = (fuzzy ? 0L : ExactTier)
+            + ((long)score * 1_000_000L)
+            + Math.Clamp(song.Popularity, 0, 999_999);
         if (heap.Count < limit)
         {
             heap.Enqueue(ranked, priority);

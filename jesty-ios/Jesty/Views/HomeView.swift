@@ -50,6 +50,13 @@ struct HomeView: View {
         library.isPaged ? accountSearch.isLoading : searchLoading
     }
 
+    /// Whether the caption telling the listener to refine the query is useful:
+    /// the paged endpoint reports it directly, the full library only knows that
+    /// the local limit was reached.
+    private var searchHasMoreResults: Bool {
+        library.isPaged ? accountSearch.hasMoreSongs : searchResults.count >= Self.searchLimit
+    }
+
     /// The library stamp the cached suggestions and paged song rows belong to.
     private var searchLibraryVersion: String {
         "\(library.libraryMeta?.libraryVersion ?? "")|\(library.songsVersion)"
@@ -213,13 +220,18 @@ struct HomeView: View {
             }
             .task(id: UserSearchTaskKey(
                 query: searchQuery,
-                libraryVersion: searchLibraryVersion
+                libraryVersion: searchLibraryVersion,
+                likedOnly: false,
+                paged: library.isPaged
             )) {
                 await accountSearch.search(
                     query: searchQuery,
                     session: session,
                     fallbackSongs: library.songs,
-                    libraryVersion: searchLibraryVersion
+                    libraryVersion: searchLibraryVersion,
+                    likedOnly: false,
+                    limit: Self.searchLimit,
+                    paged: library.isPaged
                 )
             }
             .task(id: SearchTaskKey(
@@ -488,7 +500,7 @@ struct HomeView: View {
                             .frame(height: 0.5)
                     }
 
-                    if songs.count >= Self.searchLimit {
+                    if searchHasMoreResults {
                         Text("Showing the first \(Self.searchLimit) matches. Refine your search.")
                             .font(.caption)
                             .foregroundStyle(Theme.secondary)

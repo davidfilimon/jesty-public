@@ -48,7 +48,23 @@ function responseWith(
 describe('search cache', () => {
   it('normalizes the key and keeps liked searches apart', () => {
     expect(searchCacheKey('  DraKé ', false)).toBe('drake\u00010')
+    expect(searchCacheKey('Drake!', false)).toBe(searchCacheKey('drake', false))
     expect(searchCacheKey('drake', true)).toBe('drake\u00011')
+  })
+
+  it('keeps feature abbreviations apart the way the server does', () => {
+    const feat = searchCacheKey('feat', false)
+    const ft = searchCacheKey('ft', false)
+    const featuring = searchCacheKey('featuring', false)
+    expect(new Set([feat, ft, featuring]).size).toBe(3)
+    expect(isPrefixExtension('feat', 'featu')).toBe(true)
+    expect(isPrefixExtension('ft', 'feat')).toBe(false)
+  })
+
+  it('narrows on the literal feature token instead of expanding it', () => {
+    const previous = responseWith(['Feat Song', 'Ft Song', 'Featuring Song'])
+    const narrowed = narrowSearchResponse(previous, 'feat')
+    expect(narrowed.songs.map((song) => song.title)).toEqual(['Feat Song', 'Featuring Song'])
   })
 
   it('evicts the least recently used entry past 50 searches', () => {
@@ -82,6 +98,13 @@ describe('search cache', () => {
     cache.set('drake', false, responseWith(['Drake Song']))
     cache.syncScope('v2', true)
     expect(cache.get('drake', false)).toBeNull()
+
+    cache.set('drake', false, responseWith(['Drake Song']))
+    expect(cache.syncScope('v2', true, 1)).toBe(true)
+    expect(cache.get('drake', false)).toBeNull()
+    cache.set('drake', false, responseWith(['Drake Song']))
+    expect(cache.syncScope('v2', true, 1)).toBe(false)
+    expect(cache.get('drake', false)).not.toBeNull()
   })
 
   it('narrows songs, artists and accounts to a longer prefix query', () => {

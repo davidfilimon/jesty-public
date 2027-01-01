@@ -315,6 +315,26 @@ describe('unified search API', () => {
       headers: { Authorization: 'Bearer access-token' },
     })
   })
+
+  it('forwards an abort signal and rethrows abort errors untouched', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({}),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const signal = new AbortController().signal
+
+    await searchLibrary('access-token', 'kendrick', { signal })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/search?q=kendrick', {
+      headers: { Authorization: 'Bearer access-token' },
+      signal,
+    })
+
+    const abortError = new DOMException('Aborted', 'AbortError')
+    fetchMock.mockRejectedValueOnce(abortError)
+    await expect(searchLibrary('access-token', 'kendrick')).rejects.toBe(abortError)
+  })
 })
 
 describe('audio analysis starts', () => {

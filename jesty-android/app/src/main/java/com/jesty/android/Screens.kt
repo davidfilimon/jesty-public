@@ -1141,11 +1141,18 @@ fun HomeScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit) {
             viewModel.refreshPlaylistsNow()
         }
     }
-    LaunchedEffect(query, viewModel.libraryPaged) {
+    LaunchedEffect(query, viewModel.libraryPaged, viewModel.libraryMeta?.libraryVersion) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             searchResults = UnifiedSearchResponse()
             searchSettledQuery = ""
+            return@LaunchedEffect
+        }
+        // Full-mode songs are filtered locally and the server returns no
+        // suggestions below two characters, so skip the request entirely.
+        if (!viewModel.libraryPaged && trimmed.length < 2) {
+            searchResults = UnifiedSearchResponse()
+            searchSettledQuery = trimmed
             return@LaunchedEffect
         }
         val limit = if (viewModel.libraryPaged) SEARCH_MAX_LIMIT else null
@@ -1776,7 +1783,10 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     var pagedQuery by remember { mutableStateOf("") }
     var pagedReloadNonce by remember { mutableIntStateOf(0) }
     var searchResults by remember { mutableStateOf(UnifiedSearchResponse()) }
+    var searchResultsLikedOnly by remember { mutableStateOf(false) }
     var searchSettledQuery by remember { mutableStateOf("") }
+    var searchSettledLikedOnly by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
     var searchPrimed by remember { mutableStateOf(false) }
     var selectedProfile by remember { mutableStateOf<UserSearchResult?>(null) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
@@ -1797,21 +1807,43 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             searchResults = UnifiedSearchResponse()
+            searchResultsLikedOnly = false
             searchSettledQuery = ""
+            searchSettledLikedOnly = false
+            searchError = null
             searchPrimed = false
             return@LaunchedEffect
         }
+        // Full-mode songs are filtered locally and the server returns no
+        // suggestions below two characters, so skip the request entirely.
+        if (!pagedMode && trimmed.length < 2) {
+            searchResults = UnifiedSearchResponse()
+            searchResultsLikedOnly = showLikedOnly
+            searchSettledQuery = trimmed
+            searchSettledLikedOnly = showLikedOnly
+            searchError = null
+            searchPrimed = true
+            return@LaunchedEffect
+        }
         pagedError = null
+        searchError = null
         val limit = if (pagedMode) SEARCH_MAX_LIMIT else null
         val cached = viewModel.cachedSearch(trimmed, limit, showLikedOnly)
         if (cached != null) {
             searchResults = cached
+            searchResultsLikedOnly = showLikedOnly
             searchSettledQuery = trimmed
+            searchSettledLikedOnly = showLikedOnly
             searchPrimed = true
             return@LaunchedEffect
         }
-        if (isQueryPrefix(searchSettledQuery, trimmed) && !searchResults.isEmpty) {
+        if (searchResultsLikedOnly == showLikedOnly &&
+            isQueryPrefix(searchSettledQuery, trimmed) &&
+            !searchResults.isEmpty
+        ) {
             searchResults = narrowSearchResults(searchResults, trimmed)
+            searchSettledQuery = trimmed
+            searchSettledLikedOnly = showLikedOnly
             searchPrimed = true
         }
         delay(SEARCH_DEBOUNCE_MS)
@@ -1819,14 +1851,24 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
             viewModel.searchLibrary(trimmed, limit = limit, likedOnly = showLikedOnly)
         } catch (failure: CancellationException) {
             throw failure
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
+            if (pagedMode) {
+                searchError = failure.message ?: "Could not search the library."
+            }
             null
         }
         if (response != null) {
             searchResults = response
+            searchResultsLikedOnly = showLikedOnly
+            searchPrimed = true
+        }
+        if (pagedMode) {
+            // A failed first search still settles into search mode with the
+            // error shown instead of falling back to the browse list.
             searchPrimed = true
         }
         searchSettledQuery = trimmed
+        searchSettledLikedOnly = showLikedOnly
     }
 
     LaunchedEffect(query) {
@@ -1957,16 +1999,22 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
         }
     }
     val searchMode = searchActive && searchPrimed
+    // Results fetched under the other liked mode must not show as song rows.
+    val searchModeMatches = searchResultsLikedOnly == showLikedOnly
     val displayed = when {
         !pagedMode -> filtered
-        searchMode -> searchResults.songs
+        searchMode && searchModeMatches -> searchResults.songs
+        searchMode -> emptyList()
         else -> pagedSongs
     }
     val totalCount = when {
         !pagedMode -> filtered.size
-        searchMode -> searchResults.songs.size
+        searchMode && searchModeMatches -> searchResults.songs.size
+        searchMode -> 0
         else -> pagedTotal
     }
+    val searchSettled = searchTrimmed.isEmpty() ||
+        (searchSettledQuery == searchTrimmed && searchSettledLikedOnly == showLikedOnly)
     val accountResults = if (searchTrimmed.isNotEmpty()) searchResults.accounts else emptyList()
     val artistResults = if (searchTrimmed.isNotEmpty()) searchResults.artists else emptyList()
     val shouldLoadMore by remember {
@@ -2061,10 +2109,12 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
         )
         ErrorNote(viewModel.libraryError)
         ErrorNote(pagedError)
+        ErrorNote(searchError)
         NoticeNote(viewModel.actionNotice)
         ErrorNote(viewModel.actionError)
         if ((viewModel.loadingLibrary && viewModel.songs.isEmpty() && !pagedMode) ||
-            (pagedMode && pagedLoading && displayed.isEmpty())
+            (pagedMode && pagedLoading && displayed.isEmpty()) ||
+            (pagedMode && searchMode && displayed.isEmpty() && !searchSettled && searchError == null)
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = JestyColors.Accent)
@@ -2135,8 +2185,7 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
                 }
                 if (displayed.isEmpty()) {
                     if (accountResults.isEmpty() && artistResults.isEmpty()) {
-                        val settled = searchTrimmed.isEmpty() || searchSettledQuery == searchTrimmed
-                        if (settled) {
+                        if (searchSettled && searchError == null) {
                             item {
                                 Text(
                                     text = if (showLikedOnly) "No liked songs yet" else "No matching songs",
@@ -2167,28 +2216,41 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
                             },
                         )
                     }
-                    if (pagedMode && !searchActive) {
-                        item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                when {
-                                    pagedLoading -> CircularProgressIndicator(
-                                        color = JestyColors.Accent,
-                                        modifier = Modifier.size(22.dp),
-                                        strokeWidth = 2.dp,
-                                    )
-                                    pagedHasMore -> PillButton(
-                                        text = "Load more songs",
-                                        secondary = true,
-                                        onClick = { loadMorePaged() },
-                                    )
-                                    pagedTotal > 0 -> Text(
-                                        "Showing all $pagedTotal songs",
+                    if (pagedMode) {
+                        if (searchMode) {
+                            if (searchModeMatches && searchResults.hasMoreSongs) {
+                                item {
+                                    Text(
+                                        text = "Showing the best ${displayed.size} matches. Refine your search.",
                                         color = JestyColors.Secondary,
                                         fontSize = 12.sp,
+                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
                                     )
+                                }
+                            }
+                        } else if (!searchActive) {
+                            item {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    when {
+                                        pagedLoading -> CircularProgressIndicator(
+                                            color = JestyColors.Accent,
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                        pagedHasMore -> PillButton(
+                                            text = "Load more songs",
+                                            secondary = true,
+                                            onClick = { loadMorePaged() },
+                                        )
+                                        pagedTotal > 0 -> Text(
+                                            "Showing all $pagedTotal songs",
+                                            color = JestyColors.Secondary,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -1,11 +1,32 @@
 import type { UnifiedSearchResponse } from './api'
-import { normalizeSearchText } from './songSearch'
 
 export const SEARCH_CACHE_LIMIT = 50
 export const SEARCH_DEBOUNCE_MS = 75
 
+/**
+ * Mirrors the server's `jesty_search_normalize`: folds accents and case and
+ * drops punctuation without expanding feature abbreviations, so the cache key
+ * and prefix narrowing agree with what the server actually matched.
+ */
+export function normalizeSearchKey(value: string): string {
+  const decomposed = value.normalize('NFD')
+  let result = ''
+  let pendingSpace = false
+  for (const character of decomposed) {
+    if (/\p{Mn}/u.test(character)) continue
+    if (/[\p{L}\p{N}]/u.test(character)) {
+      if (pendingSpace && result.length > 0) result += ' '
+      pendingSpace = false
+      result += character.toLowerCase()
+    } else if (/\s/u.test(character)) {
+      pendingSpace = true
+    }
+  }
+  return result
+}
+
 export function searchCacheKey(query: string, likedOnly = false): string {
-  return `${normalizeSearchText(query)}\u0001${likedOnly ? '1' : '0'}`
+  return `${normalizeSearchKey(query)}\u0001${likedOnly ? '1' : '0'}`
 }
 
 export function emptySearchResponse(query = ''): UnifiedSearchResponse {
@@ -42,8 +63,8 @@ export function normalizeSearchResponse(
  * can be filtered locally while the server request is in flight.
  */
 export function isPrefixExtension(previousQuery: string, nextQuery: string): boolean {
-  const previous = normalizeSearchText(previousQuery)
-  const next = normalizeSearchText(nextQuery)
+  const previous = normalizeSearchKey(previousQuery)
+  const next = normalizeSearchKey(nextQuery)
   return previous.length > 0
     && next.length > previous.length
     && next.startsWith(previous)
@@ -58,30 +79,30 @@ export function narrowSearchResponse(
   previous: UnifiedSearchResponse,
   query: string,
 ): UnifiedSearchResponse {
-  const normalized = normalizeSearchText(query)
+  const normalized = normalizeSearchKey(query)
   const tokens = normalized ? normalized.split(' ') : []
   const songs = tokens.length === 0
     ? previous.songs
     : previous.songs.filter((song) => {
       const haystack = [
-        normalizeSearchText(song.title),
-        normalizeSearchText(song.artist ?? ''),
-        normalizeSearchText(song.album ?? ''),
+        normalizeSearchKey(song.title),
+        normalizeSearchKey(song.artist ?? ''),
+        normalizeSearchKey(song.album ?? ''),
       ].join(' ')
       return tokens.every((token) => haystack.includes(token))
     })
   const artists = normalized
-    ? previous.artists.filter((artist) => normalizeSearchText(artist.name).includes(normalized))
+    ? previous.artists.filter((artist) => normalizeSearchKey(artist.name).includes(normalized))
     : previous.artists
   const albums = normalized
     ? previous.albums.filter((album) => (
-      normalizeSearchText(album.name).includes(normalized)
-      || normalizeSearchText(album.artist ?? '').includes(normalized)
+      normalizeSearchKey(album.name).includes(normalized)
+      || normalizeSearchKey(album.artist ?? '').includes(normalized)
     ))
     : previous.albums
   const accounts = normalized
     ? previous.accounts.filter((account) => (
-      normalizeSearchText(account.username).includes(normalized)
+      normalizeSearchKey(account.username).includes(normalized)
     ))
     : previous.accounts
   return {
@@ -98,12 +119,16 @@ export class SearchCache {
   private entries = new Map<string, UnifiedSearchResponse>()
   private libraryVersion: string | null = null
   private offline: boolean | null = null
+  private searchRevision: number | null = null
 
-  /** Drops cached results when the library version changes or offline mode toggles. */
-  syncScope(libraryVersion: string, offline: boolean): boolean {
-    if (this.libraryVersion === libraryVersion && this.offline === offline) return false
+  /** Drops cached results when the library version, revision or offline mode changes. */
+  syncScope(libraryVersion: string, offline: boolean, searchRevision = 0): boolean {
+    if (this.libraryVersion === libraryVersion
+      && this.offline === offline
+      && this.searchRevision === searchRevision) return false
     this.libraryVersion = libraryVersion
     this.offline = offline
+    this.searchRevision = searchRevision
     this.entries.clear()
     return true
   }

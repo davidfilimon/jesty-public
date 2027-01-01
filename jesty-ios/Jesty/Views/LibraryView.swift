@@ -49,9 +49,6 @@ struct LibraryView: View {
     @State private var pagedError: String?
     @State private var pagedReloadNonce = 0
     @State private var pagedToken = 0
-    @State private var pagedSearchCache = SearchCache()
-    @State private var pagedSearchCacheVersion: String?
-    @State private var pagedSearchBase: PagedSearchBase?
 
     private struct SearchFilterKey: Equatable {
         let query: String
@@ -75,12 +72,6 @@ struct LibraryView: View {
         let likedVersion: Int
     }
 
-    /// The last unified-search answer shown for a paged query; prefix narrowing
-    /// filters it while the next request is in flight.
-    private struct PagedSearchBase {
-        let query: String
-        let response: UnifiedSearchResponse
-    }
 
     /// A phone renders only one chunk at a time: a 3000-song library otherwise
     /// builds thousands of rows (and artwork requests) before the first frame.
@@ -131,10 +122,21 @@ struct LibraryView: View {
         "\(library.libraryMeta?.libraryVersion ?? "")|\(library.songsVersion)"
     }
 
-    /// Paged search answers also depend on the liked set and on a manual
-    /// refresh (which bumps `pagedReloadNonce`).
+    /// Paged search answers also depend on the liked filter (including the flag
+    /// itself, so toggling liked while `likedVersion` is still 0 refetches) and
+    /// on a manual refresh (which bumps `pagedReloadNonce`).
     private var pagedSearchStamp: String {
-        "\(searchLibraryVersion)|\(showLikedOnly ? library.likedVersion : 0)|\(pagedReloadNonce)"
+        let liked = showLikedOnly ? "liked|\(library.likedVersion)" : "all"
+        return "\(searchLibraryVersion)|\(liked)|\(pagedReloadNonce)"
+    }
+
+    /// Only tell the listener the list is truncated when there really are more
+    /// matches than shown.
+    private var showSearchLimitCaption: Bool {
+        if library.isPaged {
+            return accountSearch.hasMoreSongs
+        }
+        return displayedSongs.count >= Self.searchLimit
     }
 
     /// Filters and sorts the pre-normalised search index away from the main
@@ -209,7 +211,7 @@ struct LibraryView: View {
 
                 searchBar
 
-                if isSearching {
+                if isSearching && showSearchLimitCaption {
                     Text("Showing up to \(Self.searchLimit) matches. Refine your search.")
                         .font(.caption)
                         .foregroundStyle(Theme.secondary)
@@ -295,6 +297,13 @@ struct LibraryView: View {
                     return
                 }
                 let query = searchQuery
+                guard query.isEmpty else {
+                    // A paged search is driven by the single unified search
+                    // task below, so it feeds both the suggestions and the
+                    // ranked song rows without a second `/api/search` request.
+                    if pagedLoading { pagedLoading = false }
+                    return
+                }
                 let likedOnly = showLikedOnly
                 let field = sortField
                 let ascending = sortAscending
@@ -302,14 +311,6 @@ struct LibraryView: View {
                 pagedError = nil
                 defer {
                     if requestToken == pagedToken { pagedLoading = false }
-                }
-                if !query.isEmpty {
-                    await searchPaged(
-                        query: query,
-                        likedOnly: likedOnly,
-                        requestToken: requestToken
-                    )
-                    return
                 }
                 do {
                     let result = try await session.authorized { api, token in
@@ -391,16 +392,39 @@ struct LibraryView: View {
                 await library.loadIfNeeded(session: session)
                 await loadAccount()
             }
+            .onChange(of: accountSearch.songResults) { _, _ in
+                syncPagedFromAccountSearch(settled: false)
+            }
+            .onChange(of: accountSearch.hasMoreSongs) { _, _ in
+                syncPagedFromAccountSearch(settled: false)
+            }
+            .onChange(of: accountSearch.errorMessage) { _, _ in
+                syncPagedFromAccountSearch(settled: false)
+            }
             .task(id: UserSearchTaskKey(
                 query: searchQuery,
-                libraryVersion: searchLibraryVersion
+                libraryVersion: pagedSearchStamp,
+                likedOnly: showLikedOnly,
+                paged: library.isPaged
             )) {
+                let query = searchQuery
+                let likedOnly = showLikedOnly
+                let paged = library.isPaged
+                let version = pagedSearchStamp
+                let fallbackSongs = likedOnly
+                    ? library.songs.filter { library.likedSongIds.contains($0.id) }
+                    : library.songs
                 await accountSearch.search(
-                    query: searchQuery,
+                    query: query,
                     session: session,
-                    fallbackSongs: library.songs,
-                    libraryVersion: searchLibraryVersion
+                    fallbackSongs: fallbackSongs,
+                    libraryVersion: version,
+                    likedOnly: likedOnly,
+                    limit: paged ? Self.searchLimit : nil,
+                    paged: paged
                 )
+                guard paged, !Task.isCancelled else { return }
+                syncPagedFromAccountSearch(settled: true)
             }
             .sheet(item: $selectedAccount) { account in
                 PublicProfileSheet(result: account)
@@ -512,7 +536,8 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var content: some View {
-        if library.isPaged && (!pagedLoaded || (pagedLoading && pagedSongs.isEmpty))
+        if library.isPaged
+            && (!pagedLoaded || ((isSearching ? accountSearch.isLoading : pagedLoading) && pagedSongs.isEmpty))
             && !hasAccountResults {
             ProgressView()
                 .tint(Theme.accent)
@@ -639,7 +664,8 @@ struct LibraryView: View {
                                 // the next chunk, so a long library keeps loading as
                                 // the listener reaches it.
                                 if library.isPaged {
-                                    if song.id == pagedSongs.last?.id,
+                                    if !isSearching,
+                                       song.id == pagedSongs.last?.id,
                                        pagedHasMore,
                                        !pagedLoading,
                                        pagedError == nil {
@@ -668,11 +694,11 @@ struct LibraryView: View {
                         }
 
                         if library.isPaged {
-                            if pagedLoading {
+                            if pagedLoading || (isSearching && accountSearch.isLoading) {
                                 ProgressView()
                                     .tint(Theme.accent)
                                     .padding(.vertical, 16)
-                            } else if pagedHasMore {
+                            } else if pagedHasMore && !isSearching {
                                 Button("Load more songs") {
                                     Task {
                                         await loadMorePaged(
@@ -755,70 +781,24 @@ struct LibraryView: View {
             .padding(.vertical, 4)
     }
 
-    /// Searches a paged library on the server's unified endpoint: 75 ms debounce,
-    /// LRU cache, prefix narrowing and stale-while-revalidate, so typing never
-    /// blanks or flashes the list.
-    private func searchPaged(query: String, likedOnly: Bool, requestToken: Int) async {
-        let stamp = pagedSearchStamp
-        if stamp != pagedSearchCacheVersion {
-            pagedSearchCacheVersion = stamp
-            pagedSearchCache.removeAll()
-            pagedSearchBase = nil
-        }
-
-        let key = SearchCache.key(query: query, likedOnly: likedOnly)
-        if let hit = pagedSearchCache.value(for: key) {
-            pagedSearchBase = PagedSearchBase(query: query, response: hit)
-            applyPagedSearch(hit)
-            return
-        }
-
-        // Prefix narrowing: filter the last answer locally so the longer query
-        // updates the list on the same frame. Nothing to narrow means the rows
-        // already on screen stay while the request runs.
-        if let base = pagedSearchBase,
-           SearchNarrowing.extends(query, from: base.query) {
-            let songs = SearchNarrowing.songs(base.response.songs, matching: query)
-            if !songs.isEmpty, songs != pagedSongs {
-                pagedSongs = songs
-                pagedTotal = songs.count
-            }
-        }
-
-        try? await Task.sleep(for: .milliseconds(75))
-        guard !Task.isCancelled, requestToken == pagedToken else { return }
-        do {
-            let result = try await session.authorized { api, token in
-                try await api.searchLibrary(
-                    query: query,
-                    limit: Self.searchLimit,
-                    likedOnly: likedOnly,
-                    token: token
-                )
-            }
-            guard !Task.isCancelled, requestToken == pagedToken else { return }
-            pagedSearchCache.insert(result, for: key)
-            pagedSearchBase = PagedSearchBase(query: query, response: result)
-            applyPagedSearch(result)
-        } catch {
-            guard requestToken == pagedToken, !(error is CancellationError) else { return }
-            // Stale-while-revalidate: a failed search keeps the rows already on
-            // screen; the error only surfaces when there is nothing to show.
-            if pagedSongs.isEmpty {
-                pagedError = error.localizedDescription
-            }
-        }
-    }
-
-    /// Shows a ranked search answer. The endpoint returns a single relevance
-    /// window, so search results never page: infinite scroll stays off.
-    private func applyPagedSearch(_ response: UnifiedSearchResponse) {
-        if pagedSongs != response.songs { pagedSongs = response.songs }
-        pagedTotal = response.songs.count
-        pagedHasMore = false
+    /// Feeds the paged-library song state from the single unified search
+    /// request. The endpoint returns one ranked window, so search results never
+    /// page: infinite scroll stays off while a query is active.
+    private func syncPagedFromAccountSearch(settled: Bool) {
+        guard library.isPaged, isSearching else { return }
+        let rows = accountSearch.songResults
+        if pagedSongs != rows { pagedSongs = rows }
+        pagedTotal = rows.count
+        pagedHasMore = accountSearch.hasMoreSongs
         pagedPage = 1
-        pagedLoaded = true
-        pagedError = nil
+        pagedLoaded = settled || !rows.isEmpty
+        if let error = accountSearch.errorMessage {
+            if settled, rows.isEmpty {
+                pagedError = error
+            }
+        } else if pagedError != nil {
+            pagedError = nil
+        }
     }
 
     private func loadMorePaged(
@@ -878,33 +858,12 @@ struct LibraryView: View {
         defer {
             if requestToken == pagedToken { pagedLoading = false }
         }
-        // Search results are one ranked window: refetch it and drop the cached
-        // answer that still contains the deleted song.
+        // Search results are one ranked window: drop the cached answer that
+        // still contains the deleted song and let the unified search task refetch
+        // the same query once `pagedSearchStamp` changes.
         if !query.isEmpty {
-            pagedSearchCache.removeAll()
-            pagedSearchBase = nil
-            do {
-                let result = try await session.authorized { api, token in
-                    try await api.searchLibrary(
-                        query: query,
-                        limit: Self.searchLimit,
-                        likedOnly: likedOnly,
-                        token: token
-                    )
-                }
-                guard !Task.isCancelled, requestToken == pagedToken else { return }
-                pagedSearchCache.insert(
-                    result,
-                    for: SearchCache.key(query: query, likedOnly: likedOnly)
-                )
-                pagedSearchBase = PagedSearchBase(query: query, response: result)
-                applyPagedSearch(result)
-            } catch {
-                guard requestToken == pagedToken, !(error is CancellationError) else { return }
-                if pagedSongs.isEmpty {
-                    pagedError = error.localizedDescription
-                }
-            }
+            accountSearch.invalidateCache()
+            pagedReloadNonce += 1
             return
         }
         do {
@@ -912,7 +871,6 @@ struct LibraryView: View {
             var total = 0
             var hasMore = false
             var lastPage = 1
-            let usePopularity = !query.isEmpty && field == .title && ascending
             for target in 1...pages {
                 let result = try await session.authorized { api, token in
                     try await api.songsPage(
@@ -920,8 +878,8 @@ struct LibraryView: View {
                         page: target,
                         pageSize: 60,
                         query: query,
-                        sort: usePopularity ? "popularity" : field.apiKey,
-                        direction: usePopularity ? "desc" : (ascending ? "asc" : "desc"),
+                        sort: field.apiKey,
+                        direction: ascending ? "asc" : "desc",
                         likedOnly: likedOnly
                     )
                 }

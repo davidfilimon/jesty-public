@@ -67,9 +67,39 @@ class SearchCacheTest {
     fun detectsPrefixExtensions() {
         assertTrue(isQueryPrefix("dra", "drak"))
         assertTrue(isQueryPrefix("Dra", "drake "))
+        assertFalse(isQueryPrefix("drake", "drake"))
+        assertFalse(isQueryPrefix("drake ", "DRAKE"))
         assertFalse(isQueryPrefix("drake", "drak"))
         assertFalse(isQueryPrefix("", "drak"))
         assertFalse(isQueryPrefix("drak", "kendrick"))
+    }
+
+    @Test
+    fun keepsFeatureAbbreviationsDistinctInCacheKeys() {
+        val cache = SearchCache(maxEntries = 5)
+        val feat = response(Song(id = "1", title = "Feat"))
+        val ft = response(Song(id = "2", title = "Ft"))
+        val featuring = response(Song(id = "3", title = "Featuring"))
+        cache.put("feat", feat)
+        cache.put("ft", ft)
+        cache.put("featuring", featuring)
+        assertEquals(feat, cache.get("feat"))
+        assertEquals(ft, cache.get("ft"))
+        assertEquals(featuring, cache.get("featuring"))
+        assertEquals(3, cache.size())
+        assertEquals(
+            3,
+            setOf(cache.keyFor("feat"), cache.keyFor("ft"), cache.keyFor("featuring")).size,
+        )
+    }
+
+    @Test
+    fun normalizesPunctuationAndDiacriticsToTheSameKey() {
+        val cache = SearchCache(maxEntries = 5)
+        val key = cache.keyFor("Beyoncé, Part 2!")
+        assertEquals("beyonce part 2", key.normalizedQuery)
+        assertEquals(cache.keyFor("beyonce part 2"), key)
+        assertEquals(cache.keyFor("drake"), cache.keyFor(" D.R.A.K.E. "))
     }
 
     @Test
@@ -109,6 +139,37 @@ class SearchCacheTest {
         )
         val narrowed = narrowSearchResults(previous, "drakzzz")
         assertEquals(previous, narrowed)
+    }
+
+    @Test
+    fun keepsCategoriesWhoseLocalFilterIsEmpty() {
+        val previous = UnifiedSearchResponse(
+            query = "dra",
+            songs = listOf(
+                Song(id = "1", title = "Hotline Bling", artist = "Drake"),
+                Song(id = "2", title = "Still D.R.E.", artist = "Dr. Dre"),
+            ),
+            artists = listOf(ArtistSearchResult(name = "Other Artist", songCount = 1)),
+            albums = listOf(AlbumSearchResult(name = "Unrelated Album", artist = "Nobody")),
+            accounts = listOf(UserSearchResult(userId = "u1", username = "other")),
+        )
+        val narrowed = narrowSearchResults(previous, "drak")
+        assertEquals(listOf("1"), narrowed.songs.map { it.id })
+        assertEquals(previous.artists, narrowed.artists)
+        assertEquals(previous.albums, narrowed.albums)
+        assertEquals(previous.accounts, narrowed.accounts)
+    }
+
+    @Test
+    fun narrowsOnTheLiteralFeatureToken() {
+        val previous = UnifiedSearchResponse(
+            songs = listOf(
+                Song(id = "1", title = "Song (feat. Drake)", artist = "Drake"),
+                Song(id = "2", title = "Soft Spot", artist = "Drake"),
+            ),
+        )
+        val narrowed = narrowSearchResults(previous, "ft")
+        assertEquals(listOf("2"), narrowed.songs.map { it.id })
     }
 
     @Test

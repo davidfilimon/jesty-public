@@ -1794,7 +1794,10 @@ describe('Jesty UI', () => {
     const account = await screen.findByRole('option', { name: /mara/ })
     fireEvent.click(account)
 
-    expect(searchLibrary).toHaveBeenCalledWith('access-token', 'mar', { limit: 50 })
+    expect(searchLibrary).toHaveBeenCalledWith('access-token', 'mar', {
+      limit: 50,
+      signal: expect.any(AbortSignal),
+    })
     await waitFor(() => {
       expect(getUserProfile).toHaveBeenCalledWith('access-token', 'friend-id')
     })
@@ -1845,6 +1848,24 @@ describe('Jesty UI', () => {
     fireEvent.change(search, { target: { value: 'City' } })
     expect(screen.getAllByRole('option')).toHaveLength(2)
     expect(searchLibrary).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts a search request when a newer query replaces it', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(searchLibrary).mockImplementation(() => new Promise(() => {}))
+    render(<App />)
+    openLibrary()
+
+    const search = screen.getByRole('searchbox', { name: 'Search your library and accounts' })
+    fireEvent.change(search, { target: { value: 'ci' } })
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledTimes(1))
+    const firstSignal = vi.mocked(searchLibrary).mock.calls[0]?.[2]?.signal
+    expect(firstSignal?.aborted).toBe(false)
+
+    fireEvent.change(search, { target: { value: 'cit' } })
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledTimes(2))
+    expect(firstSignal?.aborted).toBe(true)
   })
 
   it('hosts a listening party from the topbar', async () => {
@@ -6415,6 +6436,76 @@ describe('Jesty UI', () => {
     expect(await screen.findByRole('dialog', { name: 'Pop mix' })).toBeTruthy()
   })
 
+  it('asks for a narrower search when more songs matched than were returned', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 100,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    vi.mocked(getSongsPage).mockResolvedValue({
+      songs: [],
+      total: 100,
+      page: 1,
+      pageSize: 60,
+      hasMore: true,
+    })
+    vi.mocked(searchLibrary).mockResolvedValue({
+      ...emptySearchResponse('city'),
+      songs: [songs[0]!],
+      hasMoreSongs: true,
+    })
+    render(<App />)
+    openLibrary()
+
+    fireEvent.change(screen.getByLabelText('Search your library and accounts'), {
+      target: { value: 'city' },
+    })
+    expect(await screen.findByText('Showing the best 1 match — refine your search')).toBeTruthy()
+  })
+
+  it('drops cached search results after a song is edited', async () => {
+    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
+    vi.mocked(getSongs).mockResolvedValue(songs)
+    vi.mocked(getLibraryMeta).mockResolvedValue({
+      songCount: 2,
+      libraryVersion: 'v1',
+      searchMode: 'paged',
+      threshold: 2,
+    })
+    vi.mocked(getSongsPage).mockResolvedValue({
+      songs,
+      total: 2,
+      page: 1,
+      pageSize: 60,
+      hasMore: false,
+    })
+    const updated: Song = { ...songs[0]!, title: 'Last Train' }
+    vi.mocked(updateSong).mockResolvedValue(updated)
+    vi.mocked(searchLibrary)
+      .mockResolvedValueOnce({ ...emptySearchResponse('first'), songs: [songs[0]!] })
+      .mockResolvedValue({ ...emptySearchResponse('first'), songs: [updated] })
+    render(<App />)
+    openLibrary()
+
+    expect(await screen.findByText('First Train')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Search your library and accounts'), {
+      target: { value: 'first' },
+    })
+    expect(await screen.findByText('Showing the best 1 match')).toBeTruthy()
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit First Train' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit song' })
+    fireEvent.change(within(dialog).getByLabelText('Title'), { target: { value: 'Last Train' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledTimes(2))
+    expect(screen.getByText('Last Train')).toBeTruthy()
+  })
+
   it('pages and searches a large library on the server', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     vi.mocked(getSongs).mockResolvedValue(songs)
@@ -6455,9 +6546,9 @@ describe('Jesty UI', () => {
     await waitFor(() => expect(searchLibrary).toHaveBeenCalledWith(
       authTokens.accessToken,
       'third',
-      { limit: 50 },
+      { limit: 50, signal: expect.any(AbortSignal) },
     ))
-    expect(await screen.findByText('Showing 1–1 of 1 songs')).toBeTruthy()
+    expect(await screen.findByText('Showing the best 1 match')).toBeTruthy()
     expect(screen.getByText('Third Rail')).toBeTruthy()
     expect(screen.queryByText('First Train')).toBeNull()
     expect(getSongsPage).not.toHaveBeenCalledWith(
@@ -6731,7 +6822,10 @@ describe('Jesty UI', () => {
     expect(options[1].querySelector('img')?.getAttribute('src'))
       .toBe('https://cdn-images.dzcdn.net/city-lights.jpg')
 
-    expect(searchLibrary).toHaveBeenCalledWith('access-token', 'City', { limit: 50 })
+    expect(searchLibrary).toHaveBeenCalledWith('access-token', 'City', {
+      limit: 50,
+      signal: expect.any(AbortSignal),
+    })
     fireEvent.click(options[1])
     expect(await screen.findByRole('dialog', { name: 'City Lights' })).toBeTruthy()
   })

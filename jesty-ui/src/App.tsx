@@ -1540,6 +1540,7 @@ function LibraryScreen({
   libraryPaged,
   libraryTotal,
   libraryVersion,
+  searchRevision,
   sharedPlaylistsVersion,
   messagesVersion,
   likedSongs,
@@ -1659,6 +1660,7 @@ function LibraryScreen({
   libraryPaged: boolean
   libraryTotal: number
   libraryVersion: string
+  searchRevision: number
   sharedPlaylistsVersion: string
   messagesVersion: string
   likedSongs: Song[]
@@ -1790,6 +1792,7 @@ function LibraryScreen({
   const [pagedSongs, setPagedSongs] = useState<Song[]>([])
   const [pagedTotal, setPagedTotal] = useState(libraryTotal)
   const [pagedHasMore, setPagedHasMore] = useState(false)
+  const [pagedSearchHasMore, setPagedSearchHasMore] = useState(false)
   const [pagedLoading, setPagedLoading] = useState(false)
   const [pagedError, setPagedError] = useState('')
   const pagedPageRef = useRef(1)
@@ -3152,7 +3155,7 @@ function LibraryScreen({
   // song results. The debounce, LRU cache and prefix narrowing hide the round
   // trip on large libraries; stale results stay on screen while it is in flight.
   useEffect(() => {
-    const scopeChanged = searchCache.syncScope(libraryVersion, offlineMode)
+    const scopeChanged = searchCache.syncScope(libraryVersion, offlineMode, searchRevision)
     if (scopeChanged) lastSearchRef.current = null
 
     const term = query.trim()
@@ -3166,6 +3169,7 @@ function LibraryScreen({
       setArtistResults([])
       setAccountSearchError('')
     }
+    if (!songsWanted) setPagedSearchHasMore(false)
     if (!suggestionsWanted && !songsWanted) {
       if (!term) lastSearchRef.current = null
       return
@@ -3179,12 +3183,15 @@ function LibraryScreen({
     }
 
     const apply = (response: UnifiedSearchResponse) => {
-      setAccountResults(response.accounts)
-      setArtistResults(response.artists)
-      setAccountSearchError('')
+      if (suggestionsWanted) {
+        setAccountResults(response.accounts)
+        setArtistResults(response.artists)
+        setAccountSearchError('')
+      }
       if (songsWanted) {
         setPagedSongs(response.songs)
         setPagedHasMore(false)
+        setPagedSearchHasMore(response.hasMoreSongs)
         setPagedLoading(false)
         setPagedError('')
       }
@@ -3211,28 +3218,33 @@ function LibraryScreen({
       setPagedError('')
     }
 
+    const controller = new AbortController()
     const timer = window.setTimeout(() => {
       void withAccessToken((accessToken) => searchLibrary(accessToken, term, {
         limit: searchResultLimit,
+        signal: controller.signal,
       }))
         .then((result) => {
-          if (accountSearchSeq.current !== sequence) return
+          if (controller.signal.aborted || accountSearchSeq.current !== sequence) return
           const response = normalizeSearchResponse(result, term)
           searchCache.set(term, false, response)
           lastSearchRef.current = { query: term, response }
           apply(response)
         })
         .catch((caught: unknown) => {
-          if (accountSearchSeq.current !== sequence) return
-          setAccountResults([])
-          setAccountSearchError(
-            caught instanceof ApiError && caught.status === 404
-              ? 'Account search needs a newer server version.'
-              : caught instanceof Error
-                ? caught.message
-                : 'Could not search accounts.',
-          )
-          setArtistResults(buildArtistSearchResults(searchSourceRef.current, term))
+          if (controller.signal.aborted || accountSearchSeq.current !== sequence) return
+          if (caught instanceof Error && caught.name === 'AbortError') return
+          if (suggestionsWanted) {
+            setAccountResults([])
+            setAccountSearchError(
+              caught instanceof ApiError && caught.status === 404
+                ? 'Account search needs a newer server version.'
+                : caught instanceof Error
+                  ? caught.message
+                  : 'Could not search accounts.',
+            )
+            setArtistResults(buildArtistSearchResults(searchSourceRef.current, term))
+          }
           if (songsWanted) {
             setPagedLoading(false)
             setPagedError(caught instanceof Error ? caught.message : 'Could not search the library.')
@@ -3240,13 +3252,17 @@ function LibraryScreen({
         })
     }, SEARCH_DEBOUNCE_MS)
 
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
   }, [
     libraryVersion,
     offlineMode,
     pagedSearching,
     query,
     searchCache,
+    searchRevision,
     withAccessToken,
   ])
 
@@ -3287,6 +3303,7 @@ function LibraryScreen({
       setPagedLoading(false)
       setPagedSongs([])
       setPagedHasMore(false)
+      setPagedSearchHasMore(false)
       setPagedError('')
       return
     }
@@ -7557,7 +7574,9 @@ function LibraryScreen({
             {filteredSongs.length > 0 && (
               <div className="library-footer">
                 <span>
-                  {`Showing 1–${visibleCount} of ${pagedQueryActive && !pagedSearching ? pagedTotal : filteredSongs.length} songs`}
+                  {pagedSearching
+                    ? `Showing the best ${visibleCount} ${visibleCount === 1 ? 'match' : 'matches'}${pagedSearchHasMore ? ' — refine your search' : ''}`
+                    : `Showing 1–${visibleCount} of ${pagedQueryActive ? pagedTotal : filteredSongs.length} songs`}
                 </span>
                 {canLoadMoreSongs && (
                   <button
@@ -8788,6 +8807,7 @@ function App() {
   const [ratings, setRatings] = useState<Record<string, number>>({})
   const [smartPlaylists, setSmartPlaylists] = useState<SmartPlaylistSummary[]>([])
   const [libraryMeta, setLibraryMeta] = useState<LibraryMeta | null>(null)
+  const [searchRevision, setSearchRevision] = useState(0)
   const [smartRevision, setSmartRevision] = useState(0)
   const [selectedSmart, setSelectedSmart] = useState<SmartPlaylistDetails | null>(null)
   const [tasteProfile, setTasteProfile] = useState<TasteProfile | null>(null)
@@ -8886,6 +8906,7 @@ function App() {
     setRatings({})
     setSmartPlaylists([])
     setLibraryMeta(null)
+    setSearchRevision(0)
     setSmartRevision(0)
     setSelectedSmart(null)
     setTasteProfile(null)
@@ -10212,6 +10233,7 @@ function App() {
     setActionError('')
     try {
       await withFreshAccessToken((accessToken) => deleteSong(accessToken, songId))
+      setSearchRevision((revision) => revision + 1)
       setSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
       setLikedSongs((currentSongs) => currentSongs.filter((song) => song.id !== songId))
       setLibraryMeta((current) => current
@@ -10252,6 +10274,7 @@ function App() {
 
   async function handleUpdateSong(songId: string, edit: SongEdit): Promise<void> {
     const updated = await withFreshAccessToken((accessToken) => updateSong(accessToken, songId, edit))
+    setSearchRevision((revision) => revision + 1)
     setSongs((current) => replaceSong(current, updated))
     setLikedSongs((current) => replaceSong(current, updated))
     setSelectedPlaylist((current) => current
@@ -11384,6 +11407,7 @@ function App() {
         libraryPaged={!offlineMode && libraryMeta?.searchMode === 'paged'}
         libraryTotal={libraryMeta?.songCount ?? songs.length}
         libraryVersion={libraryMeta?.libraryVersion ?? ''}
+        searchRevision={searchRevision}
         sharedPlaylistsVersion={libraryMeta?.sharedPlaylistsVersion ?? ''}
         messagesVersion={libraryMeta?.messagesVersion ?? ''}
         currentSong={currentSong}

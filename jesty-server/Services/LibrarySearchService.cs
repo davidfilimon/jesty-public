@@ -75,30 +75,40 @@ public sealed class LibrarySearchService(
             .ToArray();
 
         var snapshot = await index.GetSnapshotAsync(cancellationToken);
-        var affinity = userId is { } uid
-            ? await index.GetAffinityAsync(uid, cancellationToken)
+        var affinity = userId is { } affinityUser
+            ? await index.GetAffinityAsync(affinityUser, cancellationToken)
             : null;
-        IReadOnlySet<Guid>? allowed = likedOnly
-            ? affinity?.LikedSongIds ?? new HashSet<Guid>()
-            : null;
+        // Liked-only uses the complete, fresh like set rather than the capped
+        // affinity window, so old likes are still found and a like/unlike shows
+        // up on the very next search.
+        IReadOnlySet<Guid>? allowed = null;
+        if (likedOnly)
+        {
+            allowed = userId is { } likedUser
+                ? await index.GetLikedSongIdsAsync(likedUser, cancellationToken)
+                : new HashSet<Guid>();
+        }
 
-        // Fetch a few extra candidates so the boosts below can reorder within
-        // the window without ever needing a second query.
+        // Fetch a few extra candidates so the ordering below (exact before fuzzy,
+        // then score, then popularity) has room without a second query. The
+        // popularity/affinity boost is already part of each candidate's score.
         var candidateLimit = Math.Max(maxSongs * 3, 60);
-        var matches = snapshot.SearchSongs(normalized, tokens, candidateLimit, allowed);
+        var matches = snapshot.SearchSongs(
+            normalized,
+            tokens,
+            candidateLimit,
+            allowed,
+            exactSufficient: maxSongs,
+            affinity);
         var ranked = matches.Candidates
-            .Select(candidate => (
-                Candidate: candidate,
-                Score: candidate.Score
-                    + PopularityBoost(candidate.Popularity)
-                    + AffinityBoost(candidate, affinity)))
-            .OrderByDescending(item => item.Score)
-            .ThenByDescending(item => item.Candidate.Popularity)
-            .ThenBy(item => item.Candidate.Title, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(candidate => candidate.Fuzzy ? 0 : 1)
+            .ThenByDescending(candidate => candidate.Score)
+            .ThenByDescending(candidate => candidate.Popularity)
+            .ThenBy(candidate => candidate.Title, StringComparer.OrdinalIgnoreCase)
             .Take(maxSongs)
             .ToList();
 
-        var ids = ranked.Select(item => item.Candidate.Id).ToArray();
+        var ids = ranked.Select(candidate => candidate.Id).ToArray();
         var songsById = ids.Length == 0
             ? new Dictionary<Guid, Song>()
             : await database.Songs
@@ -106,8 +116,8 @@ public sealed class LibrarySearchService(
                 .Where(song => ids.Contains(song.Id))
                 .ToDictionaryAsync(song => song.Id, cancellationToken);
         var songs = ranked
-            .Where(item => songsById.ContainsKey(item.Candidate.Id))
-            .Select(item => songsById[item.Candidate.Id])
+            .Where(candidate => songsById.ContainsKey(candidate.Id))
+            .Select(candidate => songsById[candidate.Id])
             .ToArray();
         var hasMoreSongs = matches.TotalMatches > songs.Length;
 
@@ -118,7 +128,16 @@ public sealed class LibrarySearchService(
         {
             artistMatches = snapshot.SearchArtists(normalized, tokens, ArtistLimit);
             albumMatches = snapshot.SearchAlbums(normalized, tokens, AlbumLimit);
-            accounts = await profiles.SearchAsync(trimmed, AccountLimit, cancellationToken);
+            var found = await profiles.SearchAsync(trimmed, AccountLimit * 3, cancellationToken);
+            // The profile search returns names alphabetically; the search bar
+            // wants an exact or prefix username first.
+            accounts = found
+                .Select(account => (Account: account, Score: AccountScore(account.Username, trimmed)))
+                .OrderByDescending(item => item.Score)
+                .ThenBy(item => item.Account.Username, StringComparer.OrdinalIgnoreCase)
+                .Take(AccountLimit)
+                .Select(item => item.Account)
+                .ToArray();
         }
 
         // Pictures come from the artist cache only: asking Deezer for every row
@@ -133,6 +152,7 @@ public sealed class LibrarySearchService(
 
         var topResult = PickTopResult(
             trimmed,
+            tokens.Length,
             ranked,
             songsById,
             artistMatches,
@@ -149,30 +169,20 @@ public sealed class LibrarySearchService(
             accounts);
     }
 
-    /// <summary>Deezer's track rank (0–1,000,000) as a small tie-break boost.</summary>
-    private static int PopularityBoost(long popularity) =>
-        (int)Math.Min(10, Math.Max(0, popularity) / 100_000);
-
-    private static int AffinityBoost(RankedSong song, UserAffinity? affinity)
+    private static int AccountScore(string username, string trimmedQuery)
     {
-        if (affinity is null)
+        if (string.Equals(username, trimmedQuery, StringComparison.OrdinalIgnoreCase))
         {
-            return 0;
+            return 110;
         }
 
-        var boost = affinity.LikedSongIds.Contains(song.Id) ? 6 : 0;
-        if (song.PrimaryArtistNorm is { Length: > 0 } artist
-            && affinity.ArtistWeights.TryGetValue(artist, out var weight))
-        {
-            boost += Math.Min(10, weight);
-        }
-
-        return boost;
+        return username.StartsWith(trimmedQuery, StringComparison.OrdinalIgnoreCase) ? 70 : 30;
     }
 
     private static SearchTopResult? PickTopResult(
         string trimmedQuery,
-        List<(RankedSong Candidate, int Score)> rankedSongs,
+        int tokenCount,
+        List<RankedSong> rankedSongs,
         Dictionary<Guid, Song> songsById,
         RankedArtist[] artistMatches,
         RankedAlbum[] albumMatches,
@@ -180,42 +190,42 @@ public sealed class LibrarySearchService(
     {
         SearchTopResult? top = null;
         var topScore = 0;
+        // Song scores add up over the query words while a name match is scored
+        // as a whole, so name scores are multiplied by the word count to keep
+        // the comparison fair: an exact artist beats any song of theirs.
+        var words = Math.Max(1, tokenCount);
 
         if (rankedSongs.Count > 0
-            && songsById.TryGetValue(rankedSongs[0].Candidate.Id, out var song))
+            && songsById.TryGetValue(rankedSongs[0].Id, out var song))
         {
             top = new SearchTopResult("song", song.Title, song.Artist ?? string.Empty, SongId: song.Id);
             topScore = rankedSongs[0].Score;
         }
 
-        if (artistMatches.Length > 0 && artistMatches[0].Score >= topScore)
+        if (artistMatches.Length > 0 && artistMatches[0].Score * words >= topScore)
         {
             top = new SearchTopResult(
                 "artist",
                 artistMatches[0].Result.Name,
                 "Artist",
                 ArtistName: artistMatches[0].Result.Name);
-            topScore = artistMatches[0].Score;
+            topScore = artistMatches[0].Score * words;
         }
 
-        if (albumMatches.Length > 0 && albumMatches[0].Score > topScore)
+        if (albumMatches.Length > 0 && albumMatches[0].Score * words > topScore)
         {
             top = new SearchTopResult(
                 "album",
                 albumMatches[0].Result.Name,
                 albumMatches[0].Result.Artist ?? "Album",
                 ArtistName: albumMatches[0].Result.Artist);
-            topScore = albumMatches[0].Score;
+            topScore = albumMatches[0].Score * words;
         }
 
         if (accounts.Length > 0)
         {
             var account = accounts[0];
-            var score = string.Equals(account.Username, trimmedQuery, StringComparison.OrdinalIgnoreCase)
-                ? 110
-                : account.Username.StartsWith(trimmedQuery, StringComparison.OrdinalIgnoreCase)
-                    ? 70
-                    : 30;
+            var score = AccountScore(account.Username, trimmedQuery) * words;
             if (score > topScore)
             {
                 top = new SearchTopResult("account", account.Username, "Account", UserId: account.UserId);

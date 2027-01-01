@@ -15,14 +15,16 @@ final class SearchCache {
         self.limit = max(1, limit)
     }
 
-    /// Normalised query plus the liked-only flag: the same text searches a
-    /// different set inside the library's liked view.
-    static func key(query: String, likedOnly: Bool) -> String {
-        let folded = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-            .lowercased()
-        return likedOnly ? "liked|\(folded)" : "all|\(folded)"
+    /// Normalised query plus the liked-only flag and window size: the same text
+    /// searches a different set inside the library's liked view and a different
+    /// result window when a limit is passed.
+    static func key(query: String, likedOnly: Bool, limit: Int? = nil) -> String {
+        // Same folding the server uses, so "feat"/"ft"/"featuring" stay three
+        // distinct queries and punctuation never splits a word.
+        let folded = SearchNarrowing.fold(query)
+        let mode = likedOnly ? "liked" : "all"
+        let window = limit.map(String.init) ?? "default"
+        return "\(mode)|\(window)|\(folded)"
     }
 
     func value(for key: String) -> UnifiedSearchResponse? {
@@ -84,20 +86,31 @@ enum SearchNarrowing {
     }
 
     static func songs(_ rows: [Song], matching query: String) -> [Song] {
-        let tokens = SongSearch.tokens(query)
+        // Server-style folding (no feat/ft expansion) so narrowing agrees with
+        // what the server matched.
+        let folded = fold(query)
+        let tokens = folded.split(separator: " ").map(String.init)
         guard !tokens.isEmpty else { return [] }
         return rows.filter { song in
-            let haystack = SongSearch.haystack(for: song)
+            let haystack = [
+                fold(song.title),
+                fold(song.artist ?? ""),
+                fold(song.album ?? ""),
+            ].joined(separator: " ")
             return tokens.allSatisfy { haystack.contains($0) }
         }
     }
 }
 
 /// Identity of a search task: the query and the library version its cached
-/// answers belong to, so a library reload reruns the request.
+/// answers belong to, so a library reload reruns the request. The liked filter
+/// and paged mode are part of it too: toggling liked or switching search modes
+/// must refetch instead of reusing the other mode's answer.
 struct UserSearchTaskKey: Equatable {
     let query: String
     let libraryVersion: String
+    let likedOnly: Bool
+    let paged: Bool
 }
 
 /// Debounced account, artist and song search shared by the Home and Library
@@ -109,11 +122,15 @@ final class UserSearchModel: ObservableObject {
     @Published private(set) var results: [UserSearchResult] = []
     @Published private(set) var artistResults: [ArtistSearchResult] = []
     @Published private(set) var songResults: [Song] = []
+    @Published private(set) var hasMoreSongs = false
     @Published private(set) var isLoading = false
+    @Published private(set) var errorMessage: String?
 
     private var generation = 0
+    private var loadingGeneration: Int?
     private let cache = SearchCache()
-    private var cacheVersion: String?
+    private var cacheScope: String?
+    private var likedScope: Bool?
     /// The last server answer and the query it belongs to. A longer query that
     /// extends it narrows these rows locally while the request is in flight.
     private var published: (query: String, response: UnifiedSearchResponse)?
@@ -122,70 +139,101 @@ final class UserSearchModel: ObservableObject {
         query: String,
         session: Session,
         fallbackSongs: [Song] = [],
-        libraryVersion: String = ""
+        libraryVersion: String = "",
+        likedOnly: Bool = false,
+        limit: Int? = nil,
+        paged: Bool = false
     ) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         generation += 1
         let current = generation
-
-        if libraryVersion != cacheVersion {
-            cacheVersion = libraryVersion
-            cache.removeAll()
-            published = nil
+        if let owner = loadingGeneration, owner != current {
+            loadingGeneration = nil
+            if isLoading { isLoading = false }
         }
 
+        // The liked filter is part of the cache scope: toggling it drops the
+        // other mode's cached answers and prefix-narrowing base, and clears the
+        // rows so an all-mode response never shows in the liked view.
+        let scope = "\(libraryVersion)|\(likedOnly ? "liked" : "all")|\(limit.map(String.init) ?? "default")"
+        if scope != cacheScope {
+            cacheScope = scope
+            cache.removeAll()
+            published = nil
+            if likedScope != likedOnly {
+                clearRows()
+            }
+            likedScope = likedOnly
+        }
+        errorMessage = nil
+
         guard !trimmed.isEmpty else {
-            if !results.isEmpty { results = [] }
-            if !artistResults.isEmpty { artistResults = [] }
-            if !songResults.isEmpty { songResults = [] }
-            if isLoading { isLoading = false }
+            clearRows()
             published = nil
             return
         }
 
-        let key = SearchCache.key(query: trimmed, likedOnly: false)
+        // A full library filters songs locally and the server returns no
+        // suggestions below two characters, so there is nothing to request.
+        guard paged || trimmed.count >= 2 else {
+            clearRows()
+            published = nil
+            return
+        }
+
+        let key = SearchCache.key(query: trimmed, likedOnly: likedOnly, limit: limit)
         if let hit = cache.value(for: key) {
             published = (trimmed, hit)
             publish(hit)
-            if isLoading { isLoading = false }
             return
         }
 
         // Prefix narrowing: "kend" → "kendr" filters the rows already on screen
-        // on the same frame, so the list never waits for the request. When the
-        // filter matches nothing the previous rows stay visible instead.
+        // on the same frame, so the list never waits for the request. Each
+        // category is replaced only when its filter still matches rows; a
+        // category that filters to nothing keeps the previous rows, matching
+        // the web behaviour.
         if let base = published, SearchNarrowing.extends(trimmed, from: base.query) {
             let accounts = SearchNarrowing.accounts(base.response.accounts, matching: trimmed)
             let artists = SearchNarrowing.artists(base.response.artists, matching: trimmed)
             let songs = SearchNarrowing.songs(base.response.songs, matching: trimmed)
-            if !accounts.isEmpty || !artists.isEmpty || !songs.isEmpty {
-                if results != accounts { results = accounts }
-                if artistResults != artists { artistResults = artists }
-                if songResults != songs { songResults = songs }
-            }
+            if !accounts.isEmpty, accounts != results { results = accounts }
+            if !artists.isEmpty, artists != artistResults { artistResults = artists }
+            if !songs.isEmpty, songs != songResults { songResults = songs }
         }
 
-        // Avoid republishing for every keystroke while an earlier search is
-        // still waiting on the debounce or the network.
-        if !isLoading { isLoading = true }
+        // Debounce before showing a loading state: every keystroke cancels the
+        // previous task, so flipping `isLoading` up front would flicker.
         do {
             try await Task.sleep(for: .milliseconds(75))
         } catch {
-            if current == generation, isLoading { isLoading = false }
             return
         }
-        guard current == generation else { return }
+        guard current == generation, !Task.isCancelled else { return }
 
-        let found: UnifiedSearchResponse? = try? await session.authorized { api, token in
-            try await api.searchLibrary(query: trimmed, token: token)
-        }
-        guard current == generation else { return }
+        beginLoading(current)
+        defer { finishLoading(current) }
 
-        if let found {
+        do {
+            let found = try await session.authorized { api, token in
+                try await api.searchLibrary(
+                    query: trimmed,
+                    limit: limit,
+                    likedOnly: likedOnly,
+                    token: token
+                )
+            }
+            guard current == generation, !Task.isCancelled else { return }
             cache.insert(found, for: key)
             published = (trimmed, found)
             publish(found)
-        } else {
+        } catch is CancellationError {
+            // A cancelled task is not a failure: never publish its rows or run
+            // the offline fallback.
+            return
+        } catch {
+            guard current == generation, !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
             // Offline or a failed request: keep the rows already on screen and
             // fall back to artist matches derived from the local library.
             let local = Self.localArtistMatches(query: trimmed, songs: fallbackSongs)
@@ -193,24 +241,50 @@ final class UserSearchModel: ObservableObject {
                 artistResults = local
             }
         }
-        if current == generation, isLoading {
-            isLoading = false
-        }
+    }
+
+    /// Drops every cached answer and prefix-narrowing base so the next search
+    /// refetches after a library mutation.
+    func invalidateCache() {
+        generation += 1
+        cacheScope = nil
+        published = nil
+        errorMessage = nil
+        cache.removeAll()
     }
 
     func clear() {
         generation += 1
+        loadingGeneration = nil
+        clearRows()
+        if isLoading { isLoading = false }
+        errorMessage = nil
+        published = nil
+    }
+
+    private func beginLoading(_ generation: Int) {
+        loadingGeneration = generation
+        if !isLoading { isLoading = true }
+    }
+
+    private func finishLoading(_ generation: Int) {
+        guard loadingGeneration == generation else { return }
+        loadingGeneration = nil
+        if isLoading { isLoading = false }
+    }
+
+    private func clearRows() {
         if !results.isEmpty { results = [] }
         if !artistResults.isEmpty { artistResults = [] }
         if !songResults.isEmpty { songResults = [] }
-        if isLoading { isLoading = false }
-        published = nil
+        if hasMoreSongs { hasMoreSongs = false }
     }
 
     private func publish(_ response: UnifiedSearchResponse) {
         if results != response.accounts { results = response.accounts }
         if artistResults != response.artists { artistResults = response.artists }
         if songResults != response.songs { songResults = response.songs }
+        if hasMoreSongs != response.hasMoreSongs { hasMoreSongs = response.hasMoreSongs }
     }
 
     private static func localArtistMatches(query: String, songs: [Song]) -> [ArtistSearchResult] {

@@ -941,9 +941,10 @@ fun MainScreen(viewModel: JestyViewModel) {
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = JestyColors.Accent,
                                 selectedTextColor = JestyColors.Accent,
-                                indicatorColor = JestyColors.Accent.copy(alpha = 0.14f),
-                                unselectedIconColor = JestyColors.Secondary,
-                                unselectedTextColor = JestyColors.Secondary,
+                                // Match iOS: only the icon and label change colour, no pill behind them.
+                                indicatorColor = Color.Transparent,
+                                unselectedIconColor = JestyColors.Muted,
+                                unselectedTextColor = JestyColors.Muted,
                             ),
                         )
                     }

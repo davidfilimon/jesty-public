@@ -48,15 +48,12 @@ import {
   getServerSettings,
   getServerUpdate,
   getServerUpdateState,
-  getSharedPlaylist,
-  getSharedPlaylists,
   getSong,
   getSongCover,
   getSongLyrics,
   getSongs,
   getUserPlaylist,
   getUserProfile,
-  importSharedPlaylist,
   importSongs,
   joinParty,
   likeSong,
@@ -147,10 +144,6 @@ vi.mock('./api', async (importOriginal) => {
     getLibraryMeta: vi.fn(),
     getSongsPage: vi.fn(),
     getLibraryRoot: vi.fn().mockResolvedValue({ path: '/music' }),
-    getSharedPlaylists: vi.fn().mockResolvedValue([]),
-    getSharedPlaylist: vi.fn(),
-    dismissSharedPlaylist: vi.fn(),
-    restoreSharedPlaylist: vi.fn(),
     getSyncConfig: vi.fn().mockResolvedValue({ syncKey: 'test-key', peers: [], status: null }),
     getSyncStatus: vi.fn().mockResolvedValue(null),
     getSyncPairing: vi.fn().mockResolvedValue({
@@ -170,7 +163,6 @@ vi.mock('./api', async (importOriginal) => {
       requireInvite: false,
     }),
     getServerConnectQr: vi.fn().mockResolvedValue(null),
-    importSharedPlaylist: vi.fn(),
     getLikedSongs: vi.fn(),
     getRatings: vi.fn().mockResolvedValue([]),
     getSmartPlaylists: vi.fn().mockResolvedValue([]),
@@ -384,7 +376,6 @@ beforeEach(() => {
   vi.mocked(getReleaseNotifications).mockResolvedValue([])
   vi.mocked(getReleaseSeen).mockResolvedValue({ seenDate: null })
   vi.mocked(markReleaseSeen).mockResolvedValue({ seenDate: null })
-  vi.mocked(getSharedPlaylists).mockResolvedValue([])
   vi.mocked(getRadioCountries).mockResolvedValue([])
   vi.mocked(searchRadioStations).mockResolvedValue([])
   vi.mocked(searchLibrary).mockResolvedValue(emptySearchResponse())
@@ -5256,84 +5247,6 @@ describe('Jesty UI', () => {
     )
   })
 
-  it('lets a listener review and add a playlist from a synced server', async () => {
-    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
-    vi.mocked(getSongs).mockResolvedValue(songs)
-    vi.mocked(getSharedPlaylists).mockResolvedValue([
-      {
-        id: 'shared-1',
-        name: 'Road trip',
-        peerName: 'Studio',
-        songCount: 1,
-        availableSongCount: 1,
-        imported: false,
-        localPlaylistId: null,
-        dismissed: false,
-      },
-    ])
-    vi.mocked(getSharedPlaylist).mockResolvedValue({
-      id: 'shared-1',
-      name: 'Road trip',
-      peerName: 'Studio',
-      songCount: 1,
-      availableSongCount: 1,
-      imported: false,
-      localPlaylistId: null,
-      dismissed: false,
-      songs: [
-        {
-          songId: 'song-1',
-          title: 'First Train',
-          artist: 'City Lights',
-          album: 'Weekend Synth',
-          durationSeconds: 75,
-          available: true,
-        },
-      ],
-    })
-    vi.mocked(importSharedPlaylist).mockResolvedValue({
-      playlistId: 'playlist-copy',
-      name: 'Road trip',
-      songCount: 1,
-    })
-    vi.mocked(getPlaylist).mockResolvedValue({
-      id: 'playlist-copy',
-      name: 'Road trip',
-      createdAt: '2026-12-01T12:00:00Z',
-      updatedAt: '2026-12-01T12:00:00Z',
-      songCount: 0,
-      hasCover: false,
-      ownerUserId: authTokens.userId,
-      ownerUsername: authTokens.username,
-      isOwner: true,
-      isShared: false,
-      isPublic: true,
-      songs: [],
-    })
-    render(<App />)
-    openLibrary()
-
-    const bell = await screen.findByRole('button', { name: 'Notifications: 1 new' })
-    fireEvent.click(bell)
-    fireEvent.click(await screen.findByRole('button', { name: 'Review playlists' }))
-
-    const dialog = await screen.findByRole(
-      'dialog',
-      { name: 'Playlists from your synced server' },
-    )
-    // The tracks are visible before the listener decides.
-    fireEvent.click(await within(dialog).findByRole('button', { name: /Road trip/ }))
-    expect(await within(dialog).findByText('First Train')).toBeTruthy()
-
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Add to my library' }))
-
-    await waitFor(() => expect(importSharedPlaylist)
-      .toHaveBeenCalledWith(authTokens.accessToken, 'shared-1'))
-    // The copy opens straight away instead of dropping the listener in the library.
-    await waitFor(() => expect(getPlaylist)
-      .toHaveBeenCalledWith(authTokens.accessToken, 'playlist-copy'))
-  })
-
   it('does not badge albums it has already shown', async () => {
     localStorage.setItem('jesty-session', JSON.stringify(authTokens))
     // The marker comes from the server, so opening the bell on the phone clears
@@ -6828,59 +6741,5 @@ describe('Jesty UI', () => {
     })
     fireEvent.click(options[1])
     expect(await screen.findByRole('dialog', { name: 'City Lights' })).toBeTruthy()
-  })
-
-  it('drops a synced playlist from the sidebar after it is added', async () => {
-    localStorage.setItem('jesty-session', JSON.stringify(authTokens))
-    vi.mocked(getSongs).mockResolvedValue(songs)
-    let imported = false
-    vi.mocked(getSharedPlaylists).mockImplementation(async () => [{
-      id: 'shared-1',
-      name: 'Road trip',
-      peerName: 'Studio',
-      songCount: 1,
-      availableSongCount: 1,
-      imported,
-      localPlaylistId: imported ? 'playlist-copy' : null,
-      dismissed: false,
-    }])
-    vi.mocked(getSharedPlaylist).mockResolvedValue({
-      id: 'shared-1',
-      name: 'Road trip',
-      peerName: 'Studio',
-      songCount: 1,
-      availableSongCount: 1,
-      imported: false,
-      localPlaylistId: null,
-      dismissed: false,
-      songs: [{
-        songId: 'song-1',
-        title: 'First Train',
-        artist: 'City Lights',
-        album: 'Weekend Synth',
-        durationSeconds: 75,
-        available: true,
-      }],
-    })
-    vi.mocked(importSharedPlaylist).mockImplementation(async () => {
-      imported = true
-      return { playlistId: 'playlist-copy', name: 'Road trip', songCount: 1 }
-    })
-    render(<App />)
-    openLibrary()
-
-    const synced = await screen.findByRole('group', { name: 'From your synced server' })
-    expect(within(synced).getByText('Road trip')).toBeTruthy()
-    fireEvent.click(within(synced).getByRole('button', { name: /Road trip/ }))
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Add to my library' }))
-    await waitFor(() => expect(importSharedPlaylist).toHaveBeenCalledWith(
-      authTokens.accessToken,
-      'shared-1',
-    ))
-    await waitFor(() => expect(screen.queryByRole(
-      'group',
-      { name: 'From your synced server' },
-    )).toBeNull())
   })
 })

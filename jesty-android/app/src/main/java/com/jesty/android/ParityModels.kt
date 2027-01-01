@@ -131,48 +131,6 @@ data class MessageThread(
 data class MessageUnreadCount(val count: Int = 0)
 
 @Serializable
-data class SharedPlaylistInfo(
-    val id: String,
-    val name: String = "",
-    val peerName: String = "",
-    val songCount: Int = 0,
-    val availableSongCount: Int = 0,
-    val imported: Boolean = false,
-    val localPlaylistId: String? = null,
-    val dismissed: Boolean = false,
-)
-
-@Serializable
-data class SharedPlaylistTrack(
-    val songId: String? = null,
-    val title: String = "",
-    val artist: String? = null,
-    val album: String? = null,
-    val durationSeconds: Int? = null,
-    val available: Boolean = false,
-)
-
-@Serializable
-data class SharedPlaylistDetails(
-    val id: String,
-    val name: String = "",
-    val peerName: String = "",
-    val songCount: Int = 0,
-    val availableSongCount: Int = 0,
-    val imported: Boolean = false,
-    val localPlaylistId: String? = null,
-    val dismissed: Boolean = false,
-    val songs: List<SharedPlaylistTrack> = emptyList(),
-)
-
-@Serializable
-data class SharedPlaylistImportResult(
-    val playlistId: String = "",
-    val name: String = "",
-    val songCount: Int = 0,
-)
-
-@Serializable
 data class ReleaseNotification(
     val artist: String = "",
     val album: String = "",

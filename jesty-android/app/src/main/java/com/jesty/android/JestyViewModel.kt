@@ -209,8 +209,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     /** A local play changed the listening log, so Home needs a rebuild. */
     var homeStale by mutableStateOf(false)
         private set
-    var sharedPlaylists by mutableStateOf<List<SharedPlaylistInfo>>(emptyList())
-        private set
     var releases by mutableStateOf<List<ReleaseNotification>>(emptyList())
         private set
     var releasesSeenDate by mutableStateOf<String?>(null)
@@ -675,7 +673,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         friends = emptyList()
         messageThreads = emptyList()
         unreadMessages = 0
-        sharedPlaylists = emptyList()
         releases = emptyList()
         releasesSeenDate = null
         devices = null
@@ -800,7 +797,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             launch { syncDownloadedPlaylists() }
         }
         loadAccountProfile()
-        loadSharedPlaylists()
         party.restore()
     }
 
@@ -907,9 +903,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
             }
             if ((meta.homeVersion ?: "") != (current.homeVersion ?: "")) {
                 homeStale = true
-            }
-            if ((meta.sharedPlaylistsVersion ?: "") != (current.sharedPlaylistsVersion ?: "")) {
-                loadSharedPlaylists()
             }
             libraryMeta = meta
             // A downloaded playlist may have gained songs on another device.
@@ -1737,65 +1730,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun copyMessagePlaylist(messageId: String): PlaylistSummary =
         authorized { token -> api.post<PlaylistSummary>("/api/messages/$messageId/playlist/copy", token) }
 
-    fun loadSharedPlaylists() {
-        if (tokens == null) return
-        viewModelScope.launch {
-            try {
-                sharedPlaylists = authorized { token ->
-                    api.get<List<SharedPlaylistInfo>>("/api/sync/shared-playlists", token)
-                }
-            } catch (_: Exception) {
-                // Synced playlists are optional.
-            }
-        }
-    }
-
-    suspend fun fetchSharedPlaylistDetails(id: String): SharedPlaylistDetails =
-        authorized { token -> api.get<SharedPlaylistDetails>("/api/sync/shared-playlists/$id", token) }
-
-    fun importSharedPlaylist(id: String, onDone: (Boolean) -> Unit = {}) {
-        viewModelScope.launch {
-            socialError = null
-            socialNotice = null
-            try {
-                val result = authorized { token ->
-                    api.post<SharedPlaylistImportResult>("/api/sync/shared-playlists/$id/import", token)
-                }
-                socialNotice = "Added ${result.name}."
-                loadPlaylists()
-                loadSharedPlaylists()
-                onDone(true)
-            } catch (error: Exception) {
-                socialError = friendlyError(error)
-                onDone(false)
-            }
-        }
-    }
-
-    fun dismissSharedPlaylist(id: String, dismissed: Boolean) {
-        viewModelScope.launch {
-            socialError = null
-            val previous = sharedPlaylists
-            sharedPlaylists = sharedPlaylists.map { item ->
-                if (item.id == id) item.copy(dismissed = dismissed) else item
-            }
-            try {
-                authorized { token ->
-                    api.send(
-                        if (dismissed) "POST" else "DELETE",
-                        "/api/sync/shared-playlists/$id/dismiss",
-                        token,
-                        if (dismissed) "{}" else null,
-                    )
-                }
-                loadSharedPlaylists()
-            } catch (error: Exception) {
-                sharedPlaylists = previous
-                socialError = friendlyError(error)
-            }
-        }
-    }
-
     fun loadReleases() {
         if (tokens == null) return
         viewModelScope.launch { loadReleasesSuspend() }
@@ -2133,11 +2067,6 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun refreshPlaylistsNow() {
         loadPlaylistsNow()
-        try {
-            sharedPlaylists = authorized { token -> api.get<List<SharedPlaylistInfo>>("/api/sync/shared-playlists", token) }
-        } catch (_: Exception) {
-            // Shared playlists are optional.
-        }
     }
 
     private suspend fun loadPlaylistsNow() {

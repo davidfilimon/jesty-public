@@ -136,19 +136,6 @@ public sealed class LibraryQueryServiceTests
         await database.SaveChangesAsync();
         var profiled = await service.GetMetaAsync(5, userId: listener.Id);
         Assert.NotEqual(played.ProfileVersion, profiled.ProfileVersion);
-
-        database.SharedPlaylists.Add(new SharedPlaylist
-        {
-            Id = Guid.NewGuid(),
-            PeerId = Guid.NewGuid(),
-            RemotePlaylistId = Guid.NewGuid(),
-            Name = "Peer mix",
-            RemoteUpdatedAt = DateTimeOffset.UtcNow,
-            SyncedAt = DateTimeOffset.UtcNow
-        });
-        await database.SaveChangesAsync();
-        var sharedAfter = await service.GetMetaAsync(5, userId: listener.Id);
-        Assert.NotEqual(profiled.SharedPlaylistsVersion, sharedAfter.SharedPlaylistsVersion);
     }
 
     [Fact]

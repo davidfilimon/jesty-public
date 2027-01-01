@@ -2324,7 +2324,6 @@ fun PlaylistsScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importPlaylistFile(uri)
     }
-    LaunchedEffect(Unit) { viewModel.loadSharedPlaylists() }
 
     val openPlaylist = openedPlaylist
     val openSmart = openedSmart
@@ -2457,7 +2456,6 @@ fun PlaylistsScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
                     }
                 }
             }
-            item { SharedPlaylistsSection(viewModel) }
             item { Spacer(Modifier.height(16.dp)) }
         }
     }

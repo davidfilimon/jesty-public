@@ -130,7 +130,6 @@ builder.Services.AddHostedService<ListenBrainzScrobbler>();
 builder.Services.AddScoped<ReleaseNotificationService>();
 builder.Services.AddSingleton<IPushSender, ApnsPushSender>();
 builder.Services.AddHostedService<ReleaseRefreshService>();
-builder.Services.AddHostedService<SharedPlaylistCleanupService>();
 builder.Services.AddHostedService<LocalLibraryWatcher>();
 builder.Services.AddSingleton<AudioAnalysisService>();
 builder.Services.AddSingleton<ArtistOriginLookupService>();
@@ -1179,199 +1178,6 @@ app.MapGet("/api/sync/songs/{id:guid}/file", async (
         enableRangeProcessing: false);
 }).AllowAnonymous().RequireRateLimiting("sync");
 
-app.MapGet("/api/sync/shared-playlists", async (
-    ClaimsPrincipal user,
-    MusicDbContext database,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    var imported = await database.SharedPlaylistImports
-        .AsNoTracking()
-        .Where(item => item.UserId == userId)
-        .Select(item => new { item.SharedPlaylistId, item.LocalPlaylistId })
-        .ToListAsync(cancellationToken);
-    var importedByPlaylist = imported.ToDictionary(item => item.SharedPlaylistId, item => item.LocalPlaylistId);
-    var dismissed = (await database.SharedPlaylistDismissals
-        .AsNoTracking()
-        .Where(item => item.UserId == userId)
-        .Select(item => item.SharedPlaylistId)
-        .ToListAsync(cancellationToken))
-        .ToHashSet();
-
-    var playlists = await database.SharedPlaylists
-        .AsNoTracking()
-        .OrderBy(playlist => playlist.Name)
-        .Select(playlist => new
-        {
-            playlist.Id,
-            playlist.Name,
-            PeerName = playlist.Peer.Name,
-            SongCount = playlist.Songs.Count,
-            Available = playlist.Songs.Count(track => track.PeerSong.LocalSongId != null)
-        })
-        .ToListAsync(cancellationToken);
-
-    return Results.Ok(playlists
-        .Select(playlist => new SharedPlaylistInfo(
-            playlist.Id,
-            playlist.Name,
-            playlist.PeerName,
-            playlist.SongCount,
-            playlist.Available,
-            importedByPlaylist.ContainsKey(playlist.Id),
-            importedByPlaylist.GetValueOrDefault(playlist.Id),
-            dismissed.Contains(playlist.Id)))
-        .ToList());
-}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
-
-app.MapGet("/api/sync/shared-playlists/{id:guid}", async (
-    Guid id,
-    ClaimsPrincipal user,
-    MusicDbContext database,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    var shared = await database.SharedPlaylists
-        .AsNoTracking()
-        .Include(playlist => playlist.Peer)
-        .Include(playlist => playlist.Songs)
-        .ThenInclude(track => track.PeerSong)
-        .SingleOrDefaultAsync(playlist => playlist.Id == id, cancellationToken);
-    if (shared is null)
-    {
-        return Results.NotFound();
-    }
-
-    var imported = await database.SharedPlaylistImports
-        .AsNoTracking()
-        .SingleOrDefaultAsync(
-            item => item.SharedPlaylistId == id && item.UserId == userId,
-            cancellationToken);
-    var dismissed = await database.SharedPlaylistDismissals
-        .AsNoTracking()
-        .AnyAsync(item => item.SharedPlaylistId == id && item.UserId == userId, cancellationToken);
-
-    var localIds = shared.Songs
-        .Select(track => track.PeerSong.LocalSongId)
-        .Where(songId => songId is not null)
-        .Select(songId => songId!.Value)
-        .ToHashSet();
-    var durations = await database.Songs
-        .AsNoTracking()
-        .Where(song => localIds.Contains(song.Id))
-        .Select(song => new { song.Id, song.DurationSeconds })
-        .ToDictionaryAsync(song => song.Id, song => song.DurationSeconds, cancellationToken);
-
-    var tracks = shared.Songs
-        .OrderBy(track => track.Position)
-        .Select(track => new SharedPlaylistTrack(
-            track.PeerSong.LocalSongId,
-            track.PeerSong.Title,
-            track.PeerSong.Artist,
-            track.PeerSong.Album,
-            track.PeerSong.LocalSongId is { } songId ? durations.GetValueOrDefault(songId) : null,
-            track.PeerSong.LocalSongId is not null))
-        .ToList();
-
-    return Results.Ok(new SharedPlaylistDetails(
-        shared.Id,
-        shared.Name,
-        shared.Peer.Name,
-        tracks.Count,
-        tracks.Count(track => track.Available),
-        imported is not null,
-        imported?.LocalPlaylistId,
-        dismissed,
-        tracks));
-}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
-
-app.MapPost("/api/sync/shared-playlists/{id:guid}/dismiss", async (
-    Guid id,
-    ClaimsPrincipal user,
-    MusicDbContext database,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    if (!await database.SharedPlaylists.AnyAsync(playlist => playlist.Id == id, cancellationToken))
-    {
-        return Results.NotFound();
-    }
-
-    var existing = await database.SharedPlaylistDismissals
-        .SingleOrDefaultAsync(
-            item => item.SharedPlaylistId == id && item.UserId == userId,
-            cancellationToken);
-    if (existing is null)
-    {
-        database.SharedPlaylistDismissals.Add(new SharedPlaylistDismissal
-        {
-            Id = Guid.NewGuid(),
-            SharedPlaylistId = id,
-            UserId = userId.Value,
-            DismissedAt = DateTimeOffset.UtcNow
-        });
-        await database.SaveChangesAsync(cancellationToken);
-    }
-
-    return Results.NoContent();
-}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
-
-app.MapDelete("/api/sync/shared-playlists/{id:guid}/dismiss", async (
-    Guid id,
-    ClaimsPrincipal user,
-    MusicDbContext database,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    var existing = await database.SharedPlaylistDismissals
-        .SingleOrDefaultAsync(
-            item => item.SharedPlaylistId == id && item.UserId == userId,
-            cancellationToken);
-    if (existing is not null)
-    {
-        database.SharedPlaylistDismissals.Remove(existing);
-        await database.SaveChangesAsync(cancellationToken);
-    }
-
-    return Results.NoContent();
-}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
-
-app.MapPost("/api/sync/shared-playlists/{id:guid}/import", async (
-    Guid id,
-    ClaimsPrincipal user,
-    ServerSyncService sync,
-    CancellationToken cancellationToken) =>
-{
-    var userId = user.GetUserId();
-    if (userId is null)
-    {
-        return Results.Unauthorized();
-    }
-
-    var result = await sync.ImportSharedPlaylistAsync(id, userId.Value, cancellationToken);
-    return result is null ? Results.NotFound() : Results.Ok(result);
-}).RequireAuthorization("UserAccess").RequireRateLimiting("sync");
-
 /* -------------------------------------------------- Connect a phone --- */
 
 // Where a phone should point: the public tunnel host when one is running,
@@ -2126,7 +1932,7 @@ static IResult CachedImage(
         context.Response.Headers["Vary"] = "Authorization";
     }
     var hash = Convert.ToHexString(SHA256.HashData(data));
-    var safeType = ServerSyncService.NormalizePlaylistCoverContentType(contentType)
+    var safeType = MediaSignatures.NormalizePlaylistCoverContentType(contentType)
         ?? "application/octet-stream";
     return Results.File(
         data,

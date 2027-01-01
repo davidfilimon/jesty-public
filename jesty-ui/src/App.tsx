@@ -24,7 +24,6 @@ import {
   getServerUpdateState,
   getSimilarSongs,
   getRadioRecommendations,
-  getSharedPlaylists,
   getLikedSongs,
   clearPresence,
   getLibraryMeta,
@@ -93,7 +92,6 @@ import {
   type PlayResult,
   type RadioStation,
   type Song,
-  type SharedPlaylistInfo,
   type UnifiedSearchResponse,
   type UserSearchResult,
   type PlayStart,
@@ -227,7 +225,7 @@ const QuickChat = lazy(() => import('./QuickChat').then((module) => ({ default: 
 const ArtistDialog = lazy(() => import('./ArtistDialog').then((module) => ({ default: module.ArtistDialog })))
 const ShareDialog = lazy(() => import('./ShareDialog').then((module) => ({ default: module.ShareDialog })))
 const SimilarSongsDialog = lazy(() => import('./SimilarSongsDialog').then((module) => ({ default: module.SimilarSongsDialog })))
-const SharedPlaylistsDialog = lazy(() => import('./SharedPlaylistsDialog').then((module) => ({ default: module.SharedPlaylistsDialog })))
+
 const EditSongDialog = lazy(() => import('./EditSongDialog').then((module) => ({ default: module.EditSongDialog })))
 const SmartPlaylistDialog = lazy(() => import('./SmartPlaylistDialog').then((module) => ({ default: module.SmartPlaylistDialog })))
 const TastePickerDialog = lazy(() => import('./TastePicker').then((module) => ({ default: module.TastePickerDialog })))
@@ -1541,7 +1539,6 @@ function LibraryScreen({
   libraryTotal,
   libraryVersion,
   searchRevision,
-  sharedPlaylistsVersion,
   messagesVersion,
   likedSongs,
   ratings,
@@ -1661,7 +1658,6 @@ function LibraryScreen({
   libraryTotal: number
   libraryVersion: string
   searchRevision: number
-  sharedPlaylistsVersion: string
   messagesVersion: string
   likedSongs: Song[]
   ratings: Record<string, number>
@@ -1833,28 +1829,13 @@ function LibraryScreen({
   // New albums by the artists this listener plays. The server checks Deezer once a
   // day, so this hook only reads its cache and keeps the bell in sync.
   const releases = useReleaseNotifications(tokens.userId, withAccessToken)
-  // Playlists the admin pulled from a synced server. Each listener picks the ones
-  // they want; the bell shows the ones nobody added yet.
-  const [sharedPlaylists, setSharedPlaylists] = useState<SharedPlaylistInfo[]>([])
-  const [sharedDialogOpen, setSharedDialogOpen] = useState(false)
-  const [sharedDialogId, setSharedDialogId] = useState<string | null>(null)
-  const refreshSharedPlaylists = useCallback(() => {
-    void withAccessToken((token) => getSharedPlaylists(token))
-      .then((items) => setSharedPlaylists(Array.isArray(items) ? items : []))
-      .catch(() => setSharedPlaylists([]))
-  }, [withAccessToken])
-  useEffect(() => {
-    refreshSharedPlaylists()
-  }, [refreshSharedPlaylists, sharedPlaylistsVersion])
   // A message that arrived while the app was in the background should show up
   // in an open chat at once instead of waiting for its poll tick.
   useEffect(() => {
     if (!messagesVersion) return
     setMessageRevision((value) => value + 1)
   }, [messagesVersion])
-  const visibleSharedPlaylists = sharedPlaylists.filter((item) => !item.dismissed)
-  const pendingSharedPlaylists = visibleSharedPlaylists.filter((item) => !item.imported)
-  const notificationCount = releases.unread + pendingSharedPlaylists.length
+  const notificationCount = releases.unread
   const [releasesOpen, setReleasesOpen] = useState(false)
   const releasesRef = useRef<HTMLDivElement>(null)
   // The user's own choice wins; 'auto' only folds the sidebar when the desktop
@@ -5644,12 +5625,6 @@ function LibraryScreen({
     onSelectCollection(collection)
   }
 
-  async function openSharedPlaylist(sharedPlaylistId: string | null) {
-    setReleasesOpen(false)
-    setSharedDialogId(sharedPlaylistId)
-    setSharedDialogOpen(true)
-  }
-
   function toggleSidebar() {
     const next: SidebarMode = sidebarRail ? 'open' : 'rail'
     setSidebarMode(next)
@@ -6226,36 +6201,6 @@ function LibraryScreen({
             </div>
           )}
 
-          {pendingSharedPlaylists.length > 0 && (
-            <div className="sidebar-section">
-              <div className="sidebar-section__head">
-                <span className="sidebar-section__label">From your synced server</span>
-              </div>
-              <div className="sidebar-playlists" role="group" aria-label="From your synced server">
-                {pendingSharedPlaylists.map((item) => (
-                  <button
-                    className={`sidebar-nav__item sidebar-nav__playlist${sharedDialogOpen && sharedDialogId === item.id ? ' sidebar-nav__item--active' : ''}`}
-                    key={item.id}
-                    onClick={() => void openSharedPlaylist(item.id)}
-                    title={`${item.peerName} · ${item.availableSongCount} of ${item.songCount} songs`}
-                    type="button"
-                  >
-                    <span className="playlist-badge" aria-hidden="true">
-                      <Icon name="music" size={14} />
-                    </span>
-                    <span>{item.name}</span>
-                    {item.imported && (
-                      <span className="sidebar-nav__shared" title="Added to your playlists">
-                        <Icon name="check" size={12} />
-                      </span>
-                    )}
-                    <span className="nav-count">{item.songCount}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <button className="icon-button mobile-signout" type="button" onClick={() => void signOutWithPartyLeave()} aria-label="Sign out">
             <Icon name="signout" size={17} />
           </button>
@@ -6477,9 +6422,7 @@ function LibraryScreen({
                     if (next) releases.markSeen()
                   }}
                   aria-label={notificationCount > 0
-                    ? pendingSharedPlaylists.length > 0
-                      ? `Notifications: ${notificationCount} new`
-                      : `New releases: ${notificationCount} unread`
+                    ? `New releases: ${notificationCount} unread`
                     : 'New releases'}
                   aria-expanded={releasesOpen}
                   aria-haspopup="dialog"
@@ -6504,23 +6447,6 @@ function LibraryScreen({
                       <strong>New releases</strong>
                       <span>Albums from artists you play</span>
                     </header>
-                    {pendingSharedPlaylists.length > 0 && (
-                      <section className="shared-playlists" aria-labelledby="shared-playlists-title">
-                        <header className="shared-playlists__head">
-                          <strong id="shared-playlists-title">From your synced server</strong>
-                          <span>
-                            {`${pendingSharedPlaylists.length} playlist${pendingSharedPlaylists.length === 1 ? '' : 's'} waiting for you`}
-                          </span>
-                        </header>
-                        <button
-                          className="primary-button"
-                          type="button"
-                          onClick={() => void openSharedPlaylist(null)}
-                        >
-                          Review playlists
-                        </button>
-                      </section>
-                    )}
                     {releases.loading && releases.releases.length === 0 ? (
                       <p className="releases-popover__note" role="status">
                         Checking for new albums…
@@ -8438,21 +8364,6 @@ function LibraryScreen({
             </footer>
           </section>
         </div>
-      )}
-      {sharedDialogOpen && (
-        <Suspense fallback={null}>
-        <SharedPlaylistsDialog
-          withAccessToken={withAccessToken}
-          initialId={sharedDialogId}
-          onClose={() => setSharedDialogOpen(false)}
-          onChanged={refreshSharedPlaylists}
-          onOpenPlaylist={(playlistId) => {
-            setSharedDialogOpen(false)
-            refreshSharedPlaylists()
-            selectCollection(playlistId)
-          }}
-        />
-        </Suspense>
       )}
       {editingSong && (
         <Suspense fallback={null}>
@@ -11408,7 +11319,6 @@ function App() {
         libraryTotal={libraryMeta?.songCount ?? songs.length}
         libraryVersion={libraryMeta?.libraryVersion ?? ''}
         searchRevision={searchRevision}
-        sharedPlaylistsVersion={libraryMeta?.sharedPlaylistsVersion ?? ''}
         messagesVersion={libraryMeta?.messagesVersion ?? ''}
         currentSong={currentSong}
         duplicateBusy={duplicateBusy}

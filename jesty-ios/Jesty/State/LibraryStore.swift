@@ -154,7 +154,6 @@ struct LibraryMetaChanges: OptionSet {
     static let messages = LibraryMetaChanges(rawValue: 1 << 4)
     static let profile = LibraryMetaChanges(rawValue: 1 << 5)
     static let home = LibraryMetaChanges(rawValue: 1 << 6)
-    static let sharedPlaylists = LibraryMetaChanges(rawValue: 1 << 7)
 }
 
 @MainActor
@@ -406,9 +405,6 @@ final class LibraryStore: ObservableObject {
         }
         if (meta.homeVersion ?? "") != (current?.homeVersion ?? "") {
             changes.insert(.home)
-        }
-        if (meta.sharedPlaylistsVersion ?? "") != (current?.sharedPlaylistsVersion ?? "") {
-            changes.insert(.sharedPlaylists)
         }
         libraryMeta = meta
         return changes

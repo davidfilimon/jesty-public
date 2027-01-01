@@ -68,40 +68,6 @@ public sealed record SyncManifestSong(
     int? DurationSeconds,
     DateTimeOffset ModifiedAt);
 
-/// <summary>A playlist pulled from a peer, ready for a listener to add.</summary>
-public sealed record SharedPlaylistInfo(
-    Guid Id,
-    string Name,
-    string PeerName,
-    int SongCount,
-    int AvailableSongCount,
-    bool Imported,
-    Guid? LocalPlaylistId,
-    bool Dismissed);
-
-public sealed record SharedPlaylistTrack(
-    Guid? SongId,
-    string Title,
-    string? Artist,
-    string? Album,
-    int? DurationSeconds,
-    bool Available);
-
-/// <summary>One shared playlist with the tracks inside, so a listener can decide
-/// whether to copy it before it reaches their library.</summary>
-public sealed record SharedPlaylistDetails(
-    Guid Id,
-    string Name,
-    string PeerName,
-    int SongCount,
-    int AvailableSongCount,
-    bool Imported,
-    Guid? LocalPlaylistId,
-    bool Dismissed,
-    IReadOnlyList<SharedPlaylistTrack> Songs);
-
-public sealed record SharedPlaylistImportResult(Guid PlaylistId, string Name, int SongCount);
-
 /// <summary>Where a phone should point to reach this server, plus the invite
 /// code it needs when invitations are required.</summary>
 public sealed record ServerConnectInfo(string Url, string? InviteCode, bool RequireInvite);

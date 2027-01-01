@@ -752,7 +752,6 @@ export interface SyncStatus {
   processed: number
   downloaded: number
   skipped: number
-  playlists: number
   currentTitle: string | null
   message: string | null
   startedAt: string | null
@@ -763,44 +762,6 @@ export interface SyncConfig {
   syncKey: string | null
   peers: ServerPeerInfo[]
   status: SyncStatus | null
-}
-
-export interface SharedPlaylistInfo {
-  id: string
-  name: string
-  peerName: string
-  songCount: number
-  availableSongCount: number
-  imported: boolean
-  localPlaylistId: string | null
-  dismissed: boolean
-}
-
-export interface SharedPlaylistTrack {
-  songId: string | null
-  title: string
-  artist: string | null
-  album: string | null
-  durationSeconds: number | null
-  available: boolean
-}
-
-export interface SharedPlaylistDetails {
-  id: string
-  name: string
-  peerName: string
-  songCount: number
-  availableSongCount: number
-  imported: boolean
-  localPlaylistId: string | null
-  dismissed: boolean
-  songs: SharedPlaylistTrack[]
-}
-
-export interface SharedPlaylistImportResult {
-  playlistId: string
-  name: string
-  songCount: number
 }
 
 export interface ServerConnectInfo {
@@ -869,45 +830,6 @@ export function pairServer(
   return request(
     '/api/sync/peers/pair',
     jsonRequest('POST', { code, name: name?.trim() || null }, accessToken),
-  )
-}
-
-/** Playlists a synced server offers; every listener picks the ones they want. */
-export function getSharedPlaylists(accessToken: string): Promise<SharedPlaylistInfo[]> {
-  return request('/api/sync/shared-playlists', authorizedRequest(accessToken))
-}
-
-export function getSharedPlaylist(
-  accessToken: string,
-  sharedPlaylistId: string,
-): Promise<SharedPlaylistDetails> {
-  return request(
-    `/api/sync/shared-playlists/${encodeURIComponent(sharedPlaylistId)}`,
-    authorizedRequest(accessToken),
-  )
-}
-
-export function dismissSharedPlaylist(accessToken: string, sharedPlaylistId: string): Promise<void> {
-  return request(
-    `/api/sync/shared-playlists/${encodeURIComponent(sharedPlaylistId)}/dismiss`,
-    jsonRequest('POST', {}, accessToken),
-  )
-}
-
-export function restoreSharedPlaylist(accessToken: string, sharedPlaylistId: string): Promise<void> {
-  return request(`/api/sync/shared-playlists/${encodeURIComponent(sharedPlaylistId)}/dismiss`, {
-    ...authorizedRequest(accessToken),
-    method: 'DELETE',
-  })
-}
-
-export function importSharedPlaylist(
-  accessToken: string,
-  sharedPlaylistId: string,
-): Promise<SharedPlaylistImportResult> {
-  return request(
-    `/api/sync/shared-playlists/${encodeURIComponent(sharedPlaylistId)}/import`,
-    jsonRequest('POST', {}, accessToken),
   )
 }
 
@@ -1555,7 +1477,6 @@ export interface LibraryMeta {
   messagesVersion?: string
   profileVersion?: string
   homeVersion?: string
-  sharedPlaylistsVersion?: string
 }
 
 export interface PagedSongsResponse {

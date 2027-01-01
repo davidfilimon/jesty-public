@@ -294,6 +294,7 @@ fun Artwork(song: Song, viewModel: JestyViewModel, size: Dp = 48.dp) {
 fun JestyTopBar(
     title: String,
     subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -302,6 +303,15 @@ fun JestyTopBar(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onBack != null) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = JestyColors.Text,
+                )
+            }
+        }
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,

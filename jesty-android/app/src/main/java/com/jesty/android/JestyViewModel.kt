@@ -1,8 +1,10 @@
 package com.jesty.android
 
 import android.app.Application
+import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -181,6 +183,7 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var needsInstallPermission by mutableStateOf(false)
         private set
+    private var waitingForInstallPermission = false
     private var downloadedUpdate: java.io.File? = null
 
     init {
@@ -2161,6 +2164,56 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /// Changes the account password and stores the fresh tokens the server
+    /// returns for this device (all other sessions are signed out).
+    fun changePassword(
+        currentPassword: String,
+        newPassword: String,
+        onResult: (error: String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val body = buildJsonObject {
+                    put("currentPassword", currentPassword)
+                    put("newPassword", newPassword)
+                    put("clientId", clientId())
+                    put("deviceName", deviceName())
+                }.toString()
+                val updated = authorized { token ->
+                    JestyJson.decodeFromString<AuthTokens>(
+                        api.raw("PUT", "/api/account/profile/password", token, body)
+                    )
+                }
+                // The password change revokes every other session but keeps this
+                // device signed in with a freshly rotated token pair. Reading the
+                // session after the call covers a token refresh that [authorized]
+                // had to run first.
+                val expectedRefreshToken = tokens?.refreshToken ?: throw ApiException(401, "Sign in again.")
+                var accepted = false
+                tokenRefreshMutex.withLock {
+                    val latest = tokens
+                    // A sign-out or account switch must not be undone by the
+                    // tokens this request got for the previous account.
+                    if (latest != null
+                        && latest.userId == updated.userId
+                        && (latest.refreshToken == expectedRefreshToken
+                            || latest.refreshToken == updated.refreshToken)
+                    ) {
+                        if (latest.refreshToken != updated.refreshToken) updateTokens(updated)
+                        accepted = true
+                    }
+                }
+                if (accepted) {
+                    onResult(null)
+                } else {
+                    onResult("Your session changed. Sign in again to continue.")
+                }
+            } catch (error: Exception) {
+                onResult(friendlyError(error))
+            }
+        }
+    }
+
     fun importSongs(uris: List<Uri>) {
         if (uris.isEmpty() || importingSongs) return
         viewModelScope.launch {
@@ -2915,8 +2968,20 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         if (!context.packageManager.canRequestPackageInstalls()) {
             needsInstallPermission = true
+            waitingForInstallPermission = true
+            updateNotice = "Allow Jesty to install updates, then come back."
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                // The Profile card still offers the explicit settings button.
+            }
             return
         }
+        waitingForInstallPermission = false
         val existing = downloadedUpdate?.takeIf { it.exists() }
         if (existing != null) {
             viewModelScope.launch {
@@ -2959,6 +3024,20 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearInstallPermissionPrompt() {
         needsInstallPermission = false
+    }
+
+    /// Called when the activity comes back to the foreground: after the user
+    /// allowed installs in the system settings, keep going with the update
+    /// instead of making them tap the button a second time.
+    fun resumePendingUpdate() {
+        if (!waitingForInstallPermission || availableUpdate == null || updateDownloading) return
+        val context = getApplication<Application>()
+        if (context.packageManager.canRequestPackageInstalls()) {
+            waitingForInstallPermission = false
+            needsInstallPermission = false
+            updateNotice = null
+            updateAction()
+        }
     }
 
     override fun onCleared() {

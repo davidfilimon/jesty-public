@@ -40,6 +40,8 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshLibraryIfChanged()
         // Retry a Radio DJ status probe that failed at launch.
         viewModel.ensureRadioDjStatus()
+        // Continue an update that waited for the install-permission toggle.
+        viewModel.resumePendingUpdate()
     }
 
     private fun handleConnectIntent(intent: Intent?) {

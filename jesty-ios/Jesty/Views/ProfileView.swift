@@ -44,6 +44,12 @@ struct ProfileView: View {
     @State private var normalizeLoudness = PlaybackPreferences.normalizeLoudness
     @State private var crossfadeSeconds = PlaybackPreferences.crossfadeSeconds
     @State private var showRecap = false
+    @State private var currentPassword = ""
+    @State private var newPassword = ""
+    @State private var confirmNewPassword = ""
+    @State private var savingPassword = false
+    @State private var passwordError: String?
+    @State private var passwordNotice: String?
 
     @State private var radioDJStatus: RadioDJStatus?
     @State private var radioDJStatusError: String?
@@ -174,6 +180,8 @@ struct ProfileView: View {
             TasteSettingsSection()
             divider
             accountSection
+            divider
+            passwordSection
             divider
             playbackSection
             divider
@@ -978,6 +986,89 @@ struct ProfileView: View {
                 infoRow("Role", (profile?.role ?? "—").capitalized)
             }
         }
+    }
+
+    private var canSubmitPassword: Bool {
+        !currentPassword.isEmpty && newPassword.count >= 12 && !confirmNewPassword.isEmpty
+    }
+
+    private var passwordSection: some View {
+        JestySection("Change password") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Your other signed-in devices will be logged out.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
+                JestyField(
+                    label: "Current password",
+                    placeholder: "Your current password",
+                    text: $currentPassword,
+                    secure: true,
+                    contentType: .password,
+                    autocapitalization: .never
+                )
+                JestyField(
+                    label: "New password",
+                    placeholder: "At least 12 characters",
+                    text: $newPassword,
+                    secure: true,
+                    contentType: .newPassword,
+                    autocapitalization: .never
+                )
+                JestyField(
+                    label: "Confirm new password",
+                    placeholder: "Repeat the new password",
+                    text: $confirmNewPassword,
+                    secure: true,
+                    contentType: .newPassword,
+                    autocapitalization: .never
+                )
+                if let passwordError {
+                    Text(passwordError)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent)
+                }
+                if let passwordNotice {
+                    Text(passwordNotice)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.accent)
+                }
+                JestyPillButton(
+                    title: savingPassword ? "Updating…" : "Update password",
+                    systemImage: "lock",
+                    busy: savingPassword,
+                    disabled: savingPassword || !canSubmitPassword
+                ) {
+                    Task { await submitPassword() }
+                }
+            }
+        }
+    }
+
+    private func submitPassword() async {
+        passwordError = nil
+        passwordNotice = nil
+        guard newPassword == confirmNewPassword else {
+            passwordError = "The new passwords do not match."
+            return
+        }
+        guard newPassword.count >= 12 else {
+            passwordError = "Use at least 12 characters for the new password."
+            return
+        }
+        savingPassword = true
+        do {
+            try await session.changePassword(
+                currentPassword: currentPassword,
+                newPassword: newPassword
+            )
+            currentPassword = ""
+            newPassword = ""
+            confirmNewPassword = ""
+            passwordNotice = "Password updated. Your other signed-in devices have been signed out."
+        } catch {
+            passwordError = error.localizedDescription
+        }
+        savingPassword = false
     }
 
     // MARK: - Server update

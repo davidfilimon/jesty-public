@@ -866,6 +866,28 @@ struct JestyAPI {
         _ = try await send("/api/account", method: "DELETE", token: token)
     }
 
+    /// Changes the account password. The server signs every other session out
+    /// and returns the fresh tokens for this device.
+    func changeAccountPassword(
+        currentPassword: String,
+        newPassword: String,
+        token: String
+    ) async throws -> AuthTokens {
+        let body = try JSONEncoder().encode([
+            "currentPassword": currentPassword,
+            "newPassword": newPassword,
+            "clientId": JestyClientIdentity.id,
+            "deviceName": JestyClientIdentity.deviceName,
+        ])
+        let data = try await send(
+            "/api/account/profile/password",
+            method: "PUT",
+            token: token,
+            body: body
+        )
+        return try JestyJSON.decoder.decode(AuthTokens.self, from: data)
+    }
+
     func updateAvatar(image: Data, token: String) async throws {
         _ = try await sendMultipart(
             "/api/account/avatar",

@@ -196,6 +196,37 @@ final class Session: ObservableObject {
         forgetTokens()
     }
 
+    /// Changes the account password. The server signs every other session out
+    /// and returns fresh tokens for this device, which are stored so this phone
+    /// stays signed in.
+    func changePassword(currentPassword: String, newPassword: String) async throws {
+        guard let api, let current = tokens else {
+            throw APIError.http(status: 401, message: "Sign in to continue.")
+        }
+        let (updated, refreshTokenUsed) = try await authorized(for: current.userId) { api, token in
+            // authorized may have rotated the pair before running the request.
+            let used = tokens?.refreshToken ?? current.refreshToken
+            let rotated = try await api.changeAccountPassword(
+                currentPassword: currentPassword,
+                newPassword: newPassword,
+                token: token
+            )
+            return (rotated, used)
+        }
+        guard let latest = tokens, latest.userId == updated.userId else {
+            // Signed out or switched account while the request was in flight.
+            throw APIError.http(status: 401, message: "Sign in to continue.")
+        }
+        // A concurrent refresh may already have stored this exact pair; keep it.
+        if latest.refreshToken == updated.refreshToken {
+            return
+        }
+        guard latest.refreshToken == refreshTokenUsed else {
+            return
+        }
+        store(updated)
+    }
+
     func signOut() async {
         // Close the listening-log row before the tokens are cleared.
         await player?.flushActivePlay()

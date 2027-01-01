@@ -11,7 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -33,6 +38,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -134,6 +141,145 @@ fun DownloadsSection(viewModel: JestyViewModel) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PasswordField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    show: Boolean,
+    onToggleShow: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            color = JestyColors.Secondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            placeholder = { Text(placeholder, color = JestyColors.Muted) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            shape = RoundedCornerShape(8.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = JestyColors.Background,
+                unfocusedContainerColor = JestyColors.Surface,
+                disabledContainerColor = JestyColors.Surface,
+                focusedBorderColor = JestyColors.Accent,
+                unfocusedBorderColor = JestyColors.Line,
+                disabledBorderColor = JestyColors.Line,
+                focusedTextColor = JestyColors.Text,
+                unfocusedTextColor = JestyColors.Text,
+                disabledTextColor = JestyColors.Secondary,
+                cursorColor = JestyColors.Accent,
+            ),
+            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = onToggleShow) {
+                    Icon(
+                        imageVector = if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (show) "Hide password" else "Show password",
+                        tint = JestyColors.Secondary,
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun ChangePasswordSection(viewModel: JestyViewModel) {
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showCurrent by remember { mutableStateOf(false) }
+    var showNew by remember { mutableStateOf(false) }
+    var showConfirm by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val editable = !busy
+    val ready = currentPassword.isNotEmpty() && newPassword.length >= 12 && confirmPassword.isNotEmpty()
+
+    ProfileSectionBlock("Change password") {
+        Text(
+            "Your other signed-in devices will be logged out.",
+            color = JestyColors.Secondary,
+            fontSize = 12.sp,
+        )
+        PasswordField(
+            label = "Current password",
+            value = currentPassword,
+            onValueChange = {
+                currentPassword = it
+                error = null
+                notice = null
+            },
+            placeholder = "Your current password",
+            enabled = editable,
+            show = showCurrent,
+            onToggleShow = { showCurrent = !showCurrent },
+        )
+        PasswordField(
+            label = "New password",
+            value = newPassword,
+            onValueChange = {
+                newPassword = it
+                error = null
+                notice = null
+            },
+            placeholder = "At least 12 characters",
+            enabled = editable,
+            show = showNew,
+            onToggleShow = { showNew = !showNew },
+        )
+        PasswordField(
+            label = "Confirm new password",
+            value = confirmPassword,
+            onValueChange = {
+                confirmPassword = it
+                error = null
+                notice = null
+            },
+            placeholder = "Repeat the new password",
+            enabled = editable,
+            show = showConfirm,
+            onToggleShow = { showConfirm = !showConfirm },
+        )
+        ErrorNote(error)
+        NoticeNote(notice)
+        PillButton(
+            text = if (busy) "Updating…" else "Update password",
+            enabled = ready && !busy,
+            onClick = {
+                error = null
+                notice = null
+                if (newPassword != confirmPassword) {
+                    error = "The new passwords do not match."
+                } else {
+                    busy = true
+                    viewModel.changePassword(currentPassword, newPassword) { failure ->
+                        busy = false
+                        if (failure != null) {
+                            error = failure
+                        } else {
+                            currentPassword = ""
+                            newPassword = ""
+                            confirmPassword = ""
+                            notice = "Password updated. Your other signed-in devices have been signed out."
+                        }
+                    }
+                }
+            },
+        )
     }
 }
 

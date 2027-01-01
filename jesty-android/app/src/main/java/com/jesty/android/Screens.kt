@@ -868,13 +868,13 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     Playlists("Playlists", Icons.Default.PlaylistPlay),
     Radio("Radio", Icons.Default.Radio),
     Friends("Friends", Icons.Default.People),
-    Profile("Profile", Icons.Default.Person),
 }
 
 @Composable
 fun MainScreen(viewModel: JestyViewModel) {
     val context = LocalContext.current
     var tab by remember { mutableStateOf(MainTab.Home) }
+    var showProfile by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
     var showRecap by remember { mutableStateOf(false) }
     var whatsNewVersion by remember { mutableStateOf(WhatsNew.pendingVersion(context)) }
@@ -898,6 +898,13 @@ fun MainScreen(viewModel: JestyViewModel) {
     // A local play marked Home stale; rebuild it when Home is visible.
     LaunchedEffect(tab, viewModel.homeStale) {
         if (tab == MainTab.Home && viewModel.homeStale) viewModel.loadHome()
+    }
+    if (showProfile) {
+        ProfileScreen(viewModel, onOpenRecap = { showRecap = true }, onClose = { showProfile = false })
+        if (showRecap) {
+            RecapDialog(viewModel) { showRecap = false }
+        }
+        return
     }
 
     Scaffold(
@@ -985,39 +992,56 @@ fun MainScreen(viewModel: JestyViewModel) {
             }
             val update = viewModel.availableUpdate
             if (update != null) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(JestyColors.SurfaceElevated)
                         .clickable { viewModel.updateAction() }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, tint = JestyColors.Accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "Jesty ${update.version} is available",
-                        color = JestyColors.Text,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        if (viewModel.updateDownloading) "Updating…" else "Update",
-                        color = JestyColors.Accent,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Download, contentDescription = null, tint = JestyColors.Accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Jesty ${update.version} is available",
+                            color = JestyColors.Text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            if (viewModel.updateDownloading) "Updating…" else "Update",
+                            color = JestyColors.Accent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    if (viewModel.updateDownloading) {
+                        LinearProgressIndicator(
+                            progress = { viewModel.updateProgress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = JestyColors.Accent,
+                            trackColor = JestyColors.Line,
+                        )
+                    }
+                    viewModel.updateError?.let { message ->
+                        Text(message, color = JestyColors.Accent, fontSize = 11.sp)
+                    }
+                    if (viewModel.updateError == null) {
+                        viewModel.updateNotice?.let { message ->
+                            Text(message, color = JestyColors.Secondary, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
             Box(Modifier.fillMaxSize()) {
                 when (tab) {
-                    MainTab.Home -> HomeScreen(viewModel) { tab = MainTab.Profile }
-                    MainTab.Library -> LibraryScreen(viewModel)
-                    MainTab.Playlists -> PlaylistsScreen(viewModel)
-                    MainTab.Radio -> RadioScreen(viewModel)
-                    MainTab.Friends -> FriendsScreen(viewModel) { tab = MainTab.Profile }
-                    MainTab.Profile -> ProfileScreen(viewModel) { showRecap = true }
+                    MainTab.Home -> HomeScreen(viewModel) { showProfile = true }
+                    MainTab.Library -> LibraryScreen(viewModel) { showProfile = true }
+                    MainTab.Playlists -> PlaylistsScreen(viewModel) { showProfile = true }
+                    MainTab.Radio -> RadioScreen(viewModel) { showProfile = true }
+                    MainTab.Friends -> FriendsScreen(viewModel) { showProfile = true }
                 }
             }
         }
@@ -1747,7 +1771,7 @@ private enum class LibrarySortField(val label: String, val apiKey: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(viewModel: JestyViewModel) {
+fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -1994,6 +2018,15 @@ fun LibraryScreen(viewModel: JestyViewModel) {
             }) {
                 Icon(Icons.Default.Refresh, "Refresh library", tint = JestyColors.Text)
             }
+            IconButton(onClick = onOpenProfile) {
+                UserAvatar(
+                    viewModel = viewModel,
+                    userId = viewModel.tokens?.userId,
+                    hasAvatar = viewModel.accountProfile?.hasAvatar == true,
+                    size = 36.dp,
+                    contentDescription = "Open profile",
+                )
+            }
         }
         OutlinedTextField(
             value = query,
@@ -2186,7 +2219,7 @@ fun LibraryScreen(viewModel: JestyViewModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PlaylistsScreen(viewModel: JestyViewModel) {
+fun PlaylistsScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var openedPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -2234,6 +2267,15 @@ fun PlaylistsScreen(viewModel: JestyViewModel) {
             }
             IconButton(onClick = { showCreate = true }) {
                 Icon(Icons.Default.Add, "New playlist", tint = JestyColors.Text)
+            }
+            IconButton(onClick = onOpenProfile) {
+                UserAvatar(
+                    viewModel = viewModel,
+                    userId = viewModel.tokens?.userId,
+                    hasAvatar = viewModel.accountProfile?.hasAvatar == true,
+                    size = 36.dp,
+                    contentDescription = "Open profile",
+                )
             }
         }
         ErrorNote(viewModel.actionError)
@@ -2905,7 +2947,7 @@ private val radioGenres = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RadioScreen(viewModel: JestyViewModel) {
+fun RadioScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     var refreshing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var country by remember { mutableStateOf("") }
@@ -2963,7 +3005,17 @@ fun RadioScreen(viewModel: JestyViewModel) {
         modifier = Modifier.fillMaxSize(),
     ) {
     Column(Modifier.fillMaxSize()) {
-        JestyTopBar(title = "Radio", subtitle = "Internet radio")
+        JestyTopBar(title = "Radio", subtitle = "Internet radio") {
+            IconButton(onClick = onOpenProfile) {
+                UserAvatar(
+                    viewModel = viewModel,
+                    userId = viewModel.tokens?.userId,
+                    hasAvatar = viewModel.accountProfile?.hasAvatar == true,
+                    size = 36.dp,
+                    contentDescription = "Open profile",
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3147,7 +3199,14 @@ private enum class ProfileTab(val label: String) {
 }
 
 @Composable
-fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
+fun ProfileScreen(
+    viewModel: JestyViewModel,
+    onOpenRecap: () -> Unit,
+    onClose: (() -> Unit)? = null,
+) {
+    if (onClose != null) {
+        androidx.activity.compose.BackHandler(onBack = onClose)
+    }
     val tokens = viewModel.tokens
     val context = LocalContext.current
     val profile = viewModel.accountProfile
@@ -3184,7 +3243,7 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        JestyTopBar(title = "Profile", subtitle = "")
+        JestyTopBar(title = "Profile", subtitle = "", onBack = onClose)
 
         // Flat horizontal identity header matching desktop & iOS.
         Row(
@@ -3295,6 +3354,7 @@ fun ProfileScreen(viewModel: JestyViewModel, onOpenRecap: () -> Unit) {
                     HorizontalDivider(color = JestyColors.Line)
                     ProfileKeyValueRow("Server", viewModel.serverUrl)
                 }
+                ChangePasswordSection(viewModel)
                 ProfileSectionBlock("Playback") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

@@ -28,7 +28,6 @@ public sealed record SyncStatus(
     int Processed,
     int Downloaded,
     int Skipped,
-    int Playlists,
     string? CurrentTitle,
     string? Message,
     DateTimeOffset? StartedAt,
@@ -50,11 +49,12 @@ public sealed record SyncPlan(
     int SkippedSongs,
     string? Reason);
 
-/// <summary>What a peer serves to another server that presents its sync key.</summary>
+/// <summary>What a peer serves to another server that presents its sync key.
+/// Only the songs travel: a server's playlists stay private to its own
+/// listeners.</summary>
 public sealed record SyncManifest(
     string? ServerName,
-    IReadOnlyList<SyncManifestSong> Songs,
-    IReadOnlyList<SyncManifestPlaylist> Playlists);
+    IReadOnlyList<SyncManifestSong> Songs);
 
 public sealed record SyncManifestSong(
     Guid Id,
@@ -67,13 +67,6 @@ public sealed record SyncManifestSong(
     long SizeBytes,
     int? DurationSeconds,
     DateTimeOffset ModifiedAt);
-
-public sealed record SyncManifestPlaylist(
-    Guid Id,
-    string Name,
-    DateTimeOffset UpdatedAt,
-    IReadOnlyList<Guid> SongIds,
-    bool HasCover = false);
 
 /// <summary>A playlist pulled from a peer, ready for a listener to add.</summary>
 public sealed record SharedPlaylistInfo(

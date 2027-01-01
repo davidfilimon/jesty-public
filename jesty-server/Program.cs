@@ -1088,8 +1088,8 @@ app.MapPost("/api/sync/cancel", (ServerSyncService sync) =>
     return Results.Accepted("/api/sync/status", sync.GetCurrent());
 }).RequireAuthorization("Admin").RequireRateLimiting("sync");
 
-// Peer-facing: another server that knows the key reads the library and the
-// public playlists, then copies the files it does not have.
+// Peer-facing: another server that knows the key reads the library manifest,
+// then copies the files it does not have. Playlists are not part of the sync.
 app.MapGet("/api/sync/manifest", async (
     HttpContext context,
     MusicDbContext database,
@@ -1108,22 +1108,6 @@ app.MapGet("/api/sync/manifest", async (
         .OrderBy(song => song.Artist)
         .ThenBy(song => song.Title)
         .ToListAsync(cancellationToken);
-    var playlists = await database.Playlists
-        .AsNoTracking()
-        .Where(playlist => playlist.IsPublic)
-        .OrderBy(playlist => playlist.Name)
-        .Select(playlist => new
-        {
-            playlist.Id,
-            playlist.Name,
-            playlist.UpdatedAt,
-            HasCover = playlist.CoverData != null,
-            SongIds = playlist.Songs
-                .OrderBy(track => track.Position)
-                .Select(track => track.SongId)
-                .ToList()
-        })
-        .ToListAsync(cancellationToken);
 
     return Results.Ok(new SyncManifest(
         Environment.MachineName,
@@ -1137,44 +1121,7 @@ app.MapGet("/api/sync/manifest", async (
             song.Format,
             song.SizeBytes,
             song.DurationSeconds,
-            song.ModifiedAt)).ToList(),
-        playlists.Select(playlist => new SyncManifestPlaylist(
-            playlist.Id,
-            playlist.Name,
-            playlist.UpdatedAt,
-            playlist.SongIds,
-            playlist.HasCover)).ToList()));
-}).AllowAnonymous().RequireRateLimiting("sync");
-
-app.MapGet("/api/sync/playlists/{id:guid}/cover", async (
-    Guid id,
-    HttpContext context,
-    MusicDbContext database,
-    CancellationToken cancellationToken) =>
-{
-    var settings = await database.ServerSettings
-        .AsNoTracking()
-        .SingleOrDefaultAsync(cancellationToken);
-    if (!ServerSyncKeys.Matches(settings?.SyncKey, context.Request.Headers[ServerSyncService.KeyHeader]))
-    {
-        return Results.Unauthorized();
-    }
-
-    var cover = await database.Playlists
-        .AsNoTracking()
-        .Where(playlist => playlist.Id == id
-            && playlist.IsPublic
-            && playlist.CoverData != null
-            && playlist.CoverContentType != null)
-        .Select(playlist => new { playlist.CoverContentType, playlist.CoverData })
-        .SingleOrDefaultAsync(cancellationToken);
-    var coverType = ServerSyncService.NormalizePlaylistCoverContentType(cover?.CoverContentType);
-    return cover is null || coverType is null
-        ? Results.NotFound()
-        : Results.File(
-            cover.CoverData!,
-            coverType,
-            enableRangeProcessing: false);
+            song.ModifiedAt)).ToList()));
 }).AllowAnonymous().RequireRateLimiting("sync");
 
 app.MapGet("/api/sync/songs/{id:guid}/file", async (

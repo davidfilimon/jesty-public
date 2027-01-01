@@ -1629,6 +1629,12 @@ class JestyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /// Drops every cached search response so the next search hits the server
+    /// (used by a manual refresh / pull-to-refresh).
+    fun invalidateSearchCache() {
+        searchCache.clear()
+    }
+
     /// Reads a cached unified search response without hitting the network. Used
     /// by the screens to paint cache hits before the debounce timer fires.
     fun cachedSearch(

@@ -549,10 +549,16 @@ public sealed class LibrarySearchSnapshot
         }
 
         // Match only below the library root, like the SQL search: a common folder
-        // name such as "Music" must not make every song match the query.
-        return filePath.StartsWith(prefix, StringComparison.Ordinal)
+        // name such as "Music" must not make every song match the query. A path
+        // outside the root (for example a stale row after a folder move, or a
+        // different drive-letter case on Windows) contributes nothing rather
+        // than its absolute path.
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        return filePath.StartsWith(prefix, comparison)
             ? filePath[prefix.Length..]
-            : filePath;
+            : string.Empty;
     }
 
     private static string WithoutExtension(string path)

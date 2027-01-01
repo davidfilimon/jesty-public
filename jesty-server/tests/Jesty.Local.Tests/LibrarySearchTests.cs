@@ -301,6 +301,17 @@ public sealed class LibrarySearchTests
         var byFormat = await harness.SearchAsync("ogg");
         Assert.Equal(["Alpha"], byFormat.Songs.Select(song => song.Title).ToArray());
 
+        // A path outside the library root contributes nothing, not its absolute
+        // path, so a folder name elsewhere on disk cannot match the song.
+        await harness.AddSongAsync(
+            "Outside",
+            "Artist",
+            "Album",
+            "Vol 4",
+            filePath: Path.Combine(Path.GetTempPath(), "elsewhere-outside", "Outsider.mp3"));
+        var byOutsidePath = await harness.SearchAsync("elsewhere");
+        Assert.Empty(byOutsidePath.Songs);
+
         // Moving the library folder at runtime must rebuild the snapshot so the
         // new root folder name is stripped from the relative paths.
         var firstRoot = harness.Root;

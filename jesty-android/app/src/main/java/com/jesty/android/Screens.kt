@@ -1796,6 +1796,7 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
     val likedKey = if (showLikedOnly) viewModel.likedIds else emptySet()
     val searchTrimmed = query.trim()
     val searchActive = pagedMode && searchTrimmed.isNotEmpty()
+    var lastSearchReloadNonce by remember { mutableIntStateOf(pagedReloadNonce) }
 
     LaunchedEffect(
         query,
@@ -1803,7 +1804,14 @@ fun LibraryScreen(viewModel: JestyViewModel, onOpenProfile: () -> Unit = {}) {
         showLikedOnly,
         likedKey,
         viewModel.libraryMeta?.libraryVersion,
+        pagedReloadNonce,
     ) {
+        // A manual refresh (pull-to-refresh, refresh button, delete) has to
+        // refetch even when the library version did not change.
+        if (lastSearchReloadNonce != pagedReloadNonce) {
+            lastSearchReloadNonce = pagedReloadNonce
+            viewModel.invalidateSearchCache()
+        }
         val trimmed = query.trim()
         if (trimmed.isEmpty()) {
             searchResults = UnifiedSearchResponse()

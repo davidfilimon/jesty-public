@@ -111,7 +111,7 @@ export function ServerSyncCard({ withAccessToken }: { withAccessToken: WithAcces
         ? { ...current, peers: [...current.peers, peer] }
         : current)
       setPairCode('')
-      setNotice('Server connected. Press Sync now to copy its library and playlists.')
+      setNotice('Server connected. Press Sync now to copy its library.')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'That pairing code was not accepted.')
     } finally {
@@ -152,7 +152,7 @@ export function ServerSyncCard({ withAccessToken }: { withAccessToken: WithAcces
       setName('')
       setUrl('')
       setKey('')
-      setNotice('Server added. Press Sync now to copy its library and playlists.')
+      setNotice('Server added. Press Sync now to copy its library.')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not add that server.')
     } finally {
@@ -161,7 +161,7 @@ export function ServerSyncCard({ withAccessToken }: { withAccessToken: WithAcces
   }
 
   async function remove(peer: ServerPeerInfo) {
-    if (!window.confirm(`Remove ${peer.name}? Its shared playlists disappear from this server.`)) {
+    if (!window.confirm(`Remove ${peer.name}? Its songs stay in the library.`)) {
       return
     }
     setBusy(peer.id)
@@ -214,9 +214,10 @@ export function ServerSyncCard({ withAccessToken }: { withAccessToken: WithAcces
       <div>
         <h2 id="server-sync-heading">Server sync</h2>
         <p>
-          Pull the library and the public playlists of another Jesty server. Songs
-          already here are matched by title, artist and length and never downloaded
-          twice; an empty library copies everything at once.
+          Pull the library of another Jesty server. Only songs are copied; the
+          other server's playlists are not brought over. Songs already here are
+          matched by title, artist and length and never downloaded twice; an empty
+          library copies everything at once.
         </p>
       </div>
 

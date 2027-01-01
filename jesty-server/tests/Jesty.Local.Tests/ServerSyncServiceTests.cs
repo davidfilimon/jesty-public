@@ -42,7 +42,6 @@ public sealed class ServerSyncServiceTests
 
         var duplicateId = Guid.NewGuid();
         var newId = Guid.NewGuid();
-        var playlistId = Guid.NewGuid();
         var options = new DbContextOptionsBuilder<MusicDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options;
@@ -77,10 +76,8 @@ public sealed class ServerSyncServiceTests
             [
                 new SyncManifestSong(newId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow),
                 new SyncManifestSong(duplicateId, "Already Here", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)
-            ],
-            [new SyncManifestPlaylist(playlistId, "Road trip", DateTimeOffset.UtcNow, [newId, duplicateId], HasCover: true)]);
-        var cover = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3 };
-        using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav", cover);
+            ]);
+        using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http);
         var sync = provider.GetRequiredService<ServerSyncService>();
@@ -92,7 +89,6 @@ public sealed class ServerSyncServiceTests
         Assert.Equal(2, status.Total);
         Assert.Equal(1, status.Downloaded);
         Assert.Equal(1, status.Skipped);
-        Assert.Equal(1, status.Playlists);
 
         var target = Path.Combine(root, "Some Album", "Brand New.wav");
         Assert.True(File.Exists(target));
@@ -107,11 +103,8 @@ public sealed class ServerSyncServiceTests
         var newMapping = mappings.Single(song => song.RemoteSongId == newId);
         Assert.NotNull(newMapping.LocalSongId);
 
-        var shared = await verify.SharedPlaylists.AsNoTracking().Include(item => item.Songs).SingleAsync();
-        Assert.Equal("Road trip", shared.Name);
-        Assert.Equal(2, shared.Songs.Count);
-        Assert.Equal(cover, shared.CoverData);
-        Assert.Equal("image/png", shared.CoverContentType);
+        // Sync only brings songs over: nothing is shared as a playlist.
+        Assert.Empty(await verify.SharedPlaylists.AsNoTracking().ToArrayAsync());
     }
 
     [Fact]
@@ -139,8 +132,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)]);
         using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, new HandlerFactory(handler));
@@ -190,8 +182,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 44, 1, DateTimeOffset.UtcNow)]);
         using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
         using var provider = BuildProvider(options, root, new HandlerFactory(handler));
         var sync = provider.GetRequiredService<ServerSyncService>();
@@ -261,8 +252,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Original Name", "Original Artist", "Some Album", "Rock", 2024, "wav", bytes.Length, 1, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Original Name", "Original Artist", "Some Album", "Rock", 2024, "wav", bytes.Length, 1, DateTimeOffset.UtcNow)]);
         using var handler = new PeerHandler(manifest, bytes, "Original Name.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http);
@@ -331,8 +321,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Ohms", "Deftones", "Live", "Rock", 2024, "wav", 44, 900, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Ohms", "Deftones", "Live", "Rock", 2024, "wav", 44, 900, DateTimeOffset.UtcNow)]);
         using var handler = new PeerHandler(manifest, WavBytes(), "Ohms live.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http);
@@ -371,8 +360,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Ohms", "Deftones", "Live", "Rock", 2024, "wav", 44, 900, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Ohms", "Deftones", "Live", "Rock", 2024, "wav", 44, 900, DateTimeOffset.UtcNow)]);
         // The peer tries to put a non-audio file in the library by naming it in the
         // Content-Disposition header; only known audio extensions are trusted, so
         // the track lands under its title and manifest format instead.
@@ -472,7 +460,7 @@ public sealed class ServerSyncServiceTests
         }
 
         using var http = new HttpClient(new PeerHandler(
-            new SyncManifest(null, [], []),
+            new SyncManifest(null, []),
             WavBytes(),
             "unused.wav"));
         using var provider = BuildProvider(options, root, http);
@@ -557,8 +545,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Huge", "Someone", "Some Album", "Rock", 2024, "wav", 3L * 1024 * 1024 * 1024, 900, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Huge", "Someone", "Some Album", "Rock", 2024, "wav", 3L * 1024 * 1024 * 1024, 900, DateTimeOffset.UtcNow)]);
         using var handler = new OversizedFileHandler(manifest, WavBytes());
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http);
@@ -616,8 +603,7 @@ public sealed class ServerSyncServiceTests
             [
                 new SyncManifestSong(newId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 100L * 1024 * 1024, 1, DateTimeOffset.UtcNow),
                 new SyncManifestSong(duplicateId, "Already Here", "Someone", "Some Album", "Rock", 2024, "wav", 50L * 1024 * 1024, 1, DateTimeOffset.UtcNow)
-            ],
-            []);
+            ]);
         using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http, 1024L * 1024 * 1024);
@@ -660,8 +646,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 100L * 1024 * 1024, 1, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 100L * 1024 * 1024, 1, DateTimeOffset.UtcNow)]);
         using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http, 10L * 1024 * 1024);
@@ -701,8 +686,7 @@ public sealed class ServerSyncServiceTests
         var remoteId = Guid.NewGuid();
         var manifest = new SyncManifest(
             "Studio",
-            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 100L * 1024 * 1024, 1, DateTimeOffset.UtcNow)],
-            []);
+            [new SyncManifestSong(remoteId, "Brand New", "Someone", "Some Album", "Rock", 2024, "wav", 100L * 1024 * 1024, 1, DateTimeOffset.UtcNow)]);
         using var handler = new PeerHandler(manifest, WavBytes(), "Brand New.wav");
         using var http = new HttpClient(handler) { BaseAddress = new Uri("http://peer.local") };
         using var provider = BuildProvider(options, root, http, 10L * 1024 * 1024);
@@ -793,8 +777,7 @@ public sealed class ServerSyncServiceTests
     private sealed class PeerHandler(
         SyncManifest manifest,
         byte[] file,
-        string fileName,
-        byte[]? cover = null) : HttpMessageHandler
+        string fileName) : HttpMessageHandler
     {
         public List<string> Paths { get; } = [];
 
@@ -833,15 +816,6 @@ public sealed class ServerSyncServiceTests
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
             }
 
-            if (cover is not null
-                && path.StartsWith("/api/sync/playlists/", StringComparison.Ordinal)
-                && path.EndsWith("/cover", StringComparison.Ordinal))
-            {
-                var content = new ByteArrayContent(cover);
-                content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
-            }
-
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
     }
@@ -854,7 +828,7 @@ public sealed class ServerSyncServiceTests
         {
             if (request.RequestUri!.AbsolutePath == "/api/sync/manifest")
             {
-                var manifest = new SyncManifest("Studio", [], []);
+                var manifest = new SyncManifest("Studio", []);
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new OversizedContent(

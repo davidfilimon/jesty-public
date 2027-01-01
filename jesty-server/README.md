@@ -494,7 +494,8 @@ track credited to that artist, including guest credits. `POST
 
 ### Server sync
 
-One server can pull the library and public playlists of another. The admin
+One server can pull the library of another. Only songs are synced; the peer's
+playlists are never copied. The admin
 **Sync** tab owns the key, peers, pairing code, QR and the disk-space estimate.
 The key is generated only when the panel is opened, compared in constant time,
 and grants read access to the manifest and audio files only.
@@ -514,11 +515,12 @@ and grants read access to the manifest and audio files only.
   `X-Jesty-Sync-Key`, not a bearer token.
 - `GET /api/sync/shared-playlists`, `GET /api/sync/shared-playlists/{id}`,
   `POST …/{id}/import`, `POST/DELETE …/{id}/dismiss` — a listener browses, copies
-  or hides a peer playlist.
+  or hides a playlist learned from an older sync; new syncs no longer share
+  playlists.
 
 Songs already in the local library are skipped by normalised title and artist
-plus a duration within a few seconds. Shared playlists expire after
-`Sync:SharedPlaylistRetentionDays` (default 7; `0` disables expiry). The peer's
+plus a duration within a few seconds. Playlists learned before this rule expire
+after `Sync:SharedPlaylistRetentionDays` (default 7; `0` disables expiry). The peer's
 manifest and each file are size-capped, so a misbehaving peer cannot fill the
 disk or memory of the machine pulling from it.
 

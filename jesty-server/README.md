@@ -513,14 +513,9 @@ and grants read access to the manifest and audio files only.
   (admin) — start, poll and cancel a sync.
 - `GET /api/sync/manifest`, `GET /api/sync/songs/{id}/file` — peer-facing; require
   `X-Jesty-Sync-Key`, not a bearer token.
-- `GET /api/sync/shared-playlists`, `GET /api/sync/shared-playlists/{id}`,
-  `POST …/{id}/import`, `POST/DELETE …/{id}/dismiss` — a listener browses, copies
-  or hides a playlist learned from an older sync; new syncs no longer share
-  playlists.
 
 Songs already in the local library are skipped by normalised title and artist
-plus a duration within a few seconds. Playlists learned before this rule expire
-after `Sync:SharedPlaylistRetentionDays` (default 7; `0` disables expiry). The peer's
+plus a duration within a few seconds. The peer's
 manifest and each file are size-capped, so a misbehaving peer cannot fill the
 disk or memory of the machine pulling from it.
 
@@ -738,16 +733,13 @@ PostgreSQL database: `jesty`. The application owns these tables:
 | `release_notification_states` | `user_id` PK → `users`, `last_notified_release_date` date, `last_seen_release_date` date, `updated_at` |
 | `server_peers` | `id` UUID PK, `name` varchar(100), `base_url` varchar(500) unique, `sync_key` varchar(100), `created_at`, `last_sync_at`, `last_sync_error` varchar(1000) |
 | `peer_songs` | `id` UUID PK, `peer_id` → `server_peers`, `remote_song_id` UUID, `local_song_id` UUID nullable → `songs`, `title` varchar(300), `artist`, `album`; unique `(peer_id, remote_song_id)` |
-| `shared_playlists` | `id` UUID PK, `peer_id` → `server_peers`, `remote_playlist_id` UUID, `name` varchar(100), `remote_updated_at`, `synced_at`; unique `(peer_id, remote_playlist_id)` |
-| `shared_playlist_songs` | `id` UUID PK, `shared_playlist_id` → `shared_playlists`, `position` integer, `peer_song_id` → `peer_songs` |
-| `shared_playlist_imports` | `id` UUID PK, `shared_playlist_id` → `shared_playlists`, `user_id` → `users`, `local_playlist_id` UUID, `imported_at`; unique `(shared_playlist_id, user_id)` |
-| `shared_playlist_dismissals` | `id` UUID PK, `shared_playlist_id` → `shared_playlists`, `user_id` → `users`, `dismissed_at`; unique `(shared_playlist_id, user_id)` |
 
 EF Core migrations run at startup (`Database.MigrateAsync()`), so the recent
 migrations (`AddDirectMessages`, `AddServerSync`, `AddBlockedArtists`,
 `AddCollectionCovers`, `AddPushNotifications`, `AddReleaseSeenDate`,
 `AddSharedPlaylistDismissals`, `AddRefreshGraceUsedAt`,
-`AddSmartPlaylistsAndTasteProfile`, `EnableServerSearchUnaccent`) need no manual
+`AddSmartPlaylistsAndTasteProfile`, `EnableServerSearchUnaccent`,
+`RemoveSyncSharedPlaylists`) need no manual
 SQL. `EnableServerSearchUnaccent` installs PostgreSQL's `unaccent` extension,
 which server-side library search uses to match text without diacritics. Back up
 first if you might roll back to an older build.
@@ -922,11 +914,6 @@ each song's duration and file size, and the summed duration for playlists.
 | `POST /api/sync/cancel` | Admin: cancel the running sync |
 | `GET /api/sync/manifest` | Peer-facing (`X-Jesty-Sync-Key`): the library manifest |
 | `GET /api/sync/songs/{id}/file` | Peer-facing (`X-Jesty-Sync-Key`): one audio file |
-| `GET /api/sync/shared-playlists` | Authenticated: playlists offered by a synced peer |
-| `GET /api/sync/shared-playlists/{id}` | Authenticated: one offered playlist with its tracks |
-| `POST /api/sync/shared-playlists/{id}/import` | Authenticated: copy an offered playlist into the listener's library |
-| `POST /api/sync/shared-playlists/{id}/dismiss` | Authenticated: hide an offered playlist |
-| `DELETE /api/sync/shared-playlists/{id}/dismiss` | Authenticated: restore a dismissed playlist |
 
 Example requests:
 

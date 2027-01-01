@@ -14,8 +14,6 @@ struct PlaylistsView: View {
     @State private var importNotice: String?
     @State private var importError: String?
     @State private var pendingDelete: PlaylistSummary?
-    @StateObject private var shared = SharedPlaylistsStore()
-    @State private var selectedShared: SharedPlaylistInfo?
     @State private var path: [PlaylistsRoute] = []
     @State private var smartPlaylists: [SmartPlaylistSummary] = []
     @State private var smartError: String?
@@ -113,13 +111,6 @@ struct PlaylistsView: View {
                     .environmentObject(session)
                     .environmentObject(library)
             }
-            .sheet(item: $selectedShared) { info in
-                SharedPlaylistSheet(store: shared, info: info) { summary in
-                    path.append(.playlist(summary))
-                }
-                .environmentObject(session)
-                .environmentObject(library)
-            }
             .sheet(isPresented: $showSmartEditor) {
                 SmartPlaylistEditorView(initial: editingSmart) { details in
                     showSmartEditor = false
@@ -139,27 +130,19 @@ struct PlaylistsView: View {
                 .environmentObject(home)
             }
             .task {
-                await shared.load(session: session)
                 await loadSmartPlaylists()
-                // Shared playlists and smart rules can change on another device
-                // while this tab stays open, so refresh them quietly.
+                // Smart rules can change on another device while this tab stays
+                // open, so refresh them quietly.
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(30))
                     if Task.isCancelled { break }
-                    await shared.load(session: session)
                     await loadSmartPlaylists()
                 }
             }
             .onChange(of: path) { _, newPath in
                 guard newPath.isEmpty else { return }
                 Task {
-                    await shared.load(session: session)
                     await loadSmartPlaylists()
-                }
-            }
-            .onChange(of: session.tokens == nil) { _, signedOut in
-                if signedOut {
-                    shared.reset()
                 }
             }
             .fileImporter(
@@ -323,7 +306,7 @@ struct PlaylistsView: View {
                         .foregroundStyle(Theme.accent)
                 }
 
-                if visiblePlaylists.isEmpty && smartPlaylists.isEmpty && shared.visiblePlaylists.isEmpty {
+                if visiblePlaylists.isEmpty && smartPlaylists.isEmpty {
                     EmptyStateView(
                         icon: "music.note.list",
                         title: "No playlists yet",
@@ -332,22 +315,11 @@ struct PlaylistsView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
                 }
-
-                SharedPlaylistsSection(store: shared) { info in
-                    if info.imported,
-                       let localId = info.localPlaylistId,
-                       let summary = visiblePlaylists.first(where: { $0.id == localId }) {
-                        path.append(.playlist(summary))
-                    } else {
-                        selectedShared = info
-                    }
-                }
             }
             .padding(.horizontal, 16)
         }
         .refreshable {
             await library.refresh(session: session)
-            await shared.load(session: session)
             await loadSmartPlaylists()
         }
     }

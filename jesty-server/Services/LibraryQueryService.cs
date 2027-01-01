@@ -17,8 +17,7 @@ public sealed record LibraryMeta(
     string PlaylistsVersion = "",
     string MessagesVersion = "",
     string ProfileVersion = "",
-    string HomeVersion = "",
-    string SharedPlaylistsVersion = "");
+    string HomeVersion = "");
 
 public sealed record PagedSongs(
     Song[] Songs,
@@ -227,7 +226,6 @@ public sealed class LibraryQueryService
         var messages = await BuildMessagesVersionAsync(uid, cancellationToken);
         var profile = await BuildProfileVersionAsync(uid, cancellationToken);
         var home = await BuildHomeVersionAsync(uid, cancellationToken);
-        var sharedPlaylists = await BuildSharedPlaylistsVersionAsync(uid, cancellationToken);
         return new LibraryMeta(
             count,
             version,
@@ -238,8 +236,7 @@ public sealed class LibraryQueryService
             playlists,
             messages,
             profile,
-            home,
-            sharedPlaylists);
+            home);
     }
 
     private static async Task<string> StampAsync<T>(
@@ -365,19 +362,6 @@ public sealed class LibraryQueryService
             item => item.CreatedAt,
             cancellationToken);
         return $"{plays}.{feedback}.{blocked}";
-    }
-
-    private async Task<string> BuildSharedPlaylistsVersionAsync(Guid userId, CancellationToken cancellationToken)
-    {
-        var shared = await StampAsync(
-            database.SharedPlaylists.AsNoTracking(),
-            item => item.SyncedAt,
-            cancellationToken);
-        var imports = await database.SharedPlaylistImports.AsNoTracking()
-            .CountAsync(item => item.UserId == userId, cancellationToken);
-        var dismissals = await database.SharedPlaylistDismissals.AsNoTracking()
-            .CountAsync(item => item.UserId == userId, cancellationToken);
-        return $"{shared}.{imports}.{dismissals}";
     }
 
     private async Task<string> BuildVersionAsync(int count, CancellationToken cancellationToken)

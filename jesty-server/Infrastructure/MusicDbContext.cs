@@ -101,10 +101,6 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
     public DbSet<ReleaseNotificationState> ReleaseNotificationStates => Set<ReleaseNotificationState>();
     public DbSet<ServerPeer> ServerPeers => Set<ServerPeer>();
     public DbSet<PeerSong> PeerSongs => Set<PeerSong>();
-    public DbSet<SharedPlaylist> SharedPlaylists => Set<SharedPlaylist>();
-    public DbSet<SharedPlaylistSong> SharedPlaylistSongs => Set<SharedPlaylistSong>();
-    public DbSet<SharedPlaylistImport> SharedPlaylistImports => Set<SharedPlaylistImport>();
-    public DbSet<SharedPlaylistDismissal> SharedPlaylistDismissals => Set<SharedPlaylistDismissal>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -656,84 +652,6 @@ public sealed class MusicDbContext(DbContextOptions<MusicDbContext> options)
             entity.HasOne(song => song.Peer)
                 .WithMany(peer => peer.Songs)
                 .HasForeignKey(song => song.PeerId)
-                .OnDelete(DeleteBehavior.Cascade);
-        });
-        modelBuilder.Entity<SharedPlaylist>(entity =>
-        {
-            entity.ToTable("shared_playlists");
-            entity.HasKey(playlist => playlist.Id);
-            entity.Property(playlist => playlist.Id).HasColumnName("id");
-            entity.Property(playlist => playlist.PeerId).HasColumnName("peer_id");
-            entity.Property(playlist => playlist.RemotePlaylistId).HasColumnName("remote_playlist_id");
-            entity.Property(playlist => playlist.Name)
-                .HasColumnName("name")
-                .HasColumnType("character varying(100)")
-                .IsRequired();
-            entity.Property(playlist => playlist.RemoteUpdatedAt)
-                .HasColumnName("remote_updated_at")
-                .IsRequired();
-            entity.Property(playlist => playlist.SyncedAt).HasColumnName("synced_at").IsRequired();
-            entity.Property(playlist => playlist.CoverContentType).HasColumnName("cover_content_type");
-            entity.Property(playlist => playlist.CoverData).HasColumnName("cover_data");
-            entity.HasIndex(playlist => new { playlist.PeerId, playlist.RemotePlaylistId }).IsUnique();
-            entity.HasOne(playlist => playlist.Peer)
-                .WithMany(peer => peer.Playlists)
-                .HasForeignKey(playlist => playlist.PeerId)
-                .OnDelete(DeleteBehavior.Cascade);
-        });
-        modelBuilder.Entity<SharedPlaylistSong>(entity =>
-        {
-            entity.ToTable("shared_playlist_songs");
-            entity.HasKey(track => track.Id);
-            entity.Property(track => track.Id).HasColumnName("id");
-            entity.Property(track => track.SharedPlaylistId).HasColumnName("shared_playlist_id");
-            entity.Property(track => track.Position).HasColumnName("position").IsRequired();
-            entity.Property(track => track.PeerSongId).HasColumnName("peer_song_id");
-            entity.HasIndex(track => new { track.SharedPlaylistId, track.Position });
-            entity.HasOne(track => track.Playlist)
-                .WithMany(playlist => playlist.Songs)
-                .HasForeignKey(track => track.SharedPlaylistId)
-                .OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne(track => track.PeerSong)
-                .WithMany()
-                .HasForeignKey(track => track.PeerSongId)
-                .OnDelete(DeleteBehavior.Cascade);
-        });
-        modelBuilder.Entity<SharedPlaylistImport>(entity =>
-        {
-            entity.ToTable("shared_playlist_imports");
-            entity.HasKey(item => item.Id);
-            entity.Property(item => item.Id).HasColumnName("id");
-            entity.Property(item => item.SharedPlaylistId).HasColumnName("shared_playlist_id");
-            entity.Property(item => item.UserId).HasColumnName("user_id");
-            entity.Property(item => item.LocalPlaylistId).HasColumnName("local_playlist_id");
-            entity.Property(item => item.ImportedAt).HasColumnName("imported_at").IsRequired();
-            entity.HasIndex(item => new { item.SharedPlaylistId, item.UserId }).IsUnique();
-            entity.HasOne(item => item.Playlist)
-                .WithMany()
-                .HasForeignKey(item => item.SharedPlaylistId)
-                .OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne<UserAccount>()
-                .WithMany()
-                .HasForeignKey(item => item.UserId)
-                .OnDelete(DeleteBehavior.Cascade);
-        });
-        modelBuilder.Entity<SharedPlaylistDismissal>(entity =>
-        {
-            entity.ToTable("shared_playlist_dismissals");
-            entity.HasKey(item => item.Id);
-            entity.Property(item => item.Id).HasColumnName("id");
-            entity.Property(item => item.SharedPlaylistId).HasColumnName("shared_playlist_id");
-            entity.Property(item => item.UserId).HasColumnName("user_id");
-            entity.Property(item => item.DismissedAt).HasColumnName("dismissed_at").IsRequired();
-            entity.HasIndex(item => new { item.SharedPlaylistId, item.UserId }).IsUnique();
-            entity.HasOne(item => item.Playlist)
-                .WithMany()
-                .HasForeignKey(item => item.SharedPlaylistId)
-                .OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne<UserAccount>()
-                .WithMany()
-                .HasForeignKey(item => item.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
         modelBuilder.Entity<UserSmartPlaylist>(entity =>

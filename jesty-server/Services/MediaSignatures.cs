@@ -3,6 +3,25 @@ namespace Jesty.Music.Api.Services;
 /// <summary>Checks the first bytes of uploaded media against the declared type/extension.</summary>
 public static class MediaSignatures
 {
+    private static readonly HashSet<string> AllowedPlaylistCoverTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif"
+    };
+
+    /// <summary>Whitelists a stored playlist-cover content type before serving it.</summary>
+    public static string? NormalizePlaylistCoverContentType(string? contentType)
+    {
+        var normalized = contentType?.Trim().ToLowerInvariant();
+        return normalized is not null
+            && normalized.Length <= 64
+            && AllowedPlaylistCoverTypes.Contains(normalized)
+                ? normalized
+                : null;
+    }
+
     public static bool ImageMatches(string? contentType, ReadOnlySpan<byte> data)
     {
         var type = contentType?.Trim().ToLowerInvariant();

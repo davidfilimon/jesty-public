@@ -103,8 +103,6 @@ public sealed class ServerSyncServiceTests
         var newMapping = mappings.Single(song => song.RemoteSongId == newId);
         Assert.NotNull(newMapping.LocalSongId);
 
-        // Sync only brings songs over: nothing is shared as a playlist.
-        Assert.Empty(await verify.SharedPlaylists.AsNoTracking().ToArrayAsync());
     }
 
     [Fact]
@@ -377,112 +375,6 @@ public sealed class ServerSyncServiceTests
         Assert.False(File.Exists(Path.Combine(root, "Live", "payload.exe")));
         // The temporary .part file is moved into place, never left behind.
         Assert.Empty(Directory.GetFiles(root, "*.part", SearchOption.AllDirectories));
-    }
-
-    [Fact]
-    public async Task ImportedSharedPlaylistBecomesTheListenersOwn()
-    {
-        var root = Path.Combine(Path.GetTempPath(), $"jesty-sync-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(root);
-        var options = new DbContextOptionsBuilder<MusicDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options;
-        var peer = new ServerPeer
-        {
-            Id = Guid.NewGuid(),
-            Name = "Studio",
-            BaseUrl = "http://peer.local",
-            SyncKey = "peer-key",
-            CreatedAt = DateTimeOffset.UtcNow
-        };
-        var remoteSongId = Guid.NewGuid();
-        var localSongId = Guid.NewGuid();
-        var userId = Guid.NewGuid();
-        var sharedPlaylistId = Guid.NewGuid();
-        await using (var database = new MusicDbContext(options))
-        {
-            database.ServerPeers.Add(peer);
-            database.Songs.Add(new Song
-            {
-                Id = localSongId,
-                Title = "Brand New",
-                Artist = "Someone",
-                FilePath = Path.Combine(root, "Brand New.wav"),
-                Format = "wav",
-                ModifiedAt = DateTimeOffset.UtcNow,
-                IndexedAt = DateTimeOffset.UtcNow
-            });
-            database.Users.Add(new UserAccount
-            {
-                Id = userId,
-                Username = "listener",
-                PasswordHash = "x",
-                Role = UserRoles.User,
-                CreatedAt = DateTimeOffset.UtcNow
-            });
-            var playlist = new SharedPlaylist
-            {
-                Id = sharedPlaylistId,
-                PeerId = peer.Id,
-                RemotePlaylistId = Guid.NewGuid(),
-                Name = "Road trip",
-                RemoteUpdatedAt = DateTimeOffset.UtcNow,
-                SyncedAt = DateTimeOffset.UtcNow,
-                CoverContentType = "image/png",
-                CoverData = [9, 8, 7]
-            };
-            var mapping = new PeerSong
-            {
-                Id = Guid.NewGuid(),
-                PeerId = peer.Id,
-                RemoteSongId = remoteSongId,
-                LocalSongId = localSongId,
-                Title = "Brand New",
-                Artist = "Someone"
-            };
-            database.SharedPlaylists.Add(playlist);
-            database.PeerSongs.Add(mapping);
-            database.SharedPlaylistSongs.Add(new SharedPlaylistSong
-            {
-                Id = Guid.NewGuid(),
-                SharedPlaylistId = playlist.Id,
-                Position = 1,
-                PeerSongId = mapping.Id
-            });
-            database.SharedPlaylistDismissals.Add(new SharedPlaylistDismissal
-            {
-                Id = Guid.NewGuid(),
-                SharedPlaylistId = playlist.Id,
-                UserId = userId,
-                DismissedAt = DateTimeOffset.UtcNow
-            });
-            await database.SaveChangesAsync();
-        }
-
-        using var http = new HttpClient(new PeerHandler(
-            new SyncManifest(null, []),
-            WavBytes(),
-            "unused.wav"));
-        using var provider = BuildProvider(options, root, http);
-        var sync = provider.GetRequiredService<ServerSyncService>();
-
-        var result = await sync.ImportSharedPlaylistAsync(sharedPlaylistId, userId);
-
-        Assert.NotNull(result);
-        Assert.Equal("Road trip", result!.Name);
-        Assert.Equal(1, result.SongCount);
-
-        await using var verify = new MusicDbContext(options);
-        var copied = await verify.Playlists.AsNoTracking().SingleAsync();
-        Assert.Equal(userId, copied.UserId);
-        Assert.Equal("Road trip", copied.Name);
-        Assert.Equal(new byte[] { 9, 8, 7 }, copied.CoverData);
-        Assert.Equal("image/png", copied.CoverContentType);
-        var track = await verify.PlaylistSongs.AsNoTracking().SingleAsync();
-        Assert.Equal(localSongId, track.SongId);
-        Assert.Single(await verify.SharedPlaylistImports.AsNoTracking().ToArrayAsync());
-        // Adding a playlist the listener had dismissed clears the dismissal.
-        Assert.Empty(await verify.SharedPlaylistDismissals.AsNoTracking().ToArrayAsync());
     }
 
     [Fact]

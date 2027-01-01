@@ -176,7 +176,6 @@ data class LibraryMeta(
     val messagesVersion: String? = null,
     val profileVersion: String? = null,
     val homeVersion: String? = null,
-    val sharedPlaylistsVersion: String? = null,
 )
 
 @Serializable

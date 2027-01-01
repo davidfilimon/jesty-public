@@ -150,47 +150,7 @@ struct PlaylistSummary: Codable, Identifiable, Hashable {
     let isPublic: Bool?
 }
 
-// MARK: - Playlists shared by a synced server
-
-struct SharedPlaylistInfo: Codable, Identifiable, Hashable {
-    let id: UUID
-    let name: String
-    let peerName: String
-    let songCount: Int
-    let availableSongCount: Int
-    let imported: Bool
-    let localPlaylistId: UUID?
-    let dismissed: Bool
-}
-
-struct SharedPlaylistTrack: Codable, Hashable, Identifiable {
-    let songId: UUID?
-    let title: String
-    let artist: String?
-    let album: String?
-    let durationSeconds: Int?
-    let available: Bool
-
-    var id: String { "\(songId?.uuidString ?? "-")-\(title)-\(album ?? "")" }
-}
-
-struct SharedPlaylistDetails: Codable, Identifiable {
-    let id: UUID
-    let name: String
-    let peerName: String
-    let songCount: Int
-    let availableSongCount: Int
-    let imported: Bool
-    let localPlaylistId: UUID?
-    let dismissed: Bool
-    let songs: [SharedPlaylistTrack]
-}
-
-struct SharedPlaylistImportResult: Codable {
-    let playlistId: UUID
-    let name: String
-    let songCount: Int
-}
+// MARK: - Playlist membership
 
 struct PlaylistMemberInfo: Codable, Identifiable, Hashable {
     let userId: UUID
@@ -354,7 +314,6 @@ struct LibraryMeta: Codable {
     var messagesVersion: String? = nil
     var profileVersion: String? = nil
     var homeVersion: String? = nil
-    var sharedPlaylistsVersion: String? = nil
 }
 
 struct PagedSongs: Codable {

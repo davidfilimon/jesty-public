@@ -290,45 +290,6 @@ struct JestyAPI {
         return try JestyJSON.decoder.decode(PlaylistSummary.self, from: data)
     }
 
-    // MARK: Playlists shared by a synced server
-
-    func sharedPlaylists(token: String) async throws -> [SharedPlaylistInfo] {
-        let data = try await send("/api/sync/shared-playlists", token: token)
-        return try JestyJSON.decoder.decode([SharedPlaylistInfo].self, from: data)
-    }
-
-    func sharedPlaylist(id: UUID, token: String) async throws -> SharedPlaylistDetails {
-        let data = try await send("/api/sync/shared-playlists/\(id.uuidString)", token: token)
-        return try JestyJSON.decoder.decode(SharedPlaylistDetails.self, from: data)
-    }
-
-    func importSharedPlaylist(id: UUID, token: String) async throws -> SharedPlaylistImportResult {
-        let data = try await send(
-            "/api/sync/shared-playlists/\(id.uuidString)/import",
-            method: "POST",
-            token: token,
-            body: Data("{}".utf8)
-        )
-        return try JestyJSON.decoder.decode(SharedPlaylistImportResult.self, from: data)
-    }
-
-    func dismissSharedPlaylist(id: UUID, token: String) async throws {
-        _ = try await send(
-            "/api/sync/shared-playlists/\(id.uuidString)/dismiss",
-            method: "POST",
-            token: token,
-            body: Data("{}".utf8)
-        )
-    }
-
-    func restoreSharedPlaylist(id: UUID, token: String) async throws {
-        _ = try await send(
-            "/api/sync/shared-playlists/\(id.uuidString)/dismiss",
-            method: "DELETE",
-            token: token
-        )
-    }
-
     func playbackTicket(songId: UUID, token: String) async throws -> PlaybackTicket {
         let data = try await send(
             "/api/songs/\(songId.uuidString)/playback",
